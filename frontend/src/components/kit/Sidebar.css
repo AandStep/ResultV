@@ -26,8 +26,8 @@
  * высотой 48, зазор до пунктов 16, между пунктами 4.
  *
  * Главное в интерактиве: в свёрнутом виде наведение на логотип подменяет его
- * иконкой `Side` — это и есть кнопка разворота. В развёрнутом виде та же
- * кнопка стоит отдельно справа от названия.
+ * иконкой раскрытия. В развёрнутом виде кнопка свёртки стоит отдельно
+ * справа от названия.
  *
  * Высота в макете 740 — это высота монтажной области. Здесь сайдбар тянется
  * на всю высоту родителя.
@@ -134,8 +134,17 @@
   height: 30px;
 }
 
+.rv-sidebar__toggle-icon {
+  width: 24px;
+  height: 24px;
+  background-color: var(--rv-icon-default);
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+
 /* Свёрнутый сайдбар: наведение на логотип показывает иконку разворота. */
 .rv-sidebar__logo-toggle {
+  mask-image: url("../../assets/icons/sidebar-open.svg");
   opacity: 0;
 }
 
@@ -191,8 +200,8 @@
   cursor: pointer;
 }
 
-.rv-sidebar__collapse > .rv-icon {
-  transform: scaleX(-1);
+.rv-sidebar__collapse > .rv-sidebar__toggle-icon {
+  mask-image: url("../../assets/icons/sidebar-close.svg");
 }
 
 /*

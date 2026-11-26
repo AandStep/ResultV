@@ -16,7 +16,6 @@
  */
 
 
-import Icon from "./Icon";
 import MenuBtn from "./MenuBtn";
 import logoUrl from "../../assets/logo-resultv.svg";
 import "./Sidebar.css";
@@ -69,7 +68,7 @@ export default function Sidebar({
           <button type="button" className="rv-sidebar__logo-btn" onClick={onToggle}>
             <span className="rv-sidebar__logo-stack">
               <img className="rv-sidebar__logo" src={logoUrl} alt="ResultV" />
-              <Icon name="side" className="rv-sidebar__logo-toggle" />
+              <span className="rv-sidebar__toggle-icon rv-sidebar__logo-toggle" aria-hidden="true" />
             </span>
             {/* Название и кнопка свёртки всегда в разметке, видимость держит
                 CSS — тем же ходом, что и подписи пунктов, чтобы всё
@@ -87,7 +86,7 @@ export default function Sidebar({
             aria-hidden={opened ? undefined : true}
             onClick={onToggle}
           >
-            <Icon name="side" />
+            <span className="rv-sidebar__toggle-icon" aria-hidden="true" />
           </button>
         </div>
         <div className="rv-sidebar__items">{items.map(renderItem)}</div>
