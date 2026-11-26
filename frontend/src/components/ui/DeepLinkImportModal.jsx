@@ -21,7 +21,7 @@ import wailsAPI from "../../utils/wailsAPI";
 import { isInsecureSubscriptionError } from "../../utils/subscriptionSecurity";
 import {
   isSubscriptionURL,
-  isEncryptedSubscription,
+  isRoutingDeepLink,
   subscriptionLabelFromURL,
 } from "../../utils/proxyParser";
 import { useConfigContext } from "../../context/ConfigContext";
@@ -33,9 +33,8 @@ const DeepLinkImportModal = () => {
   const {
     pendingDeepLink,
     setPendingDeepLink,
-    pendingDeepLinkSource,
-    setPendingDeepLinkSource,
     handleBulkSaveProxies,
+    runApplyingRules,
     setActiveTab,
     setSubscriptions,
     syncRoutingLists,
@@ -45,31 +44,34 @@ const DeepLinkImportModal = () => {
   const [stage, setStage] = useState("idle");
   const [pendingProxies, setPendingProxies] = useState([]);
   const [pendingRoutingLists, setPendingRoutingLists] = useState([]);
+  const [routingProfile, setRoutingProfile] = useState(null);
   /* Списки маршрутизации из подписки по умолчанию не берём — как в макете. */
   const [routing, setRouting] = useState(false);
   const [error, setError] = useState("");
   const reqId = useRef(0);
+  const isRoutingProfile = isRoutingDeepLink(pendingDeepLink);
 
   useEffect(() => {
     if (!pendingDeepLink) return;
-    const text = pendingDeepLink.trim();
-    if (!text) {
-      setPendingDeepLink("");
-      setPendingDeepLinkSource("");
-      return;
-    }
+    const text = pendingDeepLink.payload;
     const myReq = ++reqId.current;
     setStage("loading");
     setError("");
     setPendingProxies([]);
+    setRoutingProfile(null);
 
     (async () => {
       try {
-        // Browser-click flow gives us the already-decoded payload via the
-        // "deeplink:received" event. Paste flow sets `pendingDeepLink` to the
-        // raw resultv:// URL — decode it here so the rest of this effect
-        // operates on the same shape (URL / RVSUB1 body / proxy URI list) in
-        // both flows.
+        if (isRoutingProfile) {
+          const profile = await wailsAPI.previewRoutingDeepLink(text);
+          if (myReq !== reqId.current) return;
+          setRoutingProfile(profile);
+          setStage("routing-preview");
+          return;
+        }
+
+        // Go decodes subscription links received from the browser. Pasted
+        // subscription links still carry the original resultv:// URL.
         let resolved = text;
         if (/^resultv:(\/\/)?/i.test(resolved)) {
           resolved = (await wailsAPI.decodeDeepLink(resolved)).trim();
@@ -95,8 +97,6 @@ const DeepLinkImportModal = () => {
             }
             preview = await wailsAPI.fetchSubscription(resolved, true);
           }
-        } else if (isEncryptedSubscription(resolved)) {
-          preview = await wailsAPI.parseSubscriptionText(resolved);
         } else {
           preview = await wailsAPI.parseSubscriptionText(resolved);
         }
@@ -118,17 +118,30 @@ const DeepLinkImportModal = () => {
         setStage("error");
       }
     })();
-  }, [pendingDeepLink, setPendingDeepLink, showConfirmDialog, t]);
+  }, [pendingDeepLink, isRoutingProfile, showConfirmDialog, t]);
 
   const close = () => {
     reqId.current++;
     setStage("idle");
     setPendingProxies([]);
     setPendingRoutingLists([]);
+    setRoutingProfile(null);
     setRouting(false);
     setError("");
-    setPendingDeepLink("");
-    setPendingDeepLinkSource("");
+    setPendingDeepLink(null);
+  };
+
+  const confirmRoutingProfile = async () => {
+    const myReq = reqId.current;
+    setStage("saving");
+    try {
+      await runApplyingRules(() => wailsAPI.importRoutingDeepLink(pendingDeepLink.payload, true));
+      if (myReq === reqId.current) close();
+    } catch (e) {
+      if (myReq !== reqId.current) return;
+      setError(String(e?.message || e));
+      setStage("error");
+    }
   };
 
   const handleConfirm = async (protocol) => {
@@ -156,7 +169,7 @@ const DeepLinkImportModal = () => {
               label,
               subURL,
               allowInsecure,
-              pendingDeepLinkSource,
+              pendingDeepLink.source,
               routing ? [] : pendingRoutingLists.map((rl) => rl.url),
             );
             break;
@@ -211,6 +224,33 @@ const DeepLinkImportModal = () => {
 
   if (stage === "idle") return null;
 
+  if (stage === "routing-preview") {
+    return (
+      <Dialog
+        icon="subrouting"
+        title={t("routingProfiles.importTitle")}
+        subtitle={routingProfile.name}
+        onClose={close}
+        actions={
+          <>
+            <Button onClick={close}>{t("common.cancel")}</Button>
+            <Button variant="green" onClick={confirmRoutingProfile}>
+              {t("routingProfiles.importActivate")}
+            </Button>
+          </>
+        }
+      >
+        <p className="rv-dialog__text">
+          {t("routingProfiles.importSummary", {
+            direct: (routingProfile.directSites?.length || 0) + (routingProfile.directIp?.length || 0),
+            proxy: (routingProfile.proxySites?.length || 0) + (routingProfile.proxyIp?.length || 0),
+            block: (routingProfile.blockSites?.length || 0) + (routingProfile.blockIp?.length || 0),
+          })}
+        </p>
+      </Dialog>
+    );
+  }
+
   /*
    * Найденное показывает то же окно, что и страница добавления: своего вида у
    * ссылки в макете нет, ход один и тот же.
@@ -254,17 +294,19 @@ const DeepLinkImportModal = () => {
    *
    * Пока идёт запись, закрывать нечего: ход уже не отменить.
    */
+  const progressText = isRoutingProfile
+    ? (stage === "saving" ? "routingProfiles.importSaving" : "routingProfiles.importLoading")
+    : (stage === "saving" ? "deeplink.savingDesc" : "deeplink.loadingDesc");
+
   return (
     <Dialog
-      icon="shield"
-      title={t("deeplink.loadingTitle")}
+      icon={isRoutingProfile ? "subrouting" : "shield"}
+      title={t(isRoutingProfile ? "routingProfiles.importTitle" : "deeplink.loadingTitle")}
       onClose={stage === "saving" ? undefined : close}
       showClose={false}
       className="rv-dialog--busy"
     >
-      <p className="rv-dialog__text">
-        {stage === "saving" ? t("deeplink.savingDesc") : t("deeplink.loadingDesc")}
-      </p>
+      <p className="rv-dialog__text">{t(progressText)}</p>
     </Dialog>
   );
 };

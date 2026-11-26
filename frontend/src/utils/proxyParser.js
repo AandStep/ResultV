@@ -1071,6 +1071,12 @@ export const isSubscriptionURL = (text) => {
     return /^https?:\/\/.+/.test(trimmed) && !trimmed.includes("\n");
 };
 
+export const isRoutingDeepLink = (link) => {
+    if (!link) return false;
+    if (link.kind) return link.kind === "routing";
+    return /^resultv:\/*routing\//i.test(link.payload.trim());
+};
+
 export const isEncryptedSubscription = (text) => {
     const trimmed = text.trim();
     return (

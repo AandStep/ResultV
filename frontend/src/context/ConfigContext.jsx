@@ -34,8 +34,7 @@ export const ConfigProvider = ({ children }) => {
      * состояние, из-за чего раскрытое меню схлопывалось на каждом переходе.
      */
     const [sidebarOpen, setSidebarOpen] = useState(false);
-    const [pendingDeepLink, setPendingDeepLink] = useState("");
-    const [pendingDeepLinkSource, setPendingDeepLinkSource] = useState("");
+    const [pendingDeepLink, setPendingDeepLink] = useState(null);
 
     useEffect(() => {
         const applyConfig = (cfg) => {
@@ -59,11 +58,16 @@ export const ConfigProvider = ({ children }) => {
         // забирается разом.
         const takeDeepLink = async (event) => {
             const queued = await wailsAPI.takePendingDeepLink();
-            const text = String(queued?.payload || event?.payload || "").trim();
-            if (!text) return;
-            const source = queued?.payload ? queued?.source : event?.source;
-            setPendingDeepLink(text);
-            setPendingDeepLinkSource(typeof source === "string" ? source : "");
+            const link = queued?.payload ? queued : event;
+            const payload = String(link?.payload || "").trim();
+            if (!payload) return;
+            const source = typeof link.source === "string" ? link.source : "";
+            const kind = link.kind;
+            setPendingDeepLink((current) =>
+                current?.payload === payload && current.source === source && current.kind === kind
+                    ? current
+                    : { payload, source, kind },
+            );
         };
 
         EventsOn("deeplink:received", takeDeepLink);
@@ -107,8 +111,6 @@ export const ConfigProvider = ({ children }) => {
         setSidebarOpen,
         pendingDeepLink,
         setPendingDeepLink,
-        pendingDeepLinkSource,
-        setPendingDeepLinkSource,
     };
 
     return (
