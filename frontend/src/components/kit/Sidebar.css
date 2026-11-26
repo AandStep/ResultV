@@ -191,6 +191,10 @@
   cursor: pointer;
 }
 
+.rv-sidebar__collapse > .rv-icon {
+  transform: scaleX(-1);
+}
+
 /*
  * Название и кнопка свёртки идут тем же ходом, что подписи пунктов: место
  * сначала, текст потом. Невидимая кнопка нажатий не принимает — иначе в
@@ -223,4 +227,20 @@
 /* В сайдбаре пункт занимает всю ширину, а не 118 как в отдельном компоненте. */
 .rv-sidebar .rv-menu-btn {
   width: 100%;
+}
+
+/* В свёрнутой панели внутри кнопки 50 px, у иконки 24 px.
+   Отступ 13 px ставит её по центру и сохраняет общую ось при раскрытии. */
+.rv-sidebar__logo-btn,
+.rv-sidebar .rv-menu-btn {
+  padding-inline-start: calc(var(--rv-space-12) + 1px);
+}
+
+/* У этих контуров центр смещён влево внутри SVG. */
+.rv-sidebar .rv-menu-btn:is([data-icon="list"], [data-icon="settings"]) > .rv-icon > path {
+  transform: translateX(0.25px);
+}
+
+.rv-sidebar .rv-menu-btn[data-icon="buy"] > .rv-icon > path {
+  transform: translateX(1px);
 }

@@ -49,6 +49,7 @@ export default function Sidebar({
     <MenuBtn
       key={item.key}
       icon={item.icon}
+      data-icon={item.icon}
       label={item.label}
       showLabel={opened}
       active={item.key === activeKey}
