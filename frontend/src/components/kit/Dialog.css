@@ -198,6 +198,10 @@
   flex: 0 1 auto;
 }
 
+.rv-dialog--routing-preview .rv-dialog__actions {
+  flex-wrap: wrap;
+}
+
 .rv-dialog__actions--stack {
   flex-direction: column;
 }

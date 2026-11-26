@@ -66,6 +66,63 @@ func TestImportRoutingDeepLinkStoresAndActivates(t *testing.T) {
 	}
 }
 
+func TestImportRoutingDeepLinkPreservesActiveSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "first profile"},
+		{name: "another profile is active", active: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, t.TempDir())
+			wantActiveID := ""
+			if tc.active {
+				existing := strings.Replace(testProfileJSON, "impVPN Routing Whitelist", "Existing profile", 1)
+				p, err := a.ImportRoutingDeepLink(testRoutingLink(t, existing), true)
+				if err != nil {
+					t.Fatalf("activate existing profile: %v", err)
+				}
+				wantActiveID = p.ID
+			}
+
+			p, err := a.ImportRoutingDeepLink(testRoutingLink(t, testProfileJSON), false)
+			if err != nil {
+				t.Fatalf("import profile: %v", err)
+			}
+			rr := a.config.GetConfig().RoutingRules
+			if len(rr.Profiles) == 0 || rr.Profiles[len(rr.Profiles)-1].ID != p.ID {
+				t.Fatal("imported profile was not stored")
+			}
+			if rr.ActiveProfileID != wantActiveID {
+				t.Errorf("ActiveProfileID = %q, want %q", rr.ActiveProfileID, wantActiveID)
+			}
+		})
+	}
+}
+
+func TestSubscriptionRoutingProfileKeepsFallbackSelection(t *testing.T) {
+	a := newTestApp(t, t.TempDir())
+	cfg := a.config.GetConfig()
+	cfg.Subscriptions = []config.Subscription{{ID: "provider", Name: "Provider"}}
+	if err := a.config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	err := a.syncSubscriptionRoutingProfile("provider",
+		[]config.RoutingList{{URL: routingHeaderURL}}, nil, nil,
+		subscriptionRoutingHeader{Profile: &config.RoutingProfile{
+			Name: "Provider", DirectSites: []string{"example.com"},
+		}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := a.config.GetConfig().RoutingRules
+	if len(rr.Profiles) != 1 || rr.ActiveProfileID != rr.Profiles[0].ID {
+		t.Fatalf("subscription fallback did not select the stored profile: %+v", rr)
+	}
+}
+
 func TestImportRoutingDeepLinkTwiceUpdatesInPlace(t *testing.T) {
 	a := newTestApp(t, t.TempDir())
 	link := testRoutingLink(t, testProfileJSON)

@@ -34,7 +34,6 @@ const DeepLinkImportModal = () => {
     pendingDeepLink,
     setPendingDeepLink,
     handleBulkSaveProxies,
-    runApplyingRules,
     setActiveTab,
     setSubscriptions,
     syncRoutingLists,
@@ -135,7 +134,7 @@ const DeepLinkImportModal = () => {
     const myReq = reqId.current;
     setStage("saving");
     try {
-      await runApplyingRules(() => wailsAPI.importRoutingDeepLink(pendingDeepLink.payload, true));
+      await wailsAPI.importRoutingDeepLink(pendingDeepLink.payload, false);
       if (myReq === reqId.current) close();
     } catch (e) {
       if (myReq !== reqId.current) return;
@@ -227,6 +226,7 @@ const DeepLinkImportModal = () => {
   if (stage === "routing-preview") {
     return (
       <Dialog
+        className="rv-dialog--routing-preview"
         icon="subrouting"
         title={t("routingProfiles.importTitle")}
         subtitle={routingProfile.name}
@@ -235,7 +235,7 @@ const DeepLinkImportModal = () => {
           <>
             <Button onClick={close}>{t("common.cancel")}</Button>
             <Button variant="green" onClick={confirmRoutingProfile}>
-              {t("routingProfiles.importActivate")}
+              {t("routingProfiles.importConfirm")}
             </Button>
           </>
         }

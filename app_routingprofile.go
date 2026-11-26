@@ -98,7 +98,11 @@ func (a *App) ImportRoutingDeepLink(url string, makeActive bool) (config.Routing
 		a.log.Error(fmt.Sprintf("Профиль %q сохранён, но правила не собраны: %v", saved.Name, cerr))
 		return saved, nil
 	}
-	if aerr := a.applyRoutingRulesAndReconnect(a.config.GetConfig().RoutingRules); aerr != nil {
+	rr := a.config.GetConfig().RoutingRules
+	if rr.ActiveProfileID != saved.ID {
+		return saved, nil
+	}
+	if aerr := a.applyRoutingRulesAndReconnect(rr); aerr != nil {
 		a.log.Error(fmt.Sprintf("Профиль %q собран, но не применён: %v", saved.Name, aerr))
 	}
 	return saved, nil
@@ -136,7 +140,8 @@ func (a *App) upsertRoutingProfile(incoming config.RoutingProfile, makeActive bo
 	}
 
 	rr.Profiles = out
-	if makeActive || rr.ActiveProfileID == "" {
+	// Subscription routing keeps its fallback when no profile is selected.
+	if makeActive || (incoming.Source == "subscription" && rr.ActiveProfileID == "") {
 		rr.ActiveProfileID = incoming.ID
 	}
 	if err := a.config.UpdateRoutingRules(rr); err != nil {
