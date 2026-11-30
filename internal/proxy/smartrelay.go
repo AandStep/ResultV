@@ -17,6 +17,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -90,9 +91,11 @@ type SmartRelay struct {
 	store    *verdict.Store
 	health   *directHealth
 	probes   *probeGate
+	ctx      context.Context
+	cancel   context.CancelFunc
 
 	// probe вынесен полем, чтобы тест мог ответить без сети.
-	probe func(ctx context.Context, host string, gate *probeGate) verdict.Decision
+	probe func(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision
 
 	// inflight держит хосты, по которым проба уже идёт. Загрузка страницы
 	// открывает десятки соединений к одному имени разом; без этого каждое
@@ -142,12 +145,15 @@ func StartSmartRelay(opts SmartRelayOptions) (*SmartRelay, error) {
 		return nil, err
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	r := &SmartRelay{
 		opts:     opts,
 		listener: ln,
 		store:    store,
 		health:   newDirectHealth(nil),
 		probes:   newProbeGate(nil),
+		ctx:      ctx,
+		cancel:   cancel,
 		probe:    probeHost,
 		dirty:    make(chan struct{}, 1),
 		closed:   make(chan struct{}),
@@ -168,6 +174,7 @@ func (r *SmartRelay) Port() int { return r.listener.Addr().(*net.TCPAddr).Port }
 func (r *SmartRelay) Close() error {
 	var err error
 	r.closeOnce.Do(func() {
+		r.cancel()
 		close(r.closed)
 		err = r.listener.Close()
 		r.wg.Wait()
@@ -299,15 +306,15 @@ func (r *SmartRelay) serve(client net.Conn) {
 }
 
 // pipeVia ведёт соединение по выбранному пути.
-func (r *SmartRelay) pipeVia(client net.Conn, buffered *bufio.Reader, target string, tunnelPort int) {
+func (r *SmartRelay) pipeVia(client net.Conn, buffered io.Reader, target string, tunnelPort int) {
 	var (
 		up  net.Conn
 		err error
 	)
 	if tunnelPort != smartRelayDirect {
-		up, err = r.dialTunnel(context.Background(), target, tunnelPort)
+		up, err = r.dialTunnel(r.ctx, target, tunnelPort)
 	} else {
-		up, err = r.dialDirect(context.Background(), target)
+		up, err = r.dialDirect(r.ctx, target)
 	}
 	if err != nil {
 		return
@@ -331,7 +338,29 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 		return
 	}
 
-	res := connectSmartTCP(context.Background(), first[:n],
+	_, port, _ := net.SplitHostPort(target)
+	addr, _ := netip.ParseAddr(host)
+	namedHTTPS := port == "443" && !addr.IsValid()
+	opening := first[:n]
+	if namedHTTPS && isTLSClientHello(opening) && r.health.healthy() {
+		if probe := r.recheckAsync(host); probe != nil {
+			select {
+			case <-probe.ready:
+				switch choiceFor(probe.route) {
+				case chooseDirect:
+					r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, smartRelayDirect)
+					return
+				case chooseProxy:
+					r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, tunnelPort)
+					return
+				}
+			case <-r.ctx.Done():
+				return
+			}
+		}
+	}
+
+	res := connectSmartTCP(r.ctx, opening,
 		func(ctx context.Context) (net.Conn, error) { return r.dialDirect(ctx, target) },
 		func(ctx context.Context) (net.Conn, error) { return r.dialTunnel(ctx, target, tunnelPort) },
 	)
@@ -346,7 +375,11 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 	if raceTeaches(res) {
 		r.learnMu.Lock()
 		if generation == r.learnGeneration {
-			r.learn(host, res.ViaProxy)
+			if namedHTTPS && r.health.healthy() {
+				r.recheckLocked(host)
+			} else {
+				r.learn(host, res.ViaProxy)
+			}
 		}
 		r.learnMu.Unlock()
 	}
@@ -358,6 +391,10 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 		}
 	}
 	splice(client, buffered, res.Conn)
+}
+
+func isTLSClientHello(opening []byte) bool {
+	return len(opening) >= 6 && opening[0] == 22 && opening[1] == 3 && opening[5] == 1
 }
 
 // learn records a working direct connection. A VPN fallback only requests
@@ -377,33 +414,52 @@ func (r *SmartRelay) learn(host string, viaTunnel bool) {
 		r.markDirty()
 	}
 	if !addr.IsValid() {
-		r.recheckAsync(host)
+		r.recheckLocked(host)
 	}
 }
 
-// recheckAsync compares the direct and VPN paths for a hostname.
-func (r *SmartRelay) recheckAsync(host string) {
+type smartRelayProbe struct {
+	ready chan struct{}
+	route verdict.Decision
+}
+
+func (r *SmartRelay) recheckAsync(host string) *smartRelayProbe {
+	r.learnMu.Lock()
+	defer r.learnMu.Unlock()
+	return r.recheckLocked(host)
+}
+
+// recheckLocked shares one comparison with simultaneous connections to the host.
+func (r *SmartRelay) recheckLocked(host string) *smartRelayProbe {
 	if host == "" || r.probe == nil {
-		return
+		return nil
 	}
-	if _, busy := r.inflight.LoadOrStore(host, struct{}{}); busy {
-		return
+	probe := &smartRelayProbe{ready: make(chan struct{})}
+	if active, busy := r.inflight.LoadOrStore(host, probe); busy {
+		return active.(*smartRelayProbe)
 	}
 	generation := r.learnGeneration
 	go func() {
 		defer r.inflight.Delete(host)
-		d := r.probe(context.Background(), host, r.probes)
-		if d == verdict.Unknown {
-			return
+		var publish sync.Once
+		publishRoute := func(d verdict.Decision) {
+			publish.Do(func() {
+				probe.route = d
+				close(probe.ready)
+			})
 		}
-		r.learnMu.Lock()
-		defer r.learnMu.Unlock()
-		if generation != r.learnGeneration {
-			return
+		d := r.probe(r.ctx, host, r.probes, publishRoute)
+		if d != verdict.Unknown && r.ctx.Err() == nil {
+			r.learnMu.Lock()
+			if generation == r.learnGeneration {
+				r.store.Learn(host, d)
+				r.markDirty()
+			}
+			r.learnMu.Unlock()
 		}
-		r.store.Learn(host, d)
-		r.markDirty()
+		publishRoute(d)
 	}()
+	return probe
 }
 
 func (r *SmartRelay) dialDirect(ctx context.Context, target string) (net.Conn, error) {
@@ -491,7 +547,7 @@ func readLineLimited(reader *bufio.Reader, limit int) (string, error) {
 
 // splice сводит две стороны. Буфер читателя обязателен: в нём уже могут лежать
 // байты клиента, вычитанные вместе с заголовком.
-func splice(client net.Conn, buffered *bufio.Reader, up net.Conn) {
+func splice(client net.Conn, buffered io.Reader, up net.Conn) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

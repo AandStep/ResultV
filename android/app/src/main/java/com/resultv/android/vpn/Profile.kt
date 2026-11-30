@@ -209,7 +209,7 @@ private fun computeBadges(
  * Правится только голова: хвост («Reality», «gRPC») уже в нужном виде.
  * Список — копия PROTOCOL_CASE из ResultVPC/frontend/src/views/redesign/format.js.
  */
-private fun protocolCase(type: String): String = when (type.uppercase()) {
+internal fun protocolCase(type: String): String = when (type.uppercase()) {
     "HYSTERIA2" -> "Hysteria2"
     "HYSTERIA" -> "Hysteria"
     "VLESS" -> "VLESS"
@@ -221,6 +221,7 @@ private fun protocolCase(type: String): String = when (type.uppercase()) {
     "TUIC" -> "TUIC"
     "ANYTLS" -> "AnyTLS"
     "NAIVEPROXY", "NAIVE" -> "NaiveProxy"
+    "AUTO" -> "Auto"
     "SOCKS", "SOCKS5" -> type.uppercase()
     "HTTP", "HTTPS", "SSH" -> type.uppercase()
     else -> type.uppercase()

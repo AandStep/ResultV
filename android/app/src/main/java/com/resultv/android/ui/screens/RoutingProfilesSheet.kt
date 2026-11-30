@@ -20,8 +20,6 @@ import com.resultv.android.ui.components.RvButtonLabel
 import android.widget.Toast
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
-import com.resultv.android.vpn.parseRoutingMergeResult
-import mobile.Mobile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -522,33 +520,17 @@ fun RoutingProfilesSheets(open: Boolean, onDismiss: () -> Unit) {
                 onSave = { edited ->
                     editorBusy = true
                     editorScope.launch {
-                        val merged = withContext(Dispatchers.IO) {
-                            runCatching {
-                                Mobile.mergeRoutingProfile(
-                                    RoutingProfileRepository.storeJson(),
-                                    edited.toJson().toString(),
-                                    false,
-                                )
-                            }.getOrNull()
+                        val saved = withContext(Dispatchers.IO) {
+                            RoutingProfileRepository.merge(edited, makeActive = false)
                         }
-                        val state = merged?.let { parseRoutingMergeResult(it) }
-                        if (state == null) {
+                        if (saved == null) {
                             Toast.makeText(
                                 ctx,
                                 ctx.getString(R.string.routing_import_failed, "merge failed"),
                                 Toast.LENGTH_LONG,
                             ).show()
                         } else {
-                            RoutingProfileRepository.replaceAll(state.profiles, state.activeId)
-                            // Ищем по имени и происхождению, а не по id: у
-                            // нового профиля id назначает Go, и до слияния
-                            // его здесь неоткуда взять.
-                            val saved = state.profiles.firstOrNull {
-                                it.name == edited.name && it.source == edited.source
-                            }
-                            if (saved != null) {
-                                RoutingProfileCompiler.compile(saved, dataDir)
-                            }
+                            RoutingProfileCompiler.compile(saved, dataDir)
                             editorOpen = false
                         }
                         editorBusy = false

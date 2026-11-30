@@ -42,6 +42,10 @@ type probeOutcome struct {
 
 func (o probeOutcome) reachable() bool { return o.Err == nil && o.Status > 0 }
 
+func (o probeOutcome) usable() bool {
+	return o.reachable() && o.Status >= 200 && o.Status < 400 && !looksLikeRegionBlock(o)
+}
+
 // regionBlockMarkers are the paths and hosts services redirect a censored
 // region to. Kept as substrings because the exact URL differs per service and
 // per week; the shape does not.
@@ -89,7 +93,7 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 		return verdict.Direct
 	}
 	if direct.Err != nil || directBlocked {
-		if viaNode.Status >= 200 && viaNode.Status < 400 && !nodeBlocked {
+		if viaNode.usable() {
 			return verdict.Proxy
 		}
 		return verdict.Unknown
@@ -111,7 +115,8 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
-		DisableKeepAlives: true,
+		DisableKeepAlives:  true,
+		DisableCompression: true,
 		// The direct half has to actually be direct. Left to the standard
 		// dialer it would resolve through the OS resolver, receive a fake
 		// address, and dial into the TUN — measuring the engine it is supposed
@@ -152,8 +157,13 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 		return probeOutcome{Err: err, Elapsed: time.Since(start)}
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	// A 200 from a stalled connection is not a usable HTTPS response.
+	var n int64
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	}
 	return probeOutcome{
+		Err:      err,
 		Status:   resp.StatusCode,
 		Location: resp.Header.Get("Location"),
 		Bytes:    n,

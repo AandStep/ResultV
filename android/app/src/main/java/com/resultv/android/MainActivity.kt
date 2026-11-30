@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModelProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.annotation.DrawableRes
@@ -82,7 +83,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import mobile.Mobile
 import com.resultv.android.vpn.ACTION_START
 import com.resultv.android.vpn.ACTION_STOP
 import com.resultv.android.vpn.AppInventory
@@ -94,10 +94,10 @@ import com.resultv.android.vpn.ProfileRepository
 import com.resultv.android.vpn.SettingsRepository
 import com.resultv.android.vpn.RoutingProfileCompiler
 import com.resultv.android.vpn.RoutingProfileRepository
-import com.resultv.android.vpn.parseRoutingMergeResult
 import com.resultv.android.vpn.ResultVpnService
 import com.resultv.android.vpn.VpnState
 import com.resultv.android.vpn.VpnStatus
+import com.resultv.android.vpn.TelegramConnectViewModel
 
 private const val TAG = "ResultV/UI"
 
@@ -133,6 +133,8 @@ private enum class Tab(
 class MainActivity : ComponentActivity() {
 
     private var pendingStart: Boolean = false
+    private val telegramConnect by lazy { ViewModelProvider(this)[TelegramConnectViewModel::class.java] }
+    private var telegramReturnRequested by mutableStateOf(false)
 
     /**
      * Apply the user-selected locale before any resource is resolved. The
@@ -216,6 +218,9 @@ class MainActivity : ComponentActivity() {
                 AppShell(
                     dataDir = filesDir.absolutePath,
                     onPower = ::onPowerPressed,
+                    telegram = telegramConnect,
+                    telegramReturnRequested = telegramReturnRequested,
+                    onTelegramReturnHandled = { telegramReturnRequested = false },
                 )
             }
         }
@@ -258,6 +263,10 @@ class MainActivity : ComponentActivity() {
         if (intent.action != Intent.ACTION_VIEW) return
         val data = intent.data ?: return
         if (!data.scheme.equals("resultv", ignoreCase = true)) return
+        if (data.toString() == "resultv://telegram") {
+            telegramReturnRequested = true
+            return
+        }
         DeepLinkImporter.import(this, data.toString())
     }
 
@@ -310,6 +319,9 @@ class MainActivity : ComponentActivity() {
 private fun AppShell(
     dataDir: String,
     onPower: () -> Unit,
+    telegram: TelegramConnectViewModel,
+    telegramReturnRequested: Boolean,
+    onTelegramReturnHandled: () -> Unit,
 ) {
     ClearFocusOnImeHide()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
@@ -318,6 +330,13 @@ private fun AppShell(
     // the lightest way to push a detail screen from a settings row.
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var showCertWizard by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(telegramReturnRequested) {
+        if (telegramReturnRequested) {
+            tab = Tab.Settings
+            showLogs = false
+            showCertWizard = false
+        }
+    }
     // SaveableStateHolder retains each tab's `rememberSaveable` state across
     // tab switches, so returning to Proxies keeps the user's scroll position,
     // expanded subscriptions, sort mode and protocol filter instead of
@@ -386,6 +405,9 @@ private fun AppShell(
                         RoutingProfilesSheets(open = profilesOpen, onDismiss = { profilesOpen = false })
                     }
                     Tab.Settings -> SettingsScreen(
+                        telegram = telegram,
+                        telegramReturnRequested = telegramReturnRequested,
+                        onTelegramReturnHandled = onTelegramReturnHandled,
                         onOpenLogs = { showLogs = true },
                         onOpenCertWizard = { showCertWizard = true },
                     )
@@ -471,8 +493,7 @@ private fun BottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
  * Живёт в корне, поверх чего угодно: ссылка могла прийти, пока открыт любой
  * экран, а intent доходит раньше, чем что-либо отрисовано.
  *
- * Согласие делает три вещи по порядку: сливает профиль с хранилищем (правило
- * замены — в Go, один экземпляр с тестами), сохраняет и собирает правила.
+ * Сохраняет профиль без активации и собирает его правила.
  * Сборка ходит в сеть, поэтому до её конца кнопки заблокированы: иначе лист
  * закрылся бы раньше, чем что-то произошло.
  */
@@ -491,39 +512,28 @@ private fun RoutingImportSheet(dataDir: String) {
         onAccept = {
             busy = true
             scope.launch {
-                val merged = withContext(Dispatchers.IO) {
-                    runCatching {
-                        Mobile.mergeRoutingProfile(
-                            RoutingProfileRepository.storeJson(),
-                            profile.toJson().toString(),
-                            true,
-                        )
-                    }.getOrNull()
+                val saved = withContext(Dispatchers.IO) {
+                    RoutingProfileRepository.merge(profile, makeActive = false)
                 }
-                val state = merged?.let { parseRoutingMergeResult(it) }
-                if (state == null) {
+                if (saved == null) {
                     Toast.makeText(
                         ctx,
                         ctx.getString(R.string.routing_import_failed, "merge failed"),
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
-                    RoutingProfileRepository.replaceAll(state.profiles, state.activeId)
-                    val saved = state.active
-                    if (saved != null) {
-                        val outcome = RoutingProfileCompiler.compile(saved, dataDir)
-                        val msg = when {
-                            !outcome.ok ->
-                                ctx.getString(R.string.routing_import_failed, outcome.error)
-                            outcome.unresolved.isNotEmpty() ->
-                                ctx.getString(
-                                    R.string.routing_import_built_partly,
-                                    outcome.unresolved.size,
-                                )
-                            else -> ctx.getString(R.string.routing_import_done, saved.name)
-                        }
-                        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                    val outcome = RoutingProfileCompiler.compile(saved, dataDir)
+                    val msg = when {
+                        !outcome.ok ->
+                            ctx.getString(R.string.routing_import_failed, outcome.error)
+                        outcome.unresolved.isNotEmpty() ->
+                            ctx.getString(
+                                R.string.routing_import_built_partly,
+                                outcome.unresolved.size,
+                            )
+                        else -> ctx.getString(R.string.routing_import_done, saved.name)
                     }
+                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                 }
                 busy = false
                 PendingRoutingImport.clear()

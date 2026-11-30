@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="telegram_title">Telegram login</string>
+    <string name="telegram_card_description">Import your ResultV subscriptions</string>
+    <string name="telegram_description">If you already have a subscription, click the green Telegram icon to add it. You can buy a subscription from our Telegram bot.</string>
+    <string name="telegram_sign_in">Connect a subscription through Telegram</string>
+    <string name="telegram_buy">Buy in Telegram</string>
+    <string name="telegram_waiting">Continue on the website.</string>
+    <string name="telegram_cancel_login">Cancel login</string>
+    <string name="telegram_cancelled">Telegram sign-in was canceled.</string>
+    <string name="telegram_timeout">Telegram sign-in timed out. Try again.</string>
+    <string name="telegram_auth_failed">Telegram could not verify your account. Try again.</string>
+    <string name="telegram_unavailable">Telegram sign-in is unavailable. Check your connection and try again.</string>
+    <string name="telegram_not_found">No ResultV subscriptions were found for this Telegram account.</string>
+    <string name="telegram_inactive">Your ResultV subscription is inactive. Check its status in the Telegram bot.</string>
+    <string name="telegram_ambiguous">This account has several subscriptions. Try again later.</string>
+    <string name="telegram_browser_missing">A browser is required to sign in with Telegram.</string>
+    <string name="telegram_already_added">Already added</string>
+    <string name="telegram_choice_inactive">Inactive</string>
+    <string name="telegram_preview_loading">Loading servers…</string>
+    <string name="telegram_preview_unavailable">Server preview unavailable.</string>
+    <string name="telegram_import_title">Import subscriptions</string>
+    <string name="telegram_import_description">Choose the subscriptions to add from your Telegram account.</string>
+    <string name="telegram_import">Import</string>
+    <string name="telegram_importing">Importing…</string>
+    <string name="telegram_import_failed">Could not load all selected subscriptions. Try importing the remaining ones again.</string>
+    <plurals name="telegram_imported">
+        <item quantity="one">%d subscription added</item>
+        <item quantity="other">%d subscriptions added</item>
+    </plurals>
+</resources>

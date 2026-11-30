@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="telegram_title">Вход через Telegram</string>
+    <string name="telegram_card_description">Импорт подписок ResultV</string>
+    <string name="telegram_description">Если подписка уже есть, нажмите зелёную иконку Telegram, чтобы добавить её. Подписку можно купить в нашем Telegram-боте.</string>
+    <string name="telegram_sign_in">Подключить подписку через Telegram</string>
+    <string name="telegram_buy">Купить в телеграм</string>
+    <string name="telegram_waiting">Продолжите подключение на сайте.</string>
+    <string name="telegram_cancel_login">Отменить вход</string>
+    <string name="telegram_cancelled">Вход через Telegram отменён.</string>
+    <string name="telegram_timeout">Время ожидания входа истекло. Попробуйте ещё раз.</string>
+    <string name="telegram_auth_failed">Telegram не подтвердил аккаунт. Попробуйте ещё раз.</string>
+    <string name="telegram_unavailable">Вход через Telegram недоступен. Проверьте подключение и попробуйте ещё раз.</string>
+    <string name="telegram_not_found">Для этого аккаунта Telegram подписки ResultV не найдены.</string>
+    <string name="telegram_inactive">Подписка ResultV неактивна. Проверьте её статус в Telegram-боте.</string>
+    <string name="telegram_ambiguous">К аккаунту привязано несколько подписок. Повторите вход позже.</string>
+    <string name="telegram_browser_missing">Для входа через Telegram нужен браузер.</string>
+    <string name="telegram_already_added">Уже добавлена</string>
+    <string name="telegram_choice_inactive">Неактивна</string>
+    <string name="telegram_preview_loading">Загружаем серверы…</string>
+    <string name="telegram_preview_unavailable">Не удалось загрузить список серверов.</string>
+    <string name="telegram_import_title">Импорт подписок</string>
+    <string name="telegram_import_description">Выберите подписки из вашего аккаунта Telegram.</string>
+    <string name="telegram_import">Импортировать</string>
+    <string name="telegram_importing">Импортируем…</string>
+    <string name="telegram_import_failed">Не удалось загрузить все выбранные подписки. Попробуйте импортировать оставшиеся ещё раз.</string>
+    <plurals name="telegram_imported">
+        <item quantity="one">Добавлена %d подписка</item>
+        <item quantity="few">Добавлено %d подписки</item>
+        <item quantity="many">Добавлено %d подписок</item>
+        <item quantity="other">Добавлено %d подписки</item>
+    </plurals>
+</resources>

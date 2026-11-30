@@ -93,10 +93,26 @@ fun ProtocolBadge(text: String, first: Boolean, accent: HomeLook) {
     val badge = protocolBadgeColors(palette, first, accent)
     val bg by animateColorAsState(targetValue = badge.fill, animationSpec = spec, label = "badgeBg")
     val fg by animateColorAsState(targetValue = badge.text, animationSpec = spec, label = "badgeFg")
-    val shape = RoundedCornerShape(percent = 50)
     // На белой карточке и светлой группе нейтральные заливки совпадают с фоном.
     val outline = if (accent == HomeLook.Idle) palette.chipOutline else Color.Transparent
 
+    RvBadgeSurface(text, bg, fg, outline)
+}
+
+/** The desktop subscription preview uses Badge First for every count. */
+@Composable
+internal fun SubscriptionCountBadge(text: String, section: Boolean) {
+    val colors = RvColor
+    RvBadgeSurface(
+        text,
+        if (section) colors.LightGray else colors.mainA10,
+        if (section) colors.whiteA50 else colors.Main,
+    )
+}
+
+@Composable
+private fun RvBadgeSurface(text: String, bg: Color, fg: Color, outline: Color = Color.Transparent) {
+    val shape = RoundedCornerShape(percent = 50)
     Box(
         modifier = Modifier
             .height(20.dp)

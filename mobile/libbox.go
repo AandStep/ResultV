@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -592,17 +593,13 @@ func fetchSubscription(subURL, dataDir string, opts SubscriptionFetchOptions) (s
 		userAgent = "ResultV/3.1.1"
 	}
 	headers := subscriptionDeviceHeaders(opts)
-	primaryRes, primaryErr := fetchSubscriptionWithUA(subURL, userAgent, hwid, headers)
+	primaryRes, primaryErr := fetchSubscriptionWithUA(subURL, userAgent, hwid, headers, opts.Preview)
 
 	if primaryErr != nil {
 		return subscriptionResult{}, primaryErr
 	}
 	entries := primaryRes.Entries
 	rawCount := len(entries)
-	// Convert 0.0.0.0 placeholder rows into SECTION labels (matches the
-	// desktop pipeline). impVPN-style helper rows like "👇 выберите конфиг
-	// ниже" stay in list order but are non-clickable.
-	entries = proxy.FinalizeSubscriptionEntries(entries)
 	// Saving or refreshing a subscription requires a connectable entry.
 	hasReal := false
 	for _, e := range entries {
@@ -746,7 +743,7 @@ func subscriptionDeviceHeaders(opts SubscriptionFetchOptions) map[string]string 
 // fetchSubscriptionWithUA returns the parsed result + diag string for
 // telemetry. diag is a short human-readable summary used when the
 // caller wants to surface why a fetch produced zero usable entries.
-func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[string]string) (subscriptionFetchResult, error) {
+func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[string]string, allowNotices bool) (subscriptionFetchResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -769,13 +766,15 @@ func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[st
 	}
 	defer resp.Body.Close()
 
-	// The panel can report the refusal with an otherwise successful HTTP
-	// status and a non-connectable placeholder in the response body.
+	// A successful HTTP response can contain provider notices about a device refusal.
+	var hwidError error
 	if strings.EqualFold(resp.Header.Get("X-Hwid-Not-Supported"), "true") {
-		return subscriptionFetchResult{}, errors.New("subscription_hwid_required")
+		hwidError = errors.New("subscription_hwid_required")
+	} else if strings.EqualFold(resp.Header.Get("X-Hwid-Max-Devices-Reached"), "true") {
+		hwidError = errors.New("subscription_hwid_limit_reached")
 	}
-	if strings.EqualFold(resp.Header.Get("X-Hwid-Max-Devices-Reached"), "true") {
-		return subscriptionFetchResult{}, errors.New("subscription_hwid_limit_reached")
+	if hwidError != nil && (!allowNotices || resp.StatusCode != http.StatusOK) {
+		return subscriptionFetchResult{}, hwidError
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -795,23 +794,36 @@ func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[st
 	entries, err := proxy.ParseSubscriptionBody(string(body))
 	diag := fmt.Sprintf("ua=%q bytes=%d parsed=%d", userAgent, len(body), len(entries))
 	if err != nil {
+		if hwidError != nil {
+			return subscriptionFetchResult{}, hwidError
+		}
 		return subscriptionFetchResult{Diag: diag}, fmt.Errorf("parsing subscription (%s): %w", diag, err)
 	}
+	// Normalize placeholder addresses before deciding what the preview can show.
+	entries = proxy.FinalizeSubscriptionEntries(entries)
 	// SIP008 / clash convention: traffic quota and expiry come in via
 	// `Subscription-Userinfo`, friendly name in `Profile-Title`,
 	// per-sub help link in `Support-Url`. All optional — providers that
 	// don't set them get empty strings here and the UI hides the
 	// corresponding affordance instead of falling back to a hardcoded value.
-	return subscriptionFetchResult{
-		Entries:              entries,
-		UserInfo:             resp.Header.Get("Subscription-Userinfo"),
-		Title:                resp.Header.Get("Profile-Title"),
-		SupportURL:           strings.TrimSpace(resp.Header.Get("Support-Url")),
-		Diag:                 diag,
-		RoutingProfileHeader: resp.Header.Get("Routing"),
-		RoutingListsHeader:   resp.Header.Get("Routing-Lists"),
-		Body:                 string(body),
-	}, nil
+	result := subscriptionFetchResult{
+		Entries:    entries,
+		UserInfo:   resp.Header.Get("Subscription-Userinfo"),
+		Title:      resp.Header.Get("Profile-Title"),
+		SupportURL: strings.TrimSpace(resp.Header.Get("Support-Url")),
+		Diag:       diag,
+	}
+	if hwidError != nil {
+		result.Entries = slices.DeleteFunc(entries, func(entry config.ProxyEntry) bool { return entry.Type != "SECTION" })
+		if len(result.Entries) == 0 {
+			return subscriptionFetchResult{}, hwidError
+		}
+		return result, nil
+	}
+	result.RoutingProfileHeader = resp.Header.Get("Routing")
+	result.RoutingListsHeader = resp.Header.Get("Routing-Lists")
+	result.Body = string(body)
+	return result, nil
 }
 
 // normalizeSubscriptionURL applies provider-specific URL tweaks. impio.space

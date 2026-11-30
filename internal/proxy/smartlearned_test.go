@@ -86,7 +86,7 @@ func TestSmartLearnedRoutesResetDiscardsAnOngoingProbe(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = relay.Close() })
 	started, result := make(chan struct{}), make(chan struct{})
-	relay.probe = func(context.Context, string, *probeGate) verdict.Decision {
+	relay.probe = func(context.Context, string, *probeGate, func(verdict.Decision)) verdict.Decision {
 		close(started)
 		<-result
 		return verdict.Proxy

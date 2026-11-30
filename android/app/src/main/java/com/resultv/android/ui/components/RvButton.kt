@@ -1,26 +1,46 @@
 package com.resultv.android.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.resultv.android.theme.RvColor
+import com.resultv.android.theme.RvIcon
+import com.resultv.android.theme.RvMotion
 import com.resultv.android.theme.paletteFor
 import com.resultv.android.theme.rvBorderBrush
+import com.resultv.android.theme.rvPress
 import com.resultv.android.theme.RvBorderBrush
 import androidx.compose.ui.graphics.Brush
 import com.resultv.android.theme.RvSpace
@@ -41,6 +61,10 @@ fun RvButton(
     outline: Brush,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    interactionSource: MutableInteractionSource? = null,
+    indication: Indication? = LocalIndication.current,
+    pressed: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -48,14 +72,69 @@ fun RvButton(
         modifier = modifier
             .height(52.dp)
             .alpha(if (enabled) 1f else 0.5f)
-            .clip(shape)
+            .rvPress(pressed, shape)
             .background(fill)
             .border(1.dp, outline, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource, indication, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.xs, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
     )
+}
+
+internal enum class RvButtonVariant { Default, Green }
+
+/** Default and Green variants of the desktop kit's Button on the mobile grid. */
+@Composable
+internal fun RvKitButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    variant: RvButtonVariant = RvButtonVariant.Default,
+    enabled: Boolean = true,
+    icon: Painter? = null,
+    iconOnly: Boolean = false,
+    iconTint: Color? = null,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val colors = RvColor
+    val green = variant == RvButtonVariant.Green
+    val active = enabled && pressed
+    val fill by animateColorAsState(
+        when {
+            green && active -> colors.mainA20
+            green -> colors.mainA10
+            active -> colors.DarkGrey
+            else -> colors.Grey
+        },
+        animationSpec = tween(RvMotion.durationMillis, easing = RvMotion.easing),
+        label = "kitButtonFill",
+    )
+    val text = if (green) colors.Main else colors.whiteA80
+    RvButton(
+        onClick = onClick,
+        fill = fill,
+        outline = if (green) SolidColor(colors.mainA10) else RvBorderBrush,
+        modifier = modifier,
+        enabled = enabled,
+        interactionSource = source,
+        indication = null,
+        pressed = active,
+        contentPadding = PaddingValues(horizontal = if (iconOnly) 0.dp else RvSpace.nest1),
+    ) {
+        if (icon != null) Icon(icon, if (iconOnly) label else null, Modifier.size(RvIcon.glyph), tint = iconTint ?: text)
+        if (!iconOnly) Text(
+            label,
+            style = RvButtonLabel,
+            fontWeight = FontWeight.Bold,
+            color = text,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Цвета кнопок макета: зелёная — основное действие, серая — второстепенное. */

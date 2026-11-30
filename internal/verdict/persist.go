@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const fileVersion = 2
+const fileVersion = 3
 
 type cacheFile struct {
 	Version int                          `json:"version"`
@@ -54,7 +54,8 @@ func Load(path string, now func() time.Time) (*Store, error) {
 		return New(salt, now), nil
 	}
 	var file cacheFile
-	if err := json.Unmarshal(raw, &file); err != nil || file.Version != fileVersion || len(file.Salt) == 0 {
+	if err := json.Unmarshal(raw, &file); err != nil ||
+		(file.Version != fileVersion && file.Version != 2) || len(file.Salt) == 0 {
 		salt, saltErr := NewSalt()
 		if saltErr != nil {
 			return nil, saltErr
@@ -65,6 +66,10 @@ func Load(path string, now func() time.Time) (*Store, error) {
 	for ns, space := range file.Spaces {
 		copied := make(map[string]Record, len(space))
 		for k, rec := range space {
+			// Old relays could learn Direct from a TLS handshake alone.
+			if file.Version == 2 && rec.Source == SourceLearned && rec.Decision == Direct {
+				continue
+			}
 			copied[k] = rec
 		}
 		s.spaces[ns] = copied

@@ -22,10 +22,10 @@ import (
 	"resultproxy-wails/internal/verdict"
 )
 
-// probeRecheckTimeout caps one host's whole re-check. Both halves run in
-// parallel, so this is the wall-clock cost of learning that one name is walled
-// off — and nothing waits on it.
-const probeRecheckTimeout = 12 * time.Second
+const (
+	probeRouteTimeout   = 500 * time.Millisecond
+	probeRecheckTimeout = 12 * time.Second
+)
 
 // probeHost asks one host the same question twice — directly and through the
 // node — and returns what the pair of answers proves.
@@ -34,14 +34,14 @@ const probeRecheckTimeout = 12 * time.Second
 // Russian address with a 302 to a region page in 407 ms over a perfectly
 // healthy TCP connection, so the direct path wins the race while the site stays
 // broken. Only reading the answer tells the two apart.
-func probeHost(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+func probeHost(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision {
 	if host == "" || gate == nil {
 		return verdict.Unknown
 	}
 	if !gate.allow(host) {
 		return verdict.Unknown
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeRecheckTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, probeRecheckTimeout)
 	defer cancel()
 
 	url := "https://" + host + "/"
@@ -50,17 +50,41 @@ func probeHost(ctx context.Context, host string, gate *probeGate) verdict.Decisi
 		viaNode bool
 	}
 	results := make(chan half, 2)
-	go func() { results <- half{probeFetch(ctx, url, false), false} }()
-	go func() { results <- half{probeFetch(ctx, url, true), true} }()
+	go func() { results <- half{probeFetch(probeCtx, url, false), false} }()
+	go func() { results <- half{probeFetch(probeCtx, url, true), true} }()
+
+	var routeDeadline <-chan time.Time
+	if publishRoute != nil {
+		timer := time.NewTimer(probeRouteTimeout)
+		defer timer.Stop()
+		routeDeadline = timer.C
+	}
 
 	var direct, viaNode probeOutcome
-	for i := 0; i < 2; i++ {
-		r := <-results
-		if r.viaNode {
-			viaNode = r.out
-		} else {
-			direct = r.out
+	for remaining := 2; remaining > 0; {
+		select {
+		case <-routeDeadline:
+			routeDeadline = nil
+			if viaNode.usable() {
+				publishRoute(verdict.Proxy)
+			} else {
+				publishRoute(verdict.Unknown)
+			}
+		case r := <-results:
+			remaining--
+			if r.viaNode {
+				viaNode = r.out
+			} else {
+				direct = r.out
+				if routeDeadline != nil && direct.usable() {
+					routeDeadline = nil
+					publishRoute(verdict.Direct)
+				}
+			}
 		}
+	}
+	if ctx.Err() != nil {
+		return verdict.Unknown
 	}
 
 	decision := classifyProbe(direct, viaNode)

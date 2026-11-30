@@ -7,7 +7,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import mobile.Mobile
 import org.json.JSONObject
 
 private const val TAG = "ResultV/SubRouting"
@@ -96,24 +95,13 @@ object SubscriptionRouting {
         // Подсунуть сюда id сохранённого значило бы выдать синхронизацию за
         // правку — а правка бережёт у сохранённого ровно то, что подписка и
         // должна обновлять: ссылки на списки и имя издателя.
-        val merged = withContext(Dispatchers.IO) {
-            runCatching {
-                Mobile.mergeRoutingProfile(
-                    RoutingProfileRepository.storeJson(),
-                    incoming.toJson().toString(),
-                    activate,
-                )
-            }.getOrNull()
+        val saved = withContext(Dispatchers.IO) {
+            RoutingProfileRepository.merge(incoming, makeActive = activate)
         }
-        val state = merged?.let { parseRoutingMergeResult(it) }
-        if (state == null) {
+        if (saved == null) {
             Log.w(TAG, "merge failed for subscription $subId")
             return
         }
-        RoutingProfileRepository.replaceAll(state.profiles, state.activeId)
-        val saved = state.profiles.firstOrNull {
-            it.source == "subscription" && it.subscriptionId == subId
-        } ?: return
         AppLog.info(
             R.string.log_routing_from_subscription, subName,
             source = AppLog.resolve(R.string.log_source_config),

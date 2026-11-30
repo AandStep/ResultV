@@ -1,5 +1,7 @@
 package com.resultv.android.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.resultv.android.R
 import com.resultv.android.theme.CategoryTint
 import com.resultv.android.theme.RvColor
+import com.resultv.android.theme.RvMotion
 import com.resultv.android.theme.rvBorder
 import com.resultv.android.theme.RvSpace
 import com.resultv.android.theme.SegoeUi
@@ -82,6 +87,7 @@ private val SheetDesc = TextStyle(fontFamily = SegoeUi, fontSize = 10.sp, lineHe
 private val GroupLabelStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 14.4.sp, fontWeight = FontWeight.SemiBold)
 private val RowTitle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 15.6.sp, fontWeight = FontWeight.Bold)
 internal val SheetNoteStyle = TextStyle(fontFamily = SegoeUi, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold)
+internal val SheetBodyStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 15.6.sp)
 private val FieldStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 16.8.sp, fontWeight = FontWeight.SemiBold)
 
 /** Шторка раздела: Black, шапка раздела, группы через 20. */
@@ -94,6 +100,7 @@ internal fun SettingsSheet(
     description: String,
     sheetState: SheetState,
     onDismiss: () -> Unit,
+    showClose: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
@@ -128,7 +135,7 @@ internal fun SettingsSheet(
                     Text(title, style = SheetTitle, color = RvColor.White)
                     Text(description, style = SheetDesc, color = RvColor.description)
                 }
-                Box(
+                if (showClose) Box(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
@@ -252,7 +259,7 @@ internal fun SheetToggleRow(
             role = Role.Switch,
             onValueChange = onCheckedChange,
         ),
-        trailing = { RvSwitch(checked = checked) },
+        trailing = { RvSwitch(checked = checked, enabled = enabled) },
         below = below,
     )
 }
@@ -263,22 +270,30 @@ internal fun SheetToggleRow(
  * Сам не нажимается: жест держит строка.
  */
 @Composable
-internal fun RvSwitch(checked: Boolean) {
+internal fun RvSwitch(checked: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier) {
+    val colors = RvColor
+    val offset by animateDpAsState(
+        if (checked) 22.dp else 0.dp,
+        animationSpec = tween(RvMotion.durationMillis, easing = RvMotion.easing),
+        label = "switchKnob",
+    )
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(46.dp)
             .height(26.dp)
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(CircleShape)
-            .background(RvColor.Grey)
+            .background(if (checked && !colors.isDark) colors.DarkGrey else colors.Grey)
             .rvBorder(CircleShape)
             .padding(4.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
+                .offset(x = offset)
                 .size(16.dp)
                 .clip(CircleShape)
-                .background(if (checked) RvColor.Main else RvColor.whiteA20),
+                .background(if (checked) colors.Main else if (colors.isDark) colors.whiteA20 else colors.whiteA50),
         )
     }
 }

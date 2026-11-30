@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobile.Mobile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -265,13 +266,20 @@ object RoutingProfileRepository {
         }
     }
 
-    /** Текущее хранилище в том виде, в каком его ждёт `Mobile.mergeRoutingProfile`. */
-    fun storeJson(): String = encodeRoutingProfiles(_state.value)
-
-    /** Применить результат merge: весь новый список плюс активный. */
+    /** Merge from the latest state under the same lock as edits and activation. */
     @Synchronized
-    fun replaceAll(profiles: List<RoutingProfile>, activeId: String) =
-        mutate { RoutingProfilesState(profiles, activeId) }
+    fun merge(incoming: RoutingProfile, makeActive: Boolean): RoutingProfile? {
+        val raw = try {
+            Mobile.mergeRoutingProfile(encodeRoutingProfiles(_state.value), incoming.toJson().toString(), makeActive)
+        } catch (_: Exception) {
+            return null
+        }
+        val next = parseRoutingMergeResult(raw) ?: return null
+        val id = JSONObject(raw).optJSONObject("saved")?.optString("id") ?: return null
+        val saved = next.profiles.firstOrNull { it.id == id } ?: return null
+        mutate { next }
+        return saved
+    }
 
     @Synchronized
     fun setActive(id: String) = mutate { s ->
@@ -311,11 +319,10 @@ object RoutingProfileRepository {
         if (next == _state.value) return
         _state.value = next
         val f = file ?: return
-        val blob = encodeRoutingProfiles(next)
         scope.launch {
             writeLock.withLock {
                 try {
-                    f.writeText(blob)
+                    f.writeText(encodeRoutingProfiles(_state.value))
                 } catch (t: Throwable) {
                     Log.e(TAG, "failed to persist routing profiles", t)
                     AppLog.error(

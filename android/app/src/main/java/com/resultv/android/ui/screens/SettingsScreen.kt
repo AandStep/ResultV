@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ import com.resultv.android.theme.RvSpace
 import com.resultv.android.theme.rvBorder
 import com.resultv.android.ui.components.SettingIcon
 import com.resultv.android.vpn.SettingsRepository
+import com.resultv.android.vpn.TelegramConnectViewModel
 
 private const val PRIVACY_POLICY_URL = "https://result-proxy.ru/privacy.html"
 
@@ -76,54 +78,76 @@ private enum class SettingsSubcategory(
     val labelRes: Int,
     /** Короткое описание под заголовком шторки. */
     val descRes: Int,
-    val icon: ImageVector,
+    val icon: @Composable () -> ImageVector,
     val tint: CategoryTint,
     /** Пункты раздела в списке настроек («• DNS  • IPv6 …»). */
     val itemsRes: Int,
 ) {
+    Telegram(
+        R.string.telegram_title, R.string.telegram_description,
+        { ImageVector.vectorResource(R.drawable.ic_telegram) }, RvCategory.Main,
+        R.string.telegram_card_description,
+    ),
     Network(
         R.string.settings_group_network, R.string.settings_group_network_desc,
-        Icons.Outlined.Public, RvCategory.Main,
+        { Icons.Outlined.Public }, RvCategory.Main,
         R.string.settings_group_network_items,
     ),
     Ping(
         R.string.settings_group_ping, R.string.settings_group_ping_desc,
-        Icons.Outlined.NetworkPing, RvCategory.Cyan,
+        { Icons.Outlined.NetworkPing }, RvCategory.Cyan,
         R.string.settings_group_ping_items,
     ),
     Security(
         R.string.settings_group_security, R.string.settings_group_security_desc,
-        Icons.Outlined.Security, RvCategory.Red,
+        { Icons.Outlined.Security }, RvCategory.Red,
         R.string.settings_group_security_items,
     ),
     AdBlock(
         AdBlockGroupRes.label, AdBlockGroupRes.desc,
-        Icons.Outlined.Block, RvCategory.Red,
+        { Icons.Outlined.Block }, RvCategory.Red,
         AdBlockGroupRes.items,
     ),
     Experimental(
         R.string.settings_group_experimental, R.string.settings_group_experimental_desc,
-        Icons.Outlined.Science, RvCategory.Emerald,
+        { Icons.Outlined.Science }, RvCategory.Emerald,
         R.string.settings_group_experimental_items,
     ),
     Subscriptions(
         R.string.settings_group_subscriptions, R.string.settings_group_subscriptions_desc,
-        Icons.Outlined.RssFeed, RvCategory.Amber,
+        { Icons.Outlined.RssFeed }, RvCategory.Amber,
         R.string.settings_group_subscriptions_items,
     ),
     Appearance(
         R.string.settings_group_appearance, R.string.settings_group_appearance_desc,
-        Icons.Outlined.Palette, RvCategory.Violet,
+        { Icons.Outlined.Palette }, RvCategory.Violet,
         R.string.settings_group_appearance_items,
     ),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onOpenLogs: () -> Unit = {}, onOpenCertWizard: () -> Unit = {}) {
+internal fun SettingsScreen(
+    telegram: TelegramConnectViewModel,
+    telegramReturnRequested: Boolean,
+    onTelegramReturnHandled: () -> Unit,
+    onOpenLogs: () -> Unit = {},
+    onOpenCertWizard: () -> Unit = {},
+) {
     val settings by SettingsRepository.state.collectAsStateWithLifecycle()
+    val telegramState by telegram.state.collectAsStateWithLifecycle()
     var activeSheet by rememberSaveable { mutableStateOf<SettingsSubcategory?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dismissBlocked = rememberUpdatedState(activeSheet == SettingsSubcategory.Telegram && telegramState.importing)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { value -> value != SheetValue.Hidden || !dismissBlocked.value },
+    )
+    LaunchedEffect(telegramReturnRequested) {
+        if (telegramReturnRequested) {
+            activeSheet = SettingsSubcategory.Telegram
+            onTelegramReturnHandled()
+        }
+    }
 
     // Макет Settings (Figma 6871:4916): ровный список карточек через 8,
     // без подзаголовков категорий — у каждой строки свой цвет и пункты.
@@ -135,6 +159,7 @@ fun SettingsScreen(onOpenLogs: () -> Unit = {}, onOpenCertWizard: () -> Unit = {
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
         listOfNotNull(
+            SettingsSubcategory.Telegram,
             SettingsSubcategory.Appearance,
             SettingsSubcategory.Subscriptions,
             SettingsSubcategory.Security,
@@ -144,7 +169,7 @@ fun SettingsScreen(onOpenLogs: () -> Unit = {}, onOpenCertWizard: () -> Unit = {
             SettingsSubcategory.Experimental,
         ).forEach { sub ->
             SettingsEntry(
-                icon = sub.icon,
+                icon = sub.icon(),
                 tint = sub.tint,
                 title = stringResource(sub.labelRes),
                 description = stringResource(sub.itemsRes),
@@ -171,15 +196,23 @@ fun SettingsScreen(onOpenLogs: () -> Unit = {}, onOpenCertWizard: () -> Unit = {
     }
 
     activeSheet?.let { sheet ->
+        val selectingSubscriptions = sheet == SettingsSubcategory.Telegram && telegramState.choices.isNotEmpty()
         SettingsSheet(
-            icon = sheet.icon,
+            icon = if (selectingSubscriptions) Icons.Outlined.Security else sheet.icon(),
             tint = sheet.tint,
-            title = stringResource(sheet.labelRes),
-            description = stringResource(sheet.descRes),
+            title = stringResource(if (selectingSubscriptions) R.string.telegram_import_title else sheet.labelRes),
+            description = stringResource(if (selectingSubscriptions) R.string.telegram_import_description else sheet.descRes),
             sheetState = sheetState,
-            onDismiss = { activeSheet = null },
+            onDismiss = {
+                if (!dismissBlocked.value) {
+                    if (selectingSubscriptions) telegram.cancel()
+                    activeSheet = null
+                }
+            },
+            showClose = !selectingSubscriptions,
         ) {
             when (sheet) {
+                SettingsSubcategory.Telegram -> TelegramConnectContent(telegram, telegramState)
                 SettingsSubcategory.Subscriptions -> SubscriptionsGroup(settings)
                 SettingsSubcategory.Security -> SecurityGroup(settings)
                 SettingsSubcategory.AdBlock -> AdBlockGroupContent(

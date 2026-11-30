@@ -95,7 +95,7 @@ func TestPreviewRoutingDeepLinkRejectsJunk(t *testing.T) {
 	}
 }
 
-func TestMergeRoutingProfileAssignsIDAndActivatesFirst(t *testing.T) {
+func TestMergeRoutingProfileSavesWithoutActivating(t *testing.T) {
 	incoming, err := PreviewRoutingDeepLink(routingBindLink())
 	if err != nil {
 		t.Fatalf("подготовка: %v", err)
@@ -119,8 +119,8 @@ func TestMergeRoutingProfileAssignsIDAndActivatesFirst(t *testing.T) {
 	if id == "" {
 		t.Fatal("id не назначен")
 	}
-	if res.ActiveID != id {
-		t.Errorf("activeId = %q, ждали %q", res.ActiveID, id)
+	if res.ActiveID != "" {
+		t.Errorf("save-only import activated %q", res.ActiveID)
 	}
 }
 

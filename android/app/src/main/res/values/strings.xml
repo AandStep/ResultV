@@ -471,7 +471,7 @@
     <string name="routing_sheet_publisher">Published by %1$s</string>
     <string name="routing_sheet_counts">%1$d direct \u00b7 %2$d proxy \u00b7 %3$d block</string>
     <string name="routing_sheet_geo">Rule databases will be downloaded after you accept</string>
-    <string name="routing_sheet_accept">Add and enable</string>
+    <string name="routing_sheet_accept">Import</string>
     <string name="routing_sheet_decline">Cancel</string>
     <string name="routing_import_failed">Could not read the routing link: %1$s</string>
     <string name="routing_import_done">Routing profile \"%1$s\" added</string>

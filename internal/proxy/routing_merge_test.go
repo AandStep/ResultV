@@ -29,10 +29,8 @@ func TestUpsertAddsAndAssignsID(t *testing.T) {
 	if !ValidRoutingProfileID(saved.ID) {
 		t.Errorf("назначенный id %q не проходит ValidRoutingProfileID", saved.ID)
 	}
-	// Первый профиль становится активным, даже когда makeActive=false: иначе
-	// импорт выглядел бы как «ничего не произошло».
-	if activeID != saved.ID {
-		t.Errorf("activeID = %q, ждали %q", activeID, saved.ID)
+	if activeID != "" {
+		t.Errorf("save-only import activated %q", activeID)
 	}
 }
 

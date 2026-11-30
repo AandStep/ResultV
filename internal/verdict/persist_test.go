@@ -16,12 +16,46 @@
 package verdict
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLoadPreviousVersionForgetsLearnedDirect(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "verdicts.json")
+	s, err := Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Learn("broken.example", Direct)
+	s.Learn("blocked.example", Proxy)
+	s.Seed("manual.example", Direct, SourceUser)
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"version":3`), []byte(`"version":2`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := restored.Lookup("broken.example"); ok {
+		t.Fatal("retained former learned Direct")
+	}
+	for host, want := range map[string]Decision{"blocked.example": Proxy, "manual.example": Direct} {
+		if rec, ok := restored.Lookup(host); !ok || rec.Decision != want {
+			t.Errorf("%s: got %+v, want %v", host, rec, want)
+		}
+	}
+}
 
 func TestSaveLoadRoundTrip(t *testing.T) {
 	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)

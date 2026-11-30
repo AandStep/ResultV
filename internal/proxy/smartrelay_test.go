@@ -88,6 +88,41 @@ func TestSmartRelay_KnownDirect_GoesStraightOut(t *testing.T) {
 	}
 }
 
+func TestSmartRelayRoutesFirstTLSRequestViaNodeWhenProbeConfirmsBlock(t *testing.T) {
+	site := echoServer(t, "tunnel")
+	tunnel := fakeSocksInbound(t, site.Addr().String())
+	relay, err := StartSmartRelay(SmartRelayOptions{DataDir: t.TempDir(), TunnelPort: tunnel, MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	ready := make(chan struct{})
+	relay.learnMu.Lock()
+	relay.probe = func(_ context.Context, host string, _ *probeGate, publish func(verdict.Decision)) verdict.Decision {
+		if host != "blocked.example" {
+			t.Errorf("tested host = %q", host)
+		}
+		close(ready)
+		publish(verdict.Proxy)
+		return verdict.Proxy
+	}
+	relay.learnMu.Unlock()
+	conn := dialThroughRelay(t, relay.Port(), "blocked.example:443")
+	defer conn.Close()
+	opening := []byte{22, 3, 3, 0, 1, 1}
+	if _, err := conn.Write(opening); err != nil {
+		t.Fatal(err)
+	}
+	if reply, want := readAll(t, conn), "tunnel:"+string(opening); reply != want {
+		t.Fatalf("first TLS request: got %q, want %q", reply, want)
+	}
+	select {
+	case <-ready:
+	default:
+		t.Fatal("request used the node without the HTTPS comparison")
+	}
+}
+
 // A single race can connect through the tunnel without persisting a verdict.
 func TestSmartRelay_UnknownRaces_UsesTunnel(t *testing.T) {
 	tunnelSite := echoServer(t, "tunnel")
@@ -400,7 +435,9 @@ func TestSmartRelayHostnameProxyVerdictRequiresProbeConfirmation(t *testing.T) {
 	}
 	defer relay.Close()
 
-	relay.probe = func(context.Context, string, *probeGate) verdict.Decision { return verdict.Proxy }
+	relay.probe = func(context.Context, string, *probeGate, func(verdict.Decision)) verdict.Decision {
+		return verdict.Proxy
+	}
 	const host = "confirmed.example.org"
 	relay.learn(host, true)
 	waitFor(t, func() bool {

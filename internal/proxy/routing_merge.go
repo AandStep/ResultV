@@ -123,8 +123,7 @@ func routingProfileHandle(p config.RoutingProfile) string {
 //
 // Returns the new slice, the new active id, and the profile as stored. activeID
 // is the caller's current choice; makeActive asks for the incoming profile to
-// take over. A first profile always becomes active — importing one and having
-// nothing happen reads as a failure.
+// take over. A published deep link can also be saved with no active profile.
 func UpsertRoutingProfile(
 	stored []config.RoutingProfile,
 	incoming config.RoutingProfile,
@@ -193,7 +192,7 @@ func UpsertRoutingProfile(
 		}
 		out = append(out, incoming)
 	}
-	if makeActive || activeID == "" {
+	if makeActive || (activeID == "" && incoming.Source != "deeplink") {
 		activeID = incoming.ID
 	}
 	return out, activeID, incoming, nil

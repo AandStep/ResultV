@@ -157,7 +157,29 @@ object DeepLinkImporter {
                 responseJson.exceptionOrNull()?.message ?: "network error")
             return
         }
-        val response = JSONObject(responseJson.getOrNull()!!)
+        val response = JSONObject(responseJson.getOrThrow())
+        val fallbackName = subUrl.substringAfter("://").substringBefore('/')
+        val saved = saveFetchedSubscription(subUrl, response, sourceTag, fallbackName)
+        SubscriptionRouting.accept(
+            routingJson = response.optString("routing"),
+            subId = saved.id,
+            subName = saved.title.ifBlank { subUrl },
+            dataDir = dataDir,
+            activate = true,
+        )
+        val imported = saved.profiles.count { !it.isSection }
+        toast(ctx, R.string.deeplink_imported_subscription, imported)
+        AppLog.success(R.string.log_sub_imported, saved.title.ifBlank { fallbackName }, imported)
+    }
+
+    internal data class SavedSubscription(val id: String, val title: String, val profiles: List<Profile>)
+
+    internal fun saveFetchedSubscription(
+        subUrl: String,
+        response: JSONObject,
+        sourceTag: String,
+        fallbackName: String,
+    ): SavedSubscription {
         val arr = response.optJSONArray("entries") ?: JSONArray()
         val title = response.optString("title")
         val userInfo = response.optString("userInfo")
@@ -167,7 +189,7 @@ object DeepLinkImporter {
         // rather than spawning a duplicate; a fresh URL inserts a new one.
         val subId = SubscriptionRepository.upsert(
             url = subUrl,
-            name = title.ifBlank { subUrl.substringAfter("://").substringBefore('/') },
+            name = title.ifBlank { fallbackName },
             title = title,
             userInfo = userInfo,
             supportUrl = supportUrl,
@@ -188,19 +210,7 @@ object DeepLinkImporter {
             }
         }
         ProfileRepository.replaceForSubscription(subId, profiles)
-        // Маршрутизация провайдера приехала тем же ответом. activate=true:
-        // пользователь только что сам открыл эту ссылку.
-        SubscriptionRouting.accept(
-            routingJson = response.optString("routing"),
-            subId = subId,
-            subName = title.ifBlank { subUrl },
-            dataDir = dataDir,
-            activate = true,
-        )
-        val imported = profiles.count { !it.isSection }
-        toast(ctx, R.string.deeplink_imported_subscription, imported)
-        AppLog.success(R.string.log_sub_imported,
-            title.ifBlank { subUrl.substringAfter("://").substringBefore('/') }, imported)
+        return SavedSubscription(subId, title, profiles)
     }
 
     /**
