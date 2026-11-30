@@ -3087,6 +3087,17 @@ func (a *App) DeleteSubscription(subID string) error {
 // sees in the list view: every entry minus the ones hidden behind an AUTO
 // group as members.
 func visibleSubscriptionCount(entries []config.ProxyEntry) int {
+	memberIDs := subscriptionAutoMemberIDs(entries)
+	visible := 0
+	for _, e := range entries {
+		if !memberIDs[e.ID] {
+			visible++
+		}
+	}
+	return visible
+}
+
+func subscriptionAutoMemberIDs(entries []config.ProxyEntry) map[string]bool {
 	memberIDs := make(map[string]bool)
 	for _, e := range entries {
 		if !strings.EqualFold(e.Type, "AUTO") || len(e.Extra) == 0 {
@@ -3103,13 +3114,7 @@ func visibleSubscriptionCount(entries []config.ProxyEntry) int {
 			}
 		}
 	}
-	visible := 0
-	for _, e := range entries {
-		if !memberIDs[e.ID] {
-			visible++
-		}
-	}
-	return visible
+	return memberIDs
 }
 
 func extractProviderName(subURL string) string {

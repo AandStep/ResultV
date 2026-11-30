@@ -762,7 +762,8 @@
       "importing": "Importing…",
       "added": "Already added",
       "inactive": "Inactive",
-      "validUntil": "Valid until {{date}}",
+      "previewLoading": "Loading servers…",
+      "previewUnavailable": "Server preview unavailable.",
       "failed": "Could not load all selected subscriptions. Try importing the remaining ones again."
     },
     "copySubscription": "Copy subscription link",

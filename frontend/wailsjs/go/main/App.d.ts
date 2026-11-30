@@ -111,6 +111,8 @@ export function PingProxy(arg1:string,arg2:string,arg3:number,arg4:string):Promi
 
 export function PreviewRoutingDeepLink(arg1:string):Promise<config.RoutingProfile>;
 
+export function PreviewTelegramSubscription(arg1:string):Promise<Array<string>>;
+
 export function QueueDeepLink(arg1:string):Promise<void>;
 
 export function RedetectCountry(arg1:string):Promise<string>;

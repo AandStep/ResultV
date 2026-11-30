@@ -108,6 +108,42 @@ func (a *App) setTelegramImportChoices(subscriptions []telegramconnect.AccountSu
 	return choices
 }
 
+// PreviewTelegramSubscription returns the visible server types for a pending
+// Telegram choice. Only the import action persists the subscription.
+func (a *App) PreviewTelegramSubscription(id string) ([]string, error) {
+	a.telegramConnectMu.Lock()
+	sub, found := a.telegramImportChoices[id]
+	a.telegramConnectMu.Unlock()
+	if !found || a.config == nil {
+		return nil, errTelegramImportFailed
+	}
+
+	var entries []config.ProxyEntry
+	cfg := a.config.GetConfig()
+	if installed := installedTelegramSubscription(cfg, sub.URL); installed != "" {
+		for _, entry := range cfg.Proxies {
+			if entry.SubscriptionURL == installed {
+				entries = append(entries, entry)
+			}
+		}
+	} else if sub.Active {
+		preview, err := a.fetchSubscriptionFromURL(sub.URL, false)
+		if err != nil {
+			return nil, errTelegramImportFailed
+		}
+		entries = preview.Entries
+	}
+
+	members := subscriptionAutoMemberIDs(entries)
+	types := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !members[entry.ID] {
+			types = append(types, entry.Type)
+		}
+	}
+	return types, nil
+}
+
 // ImportTelegramSubscriptions installs the selected account subscriptions.
 // Failed choices remain available for retry until the selection is closed.
 func (a *App) ImportTelegramSubscriptions(ids []string) (TelegramImportResult, error) {

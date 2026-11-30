@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -142,5 +143,48 @@ func TestTelegramImportSelectionOnlyInstallsChosenSubscriptions(t *testing.T) {
 	}
 	if _, err := a.ImportTelegramSubscriptions([]string{choices[1].ID}); err == nil {
 		t.Fatal("finished selection was reusable")
+	}
+}
+
+func TestTelegramSubscriptionPreviewReturnsVisibleServerTypes(t *testing.T) {
+	a := newTestApp(t, t.TempDir())
+	const existing = "https://result-service.ru/s/existing"
+	cfg := a.config.GetConfig()
+	cfg.Subscriptions = []config.Subscription{{ID: "existing-sub", URL: existing}}
+	cfg.Proxies = []config.ProxyEntry{
+		{ID: "auto", Type: "AUTO", SubscriptionURL: existing, Extra: []byte(`{"members":["hidden"]}`)},
+		{ID: "hidden", Type: "VLESS", IP: "192.0.2.1", SubscriptionURL: existing},
+		{ID: "direct", Type: "HYSTERIA2", IP: "192.0.2.2", SubscriptionURL: existing},
+		{ID: "notice", Type: "SECTION", SubscriptionURL: existing},
+	}
+	if err := a.config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "vless://00000000-0000-4000-8000-000000000001@0.0.0.0:443#Device%20limit\n")
+	}))
+	defer server.Close()
+	transport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	choices := a.setTelegramImportChoices([]telegramconnect.AccountSubscription{
+		{URL: existing, Active: true},
+		{URL: server.URL + "/new", Active: true},
+	})
+	for i, want := range [][]string{{"AUTO", "HYSTERIA2", "SECTION"}, {"SECTION"}} {
+		got, err := a.PreviewTelegramSubscription(choices[i].ID)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("preview %d = %v, %v, want %v", i, got, err, want)
+		}
+	}
+	if got := a.config.GetConfig(); len(got.Subscriptions) != 1 || len(got.Proxies) != 4 {
+		t.Fatal("preview changed the installed subscriptions")
+	}
+	a.CancelTelegramSubscription()
+	if _, err := a.PreviewTelegramSubscription(choices[1].ID); err == nil {
+		t.Fatal("preview accepted an ID from a dismissed selection")
 	}
 }

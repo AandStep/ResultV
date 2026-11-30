@@ -210,6 +210,10 @@ export function PreviewRoutingDeepLink(arg1) {
   return window['go']['main']['App']['PreviewRoutingDeepLink'](arg1);
 }
 
+export function PreviewTelegramSubscription(arg1) {
+  return window['go']['main']['App']['PreviewTelegramSubscription'](arg1);
+}
+
 export function QueueDeepLink(arg1) {
   return window['go']['main']['App']['QueueDeepLink'](arg1);
 }

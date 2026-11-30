@@ -25,6 +25,7 @@ import {
   Connect,
   ConnectTelegramSubscription,
   ImportTelegramSubscriptions,
+  PreviewTelegramSubscription,
   CancelTelegramSubscription,
   Disconnect,
   DetectCountry,
@@ -73,6 +74,7 @@ export const wailsAPI = {
 
   connectTelegramSubscription: (language) => ConnectTelegramSubscription(language),
   importTelegramSubscriptions: (ids) => ImportTelegramSubscriptions(ids),
+  previewTelegramSubscription: (id) => PreviewTelegramSubscription(id),
   cancelTelegramSubscription: () => CancelTelegramSubscription(),
   
   connect: async (proxyStr, options, killSwitch) => {

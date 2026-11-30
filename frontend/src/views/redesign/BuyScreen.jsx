@@ -78,6 +78,16 @@ export default function BuyScreen() {
         setChoices(result.choices);
         setSelectedIds([]);
         setImportError(false);
+        for (const choice of result.choices) {
+          if (!choice.active && !choice.added) continue;
+          const updatePreview = (preview) => setChoices((items) =>
+            items.map((item) => item.id === choice.id ? { ...item, ...preview } : item),
+          );
+          wailsAPI.previewTelegramSubscription(choice.id).then(
+            (serverTypes) => updatePreview({ serverTypes: serverTypes || [] }),
+            () => updatePreview({ serverTypes: [] }),
+          );
+        }
       } else if (result.importedUrl) {
         setConnectedURL(result.importedUrl);
       }

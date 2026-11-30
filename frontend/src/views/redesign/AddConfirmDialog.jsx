@@ -36,10 +36,13 @@ export function countByType(proxies) {
   for (const p of proxies) {
     if (p.type === "AUTO") for (const id of p.extra?.members || []) members.add(id);
   }
+  return countServerTypes(proxies.filter((p) => !members.has(p.id)).map((p) => p.type));
+}
+
+export function countServerTypes(types) {
   const counts = new Map();
-  for (const p of proxies) {
-    if (members.has(p.id)) continue;
-    const key = String(p.type || "").toUpperCase();
+  for (const type of types) {
+    const key = String(type || "").toUpperCase();
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   return [...counts].map(([type, count]) => ({
@@ -47,6 +50,18 @@ export function countByType(proxies) {
     count,
     label: type === "SECTION" ? "Section" : (PROTOCOL_CASE[type] ?? type),
   }));
+}
+
+export function SubscriptionServerBadges({ items }) {
+  return (
+    <div className="rv-add-confirm__found">
+      {items.map((item) => (
+        <Badge key={item.type} color={item.type === "SECTION" ? "default" : "success"}>
+          {item.label} ({item.count})
+        </Badge>
+      ))}
+    </div>
+  );
 }
 
 export default function AddConfirmDialog({
@@ -81,13 +96,7 @@ export default function AddConfirmDialog({
       showClose={false}
     >
       <div className="rv-add-confirm">
-        <div className="rv-add-confirm__found">
-          {found.map((item) => (
-            <Badge key={item.type} color={item.type === "SECTION" ? "default" : "success"}>
-              {item.label} ({item.count})
-            </Badge>
-          ))}
-        </div>
+        <SubscriptionServerBadges items={found} />
 
         {routingLists.length > 0 && (
           <div className="rv-add-confirm__field">
