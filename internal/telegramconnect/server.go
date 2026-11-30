@@ -10,6 +10,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -43,7 +44,7 @@ type loginServer struct {
 	origin   string
 	clientID int64
 	verify   func(context.Context, string, string) (int64, error)
-	lookup   func(context.Context, int64) (string, error)
+	lookup   func(context.Context, int64) ([]AccountSubscription, error)
 	access   *AccessIssuer
 
 	mu       sync.Mutex
@@ -55,7 +56,7 @@ type loginServer struct {
 // NewHandler serves only the desktop login and one-time ticket endpoints.
 func NewHandler(origin string, clientID int64,
 	verify func(context.Context, string, string) (int64, error),
-	lookup func(context.Context, int64) (string, error),
+	lookup func(context.Context, int64) ([]AccountSubscription, error),
 	access ...*AccessIssuer,
 ) http.Handler {
 	server := &loginServer{
@@ -214,10 +215,7 @@ func (s *loginServer) verifyLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *loginServer) exchangeTicket(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Ticket   string `json:"ticket"`
-		Verifier string `json:"verifier"`
-	}
+	var input exchangeRequest
 	if decodeJSON(r.Body, &input) != nil || !validCode(input.Ticket) || !validCode(input.Verifier) {
 		respondError(w, http.StatusUnauthorized, ErrAuth)
 		return
@@ -233,18 +231,22 @@ func (s *loginServer) exchangeTicket(w http.ResponseWriter, r *http.Request) {
 	delete(s.tickets, input.Ticket)
 	s.mu.Unlock()
 
-	link, err := s.lookup(r.Context(), ticket.userID)
+	subscriptions, err := s.lookup(r.Context(), ticket.userID)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		respondError(w, http.StatusNotFound, ErrNotFound)
-	case errors.Is(err, ErrInactive):
-		respondError(w, http.StatusForbidden, ErrInactive)
-	case errors.Is(err, ErrAmbiguous):
-		respondError(w, http.StatusConflict, ErrAmbiguous)
-	case err != nil || SubscriptionKey(link) == "":
+	case err != nil || len(subscriptions) == 0 || slices.ContainsFunc(subscriptions, func(sub AccountSubscription) bool {
+		return SubscriptionKey(sub.URL) == ""
+	}):
 		respondError(w, http.StatusBadGateway, ErrUnavailable)
+	case len(subscriptions) == 1 && !subscriptions[0].Active:
+		respondError(w, http.StatusForbidden, ErrInactive)
+	case input.WantSubscriptions:
+		respondJSON(w, http.StatusOK, exchangeResponse{Subscriptions: subscriptions})
+	case len(subscriptions) == 1:
+		respondJSON(w, http.StatusOK, exchangeResponse{SubscriptionURL: subscriptions[0].URL})
 	default:
-		respondJSON(w, http.StatusOK, exchangeResponse{SubscriptionURL: link})
+		respondError(w, http.StatusConflict, ErrAmbiguous)
 	}
 }
 

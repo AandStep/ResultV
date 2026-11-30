@@ -736,7 +736,7 @@
     "title": "Buy a Server",
     "subtitle": "Get or connect an official ResultV subscription through Telegram.",
     "offerTitle": "ResultV Subscription",
-    "offerDescription": "If you already bought a subscription from @result_vpn_bot, click the green Telegram icon to add it automatically. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.",
+    "offerDescription": "If you already bought a subscription from @result_vpn_bot, click the green Telegram icon to add it. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.",
     "connect": "Connect a subscription through Telegram",
     "connecting": "Continue on the website.",
     "cancel": "Cancel login",
@@ -747,7 +747,6 @@
       "telegram_subscription_not_found": "No ResultV subscription was found for this Telegram account.",
       "telegram_subscription_inactive": "This subscription is inactive. Check its status in the Telegram bot.",
       "telegram_subscription_ambiguous": "This Telegram account has multiple subscriptions. Contact support.",
-      "telegram_subscription_unusable": "The subscription returned no available servers. Check its status and device limit in the bot.",
       "telegram_import_failed": "Could not load the subscription. Check your connection and try again.",
       "telegram_connect_busy": "Telegram login is already open in the browser.",
       "telegram_unavailable": "The connection service could not be reached. Try again."
@@ -755,6 +754,17 @@
     "purchase": "Buy in Telegram",
     "subscriptionTitle": "Your subscription: {{name}}",
     "subscriptionAdded": "Your subscription was added successfully!",
+    "subscriptionSectionsOnly": "Subscription added. Open Servers to see the provider’s notice.",
+    "import": {
+      "title": "Import subscriptions",
+      "subtitle": "Choose the subscriptions to add from your Telegram account.",
+      "add": "Import",
+      "importing": "Importing…",
+      "added": "Already added",
+      "inactive": "Inactive",
+      "validUntil": "Valid until {{date}}",
+      "failed": "Could not load all selected subscriptions. Try importing the remaining ones again."
+    },
     "copySubscription": "Copy subscription link",
     "copied": "Copied!",
     "copyFailed": "Could not copy the link"

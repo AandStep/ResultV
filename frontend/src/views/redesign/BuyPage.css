@@ -147,3 +147,63 @@
   width: 100%;
   height: 72px;
 }
+
+.rv-telegram-import__list {
+  display: grid;
+  gap: var(--rv-space-8);
+  min-height: 0;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.rv-telegram-import__choice {
+  display: flex;
+  align-items: center;
+  gap: var(--rv-space-12);
+  padding: var(--rv-space-12);
+  border-radius: var(--rv-radius-14);
+  background: var(--rv-white-a05);
+  overflow-wrap: anywhere;
+}
+
+.rv-telegram-import__choice:has(input:enabled) {
+  cursor: pointer;
+}
+
+.rv-telegram-import__choice:has(input:enabled):hover {
+  background: var(--rv-white-a10);
+}
+
+.rv-telegram-import__choice input {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--rv-main-color);
+}
+
+.rv-telegram-import__choice > span {
+  min-width: 0;
+}
+
+.rv-telegram-import__name,
+.rv-telegram-import__choice small {
+  display: block;
+}
+
+.rv-telegram-import__name {
+  color: var(--rv-white);
+}
+
+.rv-telegram-import__choice small {
+  color: var(--rv-white-a80);
+  font-size: var(--rv-chip-size);
+}
+
+.rv-telegram-import .rv-dialog__actions {
+  flex-wrap: wrap;
+}
+
+.rv-telegram-import .rv-btn[data-variant="green"] {
+  --btn-text: var(--rv-white);
+}

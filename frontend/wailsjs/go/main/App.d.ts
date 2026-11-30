@@ -31,7 +31,7 @@ export function CompileRoutingProfile(arg1:string,arg2:boolean):Promise<Record<s
 
 export function Connect(arg1:proxy.ProxyConfig,arg2:config.RoutingRules,arg3:boolean):Promise<proxy.ConnectResultDTO>;
 
-export function ConnectTelegramSubscription(arg1:string):Promise<string>;
+export function ConnectTelegramSubscription(arg1:string):Promise<main.TelegramConnectResult>;
 
 export function DebugFrontendLog(arg1:string):Promise<void>;
 
@@ -96,6 +96,8 @@ export function HasPendingConnect():Promise<boolean>;
 export function ImportConfig(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
 export function ImportRoutingDeepLink(arg1:string,arg2:boolean):Promise<config.RoutingProfile>;
+
+export function ImportTelegramSubscriptions(arg1:Array<string>):Promise<main.TelegramImportResult>;
 
 export function IsAdmin():Promise<boolean>;
 

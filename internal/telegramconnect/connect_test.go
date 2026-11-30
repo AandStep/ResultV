@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,10 @@ func TestConnectCanCancelAndRetry(t *testing.T) {
 
 func TestConnectReturnsSubscriptionOnlyToInitiatingClient(t *testing.T) {
 	const origin = "https://result-service.ru"
-	const subscription = origin + "/s/test-subscription"
+	want := []AccountSubscription{
+		{URL: origin + "/s/test-subscription", Name: "Personal", Active: true},
+		{URL: origin + "/s/another-subscription", Name: "Family"},
+	}
 	var lookupCount int
 	handler := NewHandler(origin, 123,
 		func(_ context.Context, token, nonce string) (int64, error) {
@@ -64,12 +68,12 @@ func TestConnectReturnsSubscriptionOnlyToInitiatingClient(t *testing.T) {
 			}
 			return 987654321, nil
 		},
-		func(_ context.Context, id int64) (string, error) {
+		func(_ context.Context, id int64) ([]AccountSubscription, error) {
 			lookupCount++
 			if id != 987654321 {
 				t.Fatal("lookup did not use verified Telegram ID")
 			}
-			return subscription, nil
+			return want, nil
 		},
 	)
 	server := httptest.NewServer(handler)
@@ -132,7 +136,57 @@ func TestConnectReturnsSubscriptionOnlyToInitiatingClient(t *testing.T) {
 			t.Fatal("desktop callback failed")
 		}
 	})
-	if err != nil || got != subscription || lookupCount != 1 {
-		t.Fatalf("connect result = %q, %v, lookups = %d", got, err, lookupCount)
+	if err != nil || !slices.Equal(got, want) || lookupCount != 1 {
+		t.Fatalf("connect result = %+v, %v, lookups = %d", got, err, lookupCount)
+	}
+}
+
+func TestExchangeAcceptsSingleSubscriptionFromLegacyBridge(t *testing.T) {
+	const link = Origin + "/s/legacy-single"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"subscriptionUrl":"`+link+`"}`)
+	}))
+	defer server.Close()
+
+	got, err := exchange(t.Context(), server.URL, newCode(), newCode())
+	if err != nil || len(got) != 1 || got[0].URL != link || !got[0].Active {
+		t.Fatalf("legacy bridge returned %+v, %v", got, err)
+	}
+}
+
+func TestExchangeTicketPreservesLegacyResponse(t *testing.T) {
+	active := AccountSubscription{URL: Origin + "/s/active", Active: true}
+	inactive := AccountSubscription{URL: Origin + "/s/inactive"}
+	for _, tc := range []struct {
+		name   string
+		subs   []AccountSubscription
+		status int
+		link   string
+	}{
+		{"single active", []AccountSubscription{active}, http.StatusOK, active.URL},
+		{"single inactive", []AccountSubscription{inactive}, http.StatusForbidden, ""},
+		{"multiple", []AccountSubscription{active, inactive}, http.StatusConflict, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ticket, verifier := newCode(), newCode()
+			server := loginServer{
+				tickets: map[string]loginTicket{ticket: {
+					loginSession: loginSession{challenge: challenge(verifier), expires: time.Now().Add(time.Minute)},
+					userID:       42,
+				}},
+				lookup: func(context.Context, int64) ([]AccountSubscription, error) { return tc.subs, nil },
+			}
+			body, _ := json.Marshal(map[string]string{"ticket": ticket, "verifier": verifier})
+			request := httptest.NewRequest(http.MethodPost, Prefix+"/exchange", strings.NewReader(string(body)))
+			response := httptest.NewRecorder()
+			server.exchangeTicket(response, request)
+			var reply exchangeResponse
+			if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != tc.status || reply.SubscriptionURL != tc.link || len(reply.Subscriptions) != 0 {
+				t.Fatalf("legacy response = %d, %+v", response.Code, reply)
+			}
+		})
 	}
 }

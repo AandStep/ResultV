@@ -182,6 +182,10 @@ export function ImportRoutingDeepLink(arg1, arg2) {
   return window['go']['main']['App']['ImportRoutingDeepLink'](arg1, arg2);
 }
 
+export function ImportTelegramSubscriptions(arg1) {
+  return window['go']['main']['App']['ImportTelegramSubscriptions'](arg1);
+}
+
 export function IsAdmin() {
   return window['go']['main']['App']['IsAdmin']();
 }

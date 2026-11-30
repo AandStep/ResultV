@@ -48,6 +48,7 @@ import (
 	"resultproxy-wails/internal/logger"
 	"resultproxy-wails/internal/proxy"
 	"resultproxy-wails/internal/system"
+	"resultproxy-wails/internal/telegramconnect"
 	"resultproxy-wails/internal/updater"
 )
 
@@ -149,10 +150,13 @@ type App struct {
 	resumeProxyID string
 	resumeMode    string
 
-	deepLinkMu            sync.Mutex
-	pendingDeepLink       string
-	telegramConnectMu     sync.Mutex
-	telegramConnectCancel context.CancelFunc
+	deepLinkMu             sync.Mutex
+	pendingDeepLink        string
+	telegramConnectMu      sync.Mutex
+	telegramConnectCancel  context.CancelFunc
+	telegramImportChoices  map[string]telegramconnect.AccountSubscription
+	telegramImporting      bool
+	telegramImportedUsable bool
 
 	updateMu     sync.Mutex
 	updateCancel context.CancelFunc
@@ -2616,7 +2620,8 @@ func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subsc
 	if res.ProfileTitle != "" {
 		providerName = res.ProfileTitle
 	}
-	baseID := time.Now().UnixMilli()
+	// Closely spaced imports can otherwise generate overlapping ranges of IDs.
+	baseID := time.Now().UnixNano()
 	for i := range entries {
 		entries[i].SubscriptionURL = subURL
 		entries[i].Provider = providerName
@@ -2863,7 +2868,7 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 	cfg := a.config.GetConfig()
 	staleIdx := -1
 	for i, s := range cfg.Subscriptions {
-		if s.URL != subURL {
+		if installProxies || s.URL != subURL {
 			continue
 		}
 		hasProxies := false
@@ -2882,7 +2887,7 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 		staleIdx = i
 		break
 	}
-	if staleIdx >= 0 && !installProxies {
+	if staleIdx >= 0 {
 		staleSubID := cfg.Subscriptions[staleIdx].ID
 		cfg.Subscriptions = append(cfg.Subscriptions[:staleIdx], cfg.Subscriptions[staleIdx+1:]...)
 		a.removeSubscriptionRoutingLists(&cfg, staleSubID)
@@ -2896,17 +2901,13 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 		return nil, err
 	}
 	entries := res.Entries
-	if installProxies && !hasUsableSubscriptionEntries(entries, subURL) {
-		return nil, errors.New("telegram_subscription_unusable")
-	}
-
 	displayName := name
 	if res.ProfileTitle != "" {
 		displayName = res.ProfileTitle
 	}
 
 	sub := config.Subscription{
-		ID:              fmt.Sprintf("%d", time.Now().UnixMilli()),
+		ID:              fmt.Sprintf("%d", time.Now().UnixNano()),
 		Name:            displayName,
 		URL:             subURL,
 		UpdatedAt:       time.Now().Format(time.RFC3339),

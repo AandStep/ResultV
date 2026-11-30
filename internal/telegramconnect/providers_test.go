@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,5 +75,42 @@ func TestTelegramVerifierAcceptsRSAKeyFromMixedJWKS(t *testing.T) {
 	claims["exp"] = time.Now().Add(-time.Minute).Unix()
 	if _, err := verify(t.Context(), sign(), nonce); !errors.Is(err, ErrAuth) {
 		t.Fatal("expired token was accepted")
+	}
+}
+
+func TestRemnawaveLookupReturnsAllMatchingSubscriptions(t *testing.T) {
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	expired := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/api/users" || !strings.Contains(query.Get("filters"), `"value":42`) ||
+			r.Header.Get("Authorization") != "Bearer lookup-token" {
+			t.Error("lookup did not use the scoped account query")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch query.Get("start") {
+		case "0":
+			fmt.Fprintf(w, `{"response":{"total":3,"users":[
+				{"telegramId":42,"username":"Personal","status":"ACTIVE","expireAt":%q,"subscriptionUrl":"https://result-service.ru/s/personal"},
+				{"telegramId":43,"username":"Another account","status":"ACTIVE","expireAt":%q,"subscriptionUrl":"https://result-service.ru/s/other"}
+			]}}`, future, future)
+		case "2":
+			fmt.Fprintf(w, `{"response":{"total":3,"users":[
+				{"telegramId":42,"username":"Family","status":"ACTIVE","expireAt":%q,"subscriptionUrl":"https://result-service.ru/s/family"}
+			]}}`, expired)
+		default:
+			t.Errorf("unexpected page offset %q", query.Get("start"))
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	got, err := RemnawaveLookup(server.URL, "lookup-token")(t.Context(), 42)
+	if err != nil {
+		t.Fatalf("lookup of multiple subscriptions failed: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "Personal" || !got[0].Active || got[1].Name != "Family" || got[1].Active {
+		t.Fatalf("unexpected matching subscriptions: %+v", got)
 	}
 }
