@@ -16,12 +16,66 @@
 package proxy
 
 import (
+	"compress/gzip"
+	"context"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"resultproxy-wails/internal/verdict"
 )
+
+func TestProbeRequiresAReadableSuccessBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/truncated":
+			w.Header().Set("Content-Length", "100000")
+			_, _ = io.WriteString(w, strings.Repeat("a", 3150))
+		case "/compressed":
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", "100000")
+			body := gzip.NewWriter(w)
+			_, _ = io.WriteString(body, strings.Repeat("a", 128*1024))
+			_ = body.Close()
+		case "/large":
+			_, _ = io.WriteString(w, strings.Repeat("a", 128*1024))
+		default:
+			_, _ = io.WriteString(w, "ok")
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	dial := (&net.Dialer{}).DialContext
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	partial := probeFetch(ctx, server.URL+"/truncated", false, dial)
+	compressed := probeFetch(ctx, server.URL+"/compressed", false, dial)
+	short := probeFetch(ctx, server.URL+"/short", false, dial)
+	large := probeFetch(ctx, server.URL+"/large", false, dial)
+	if partial.Status != 200 || partial.Bytes != 3150 || !errors.Is(partial.Err, io.ErrUnexpectedEOF) {
+		t.Errorf("the probe accepted an incomplete HTTP 200: %+v", partial)
+	}
+	if compressed.Status != 200 || compressed.Bytes <= 0 || compressed.Bytes >= 3150 || !errors.Is(compressed.Err, io.ErrUnexpectedEOF) {
+		t.Errorf("the probe accepted an incomplete gzip response: %+v", compressed)
+	}
+	if !short.reachable() || short.Bytes != 2 {
+		t.Errorf("the probe rejected a complete small response: %+v", short)
+	}
+	if !large.reachable() || large.Bytes != 64*1024 {
+		t.Errorf("the probe did not finish after the bounded sample: %+v", large)
+	}
+	if got := classifyProbe(partial, large); got != verdict.Proxy {
+		t.Errorf("truncated direct response with a usable VPN path: got %v, want proxy", got)
+	}
+	if got := classifyProbe(partial, partial); got != verdict.Unknown {
+		t.Errorf("truncated responses on both paths: got %v, want unknown", got)
+	}
+}
 
 func ok200() probeOutcome {
 	return probeOutcome{Status: 200, Bytes: 4096, Elapsed: 300 * time.Millisecond}

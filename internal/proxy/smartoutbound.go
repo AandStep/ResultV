@@ -25,6 +25,7 @@ import (
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/common/buf"
@@ -79,7 +80,7 @@ type smartOutbound struct {
 	resolveProxy func(ctx context.Context, fqdn string) ([]netip.Addr, error)
 
 	// probe is probeHost, indirected so tests can answer without a network.
-	probe func(ctx context.Context, host string, gate *probeGate) verdict.Decision
+	probe func(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision
 	// inflight holds the hosts a probe is already running for. A page load
 	// opens dozens of connections to one host at once; without this each of
 	// them would start its own probe and one page would spend the whole
@@ -107,7 +108,7 @@ func nodeUDPCheckFor(p ProxyConfig) nodeUDPCheck {
 }
 
 func newSmartOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options smartOutboundOptions) (adapter.Outbound, error) {
-	return &smartOutbound{
+	s := &smartOutbound{
 		Adapter:    outbound.NewAdapter(smartOutboundTag, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
 		ctx:        ctx,
 		outbound:   service.FromContext[adapter.OutboundManager](ctx),
@@ -119,10 +120,19 @@ func newSmartOutbound(ctx context.Context, router adapter.Router, logger log.Con
 		health:     newDirectHealth(nil),
 		probes:     newProbeGate(nil),
 		udpAlive:   service.FromContext[nodeUDPCheck](ctx),
-		probe:      probeHost,
 
 		proxyResolverTag: options.ProxyResolver,
-	}, nil
+	}
+	s.probe = func(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision {
+		return probeHost(ctx, host, gate, s.dialDirectProbe, publishRoute)
+	}
+	return s, nil
+}
+
+func (s *smartOutbound) dialDirectProbe(ctx context.Context, network, address string) (net.Conn, error) {
+	// Use the same interface and DNS as the user's direct connection. A
+	// separate resolver can send the probe to a different, working CDN edge.
+	return s.direct.DialContext(ctx, network, M.ParseSocksaddr(address))
 }
 
 // nodeCarriesUDP is the measured answer, and "not measured" is not the same as
@@ -281,6 +291,10 @@ func (s *smartOutbound) NewConnection(ctx context.Context, conn net.Conn, metada
 		s.connectUnknownTCP(ctx, conn, metadata, onClose)
 		return
 	}
+	s.dispatchTCP(ctx, conn, metadata, onClose, choice)
+}
+
+func (s *smartOutbound) dispatchTCP(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc, choice smartChoice) {
 	if choice == chooseProxy {
 		if err := s.resolveForProxy(ctx, &metadata); err != nil {
 			N.CloseOnHandshakeFailure(conn, onClose, err)
@@ -318,7 +332,18 @@ func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, me
 		return
 	}
 
-	res := connectSmartTCP(ctx, first[:n],
+	opening := first[:n]
+	choice := s.routeTLSOpening(ctx, &metadata, opening)
+	if err := ctx.Err(); err != nil {
+		N.CloseOnHandshakeFailure(conn, onClose, err)
+		return
+	}
+	if choice != chooseRace {
+		s.dispatchTCP(ctx, bufio.NewCachedConn(conn, buf.As(opening)), metadata, onClose, choice)
+		return
+	}
+
+	res := connectSmartTCP(ctx, opening,
 		func(dialCtx context.Context) (net.Conn, error) {
 			return s.direct.DialContext(dialCtx, N.NetworkTCP, metadata.Destination)
 		},
@@ -349,20 +374,42 @@ func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, me
 	s.connection.NewConnection(ctx, constantDialer{conn: server}, conn, metadata, onClose)
 }
 
+func (s *smartOutbound) routeTLSOpening(ctx context.Context, metadata *adapter.InboundContext, opening []byte) smartChoice {
+	if metadata.Destination.Port != 443 || !s.health.healthy() {
+		return chooseRace
+	}
+	// An inbound without sniffing can still recognize the leading TLS
+	// handshake record (22, version family 3) and ClientHello message (1).
+	clientHello := len(opening) >= 6 && opening[0] == 22 && opening[1] == 3 && opening[5] == 1
+	if metadata.Protocol != C.ProtocolTLS && !clientHello {
+		return chooseRace
+	}
+	probe := s.recheckAsync(smartHost(metadata))
+	if probe == nil {
+		return chooseRace
+	}
+	select {
+	case <-probe.ready:
+		return choiceFor(probe.route)
+	case <-ctx.Done():
+		return chooseRace
+	}
+}
+
 // noteRace turns one finished race into knowledge.
 //
-// A working direct connection can teach a direct route. A VPN fallback only
-// schedules the independent probe, which can confirm that the node is needed.
+// For named HTTPS destinations the independent probe must confirm the route:
+// a TLS reply alone says nothing about whether the page can be read.
 func (s *smartOutbound) noteRace(metadata adapter.InboundContext, res raceResult) {
 	if s.store == nil || !raceTeaches(res) || !s.health.healthy() {
 		return
 	}
 	host := smartHost(&metadata)
 	if !res.ViaProxy {
-		if host != "" {
-			s.store.Learn(host, verdict.Direct)
-		} else {
+		if host == "" {
 			s.store.LearnIP(metadata.Destination.Addr, verdict.Direct)
+		} else if metadata.Destination.Port != 443 {
+			s.store.Learn(host, verdict.Direct)
 		}
 	}
 	s.recheckAsync(host)
@@ -382,29 +429,46 @@ func (s *smartOutbound) logVerdict(name, where string) {
 	s.traffic.log.Info("[SMART] " + name + " → " + where)
 }
 
-// recheckAsync re-examines a name the race decided in favour of the direct
-// path. The race only knows whether bytes arrived; a region wall arrives as
-// bytes too. Always asynchronous — a connection is already being served and
-// must never wait on this.
-func (s *smartOutbound) recheckAsync(host string) {
+type smartProbe struct {
+	ready chan struct{}
+	route verdict.Decision // Read after ready closes.
+}
+
+// recheckAsync shares one pair of HTTPS requests between simultaneous visits.
+// Only the completed comparison is saved as a learned verdict.
+func (s *smartOutbound) recheckAsync(host string) *smartProbe {
 	if host == "" || s.store == nil || s.probe == nil {
-		return
+		return nil
 	}
-	if _, busy := s.inflight.LoadOrStore(host, struct{}{}); busy {
-		return
+	probe := &smartProbe{ready: make(chan struct{})}
+	if active, busy := s.inflight.LoadOrStore(host, probe); busy {
+		return active.(*smartProbe)
 	}
 	go func() {
 		defer s.inflight.Delete(host)
-		d := s.probe(context.Background(), host, s.probes)
-		if d == verdict.Unknown {
-			return
+		ctx := s.ctx
+		if ctx == nil {
+			ctx = context.Background()
 		}
-		before, known := s.store.Lookup(host)
-		s.store.Learn(host, d)
-		if d == verdict.Proxy && !(known && before.Decision == verdict.Proxy && !before.Unverified) {
-			s.logVerdict(host, "узел (проверка: напрямую недоступен или закрыт)")
+		var published bool
+		publishRoute := func(route verdict.Decision) {
+			if !published {
+				published = true
+				probe.route = route
+				close(probe.ready)
+			}
 		}
+		d := s.probe(ctx, host, s.probes, publishRoute)
+		if d != verdict.Unknown && ctx.Err() == nil {
+			before, known := s.store.Lookup(host)
+			s.store.Learn(host, d)
+			if d == verdict.Proxy && !(known && before.Decision == verdict.Proxy && !before.Unverified) {
+				s.logVerdict(host, "узел (проверка: напрямую недоступен или закрыт)")
+			}
+		}
+		publishRoute(d)
 	}()
+	return probe
 }
 
 // verdictRefreshDivisor sets how early a learned verdict is renewed: once less

@@ -80,7 +80,7 @@ func refreshOutbound(t *testing.T, answer verdict.Decision) (*smartOutbound, *at
 		store:  choiceStore(t),
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			return answer
@@ -153,7 +153,7 @@ func TestConcurrentRechecksOfOneHostProbeOnce(t *testing.T) {
 		store:  choiceStore(t),
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			<-release
@@ -229,7 +229,7 @@ func TestConnectionPathRenewsAnAgeingVerdictAndStillUsesIt(t *testing.T) {
 		store:  store,
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			return verdict.Proxy

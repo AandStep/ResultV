@@ -27,7 +27,9 @@ import (
 func withStubbedProbeFetch(t *testing.T, fn func(ctx context.Context, url string, viaNode bool) probeOutcome) {
 	t.Helper()
 	prev := probeFetch
-	probeFetch = fn
+	probeFetch = func(ctx context.Context, url string, viaNode bool, _ probeDialContext) probeOutcome {
+		return fn(ctx, url, viaNode)
+	}
 	t.Cleanup(func() { probeFetch = prev })
 }
 
@@ -44,7 +46,7 @@ func TestProbeHostCatchesAGeoBlockTheRaceWouldMiss(t *testing.T) {
 		}
 		return probeOutcome{Status: 302, Location: "https://claude.com/app-unavailable-in-region", Elapsed: 407 * time.Millisecond}
 	})
-	if got := probeHost(context.Background(), "claude.ai", testGate()); got != verdict.Proxy {
+	if got := probeHost(context.Background(), "claude.ai", testGate(), nil, nil); got != verdict.Proxy {
 		t.Fatalf("got %v, want proxy", got)
 	}
 }
@@ -53,7 +55,7 @@ func TestProbeHostLeavesAHealthySiteAlone(t *testing.T) {
 	withStubbedProbeFetch(t, func(_ context.Context, _ string, _ bool) probeOutcome {
 		return probeOutcome{Status: 200, Bytes: 4096, Elapsed: 200 * time.Millisecond}
 	})
-	if got := probeHost(context.Background(), "example.com", testGate()); got != verdict.Direct {
+	if got := probeHost(context.Background(), "example.com", testGate(), nil, nil); got != verdict.Direct {
 		t.Fatalf("got %v, want direct", got)
 	}
 }
@@ -68,14 +70,14 @@ func TestProbeHostObeysTheGate(t *testing.T) {
 	})
 	gate := testGate()
 	for i := 0; i < probeMaxPerMinute*2; i++ {
-		probeHost(context.Background(), "flaky.example", gate)
+		probeHost(context.Background(), "flaky.example", gate, nil, nil)
 	}
 	// Two fetches per admitted probe, and the per-host backoff admits far fewer
 	// than the loop asks for.
 	if calls > probeMaxPerMinute*2 {
 		t.Fatalf("the gate let %d fetches through", calls)
 	}
-	if got := probeHost(context.Background(), "flaky.example", gate); got != verdict.Unknown {
+	if got := probeHost(context.Background(), "flaky.example", gate, nil, nil); got != verdict.Unknown {
 		t.Fatalf("a refused probe must teach nothing, got %v", got)
 	}
 }
@@ -89,7 +91,66 @@ func TestProbeHostTeachesNothingWhenTheNodeIsDown(t *testing.T) {
 		}
 		return probeOutcome{Status: 200, Bytes: 4096}
 	})
-	if got := probeHost(context.Background(), "example.com", testGate()); got != verdict.Unknown {
+	if got := probeHost(context.Background(), "example.com", testGate(), nil, nil); got != verdict.Unknown {
 		t.Fatalf("got %v, want unknown", got)
+	}
+}
+
+func TestProbeOffersAWorkingRouteBeforeTheFullComparison(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		slowNode bool
+		want     verdict.Decision
+	}{
+		{"slow direct", false, verdict.Proxy},
+		{"slow VPN", true, verdict.Direct},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			release := make(chan struct{})
+			withStubbedProbeFetch(t, func(ctx context.Context, _ string, viaNode bool) probeOutcome {
+				if viaNode == tt.slowNode {
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return probeOutcome{Err: ctx.Err()}
+					}
+				}
+				return ok200()
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			fast := make(chan verdict.Decision, 1)
+			done := make(chan struct{})
+			var learned verdict.Decision
+			go func() {
+				defer close(done)
+				learned = probeHost(ctx, "slow.example", testGate(), nil, func(route verdict.Decision) {
+					fast <- route
+				})
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+
+			select {
+			case route := <-fast:
+				if route != tt.want {
+					t.Errorf("fast route = %v, want %v", route, tt.want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("the browser had to wait for the full probe")
+			}
+			select {
+			case <-done:
+				t.Fatal("a quick route was returned as a final verdict")
+			default:
+			}
+			close(release)
+			<-done
+			if learned != verdict.Direct {
+				t.Errorf("a healthy direct path was classified as %v", learned)
+			}
+		})
 	}
 }

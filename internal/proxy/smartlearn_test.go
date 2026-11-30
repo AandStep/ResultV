@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -27,7 +28,7 @@ func newLearnRig(t *testing.T, answer verdict.Decision) *learnRig {
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
 		now:    func() time.Time { return r.clock },
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			r.probes.Add(1)
 			return answer
 		},
@@ -49,6 +50,59 @@ func (r *learnRig) settle(t *testing.T, host string) {
 
 var nodeWon = raceResult{ViaProxy: true}
 var directWon = raceResult{}
+
+func TestFirstHTTPSConnectionUsesVPNBeforeAConfirmedVerdict(t *testing.T) {
+	r := newLearnRig(t, verdict.Unknown)
+	s := r.s
+	proxy := &recordingMember{tag: "proxy"}
+	s.proxy = proxy
+	s.direct = &recordingMember{tag: "direct"}
+	release := make(chan struct{})
+	s.probe = func(_ context.Context, _ string, _ *probeGate, publish func(verdict.Decision)) verdict.Decision {
+		publish(verdict.Proxy)
+		<-release
+		return verdict.Direct
+	}
+	t.Cleanup(func() {
+		close(release)
+		waitNotInflight(t, s, "slow.example")
+	})
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	errs := make(chan error, 1)
+	go s.NewConnection(ctx, server, udpMetadata("slow.example", 443), func(err error) { errs <- err })
+	if _, err := client.Write([]byte{22, 3, 1, 0, 4, 1, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errs:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the first HTTPS connection waited for a confirmed verdict")
+	}
+	if len(proxy.handed) != 1 {
+		t.Fatal("the VPN did not serve the first HTTPS connection")
+	}
+	if rec, ok := s.store.Lookup("slow.example"); ok {
+		t.Fatalf("a provisional VPN route was persisted: %+v", rec)
+	}
+}
+
+func TestHTTPSDirectFirstBytesDoNotBecomeAVerdict(t *testing.T) {
+	r := newLearnRig(t, verdict.Unknown)
+	meta := udpMetadata("partial.example", 443)
+	r.s.noteRace(meta, directWon)
+	r.settle(t, "partial.example")
+	if rec, ok := r.s.store.Lookup("partial.example"); ok {
+		t.Fatalf("the direct path taught a verdict without a usable HTTPS response: %+v", rec)
+	}
+}
 
 func TestNodeWinningOneRaceWritesNoVerdict(t *testing.T) {
 	r := newLearnRig(t, verdict.Unknown)

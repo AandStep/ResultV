@@ -41,6 +41,10 @@ type probeOutcome struct {
 
 func (o probeOutcome) reachable() bool { return o.Err == nil && o.Status > 0 }
 
+func (o probeOutcome) usable() bool {
+	return o.reachable() && o.Status >= 200 && o.Status < 400 && !looksLikeRegionBlock(o)
+}
+
 // regionBlockMarkers are the paths and hosts services redirect a censored
 // region to. Kept as substrings because the exact URL differs per service and
 // per week; the shape does not.
@@ -88,7 +92,7 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 		return verdict.Direct
 	}
 	if direct.Err != nil || directBlocked {
-		if viaNode.Status >= 200 && viaNode.Status < 400 && !nodeBlocked {
+		if viaNode.usable() {
 			return verdict.Proxy
 		}
 		return verdict.Unknown
@@ -99,6 +103,8 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 	return verdict.Direct
 }
 
+type probeDialContext func(context.Context, string, string) (net.Conn, error)
+
 // probeFetch performs one observation: a plain HTTPS GET, either straight out
 // or through the local probe inbound — the loopback listener whose traffic
 // buildRoute forces into the tunnel.
@@ -106,16 +112,15 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 // Declared as a var so tests can hand the classifier synthetic outcomes without
 // opening a socket — the same seam autoprobe.go already uses for
 // autoProbeLookupIPAddr.
-var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcome {
+var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect probeDialContext) probeOutcome {
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
 		DisableKeepAlives: true,
-		// The direct half has to actually be direct. Left to the standard
-		// dialer it would resolve through the OS resolver, receive a fake
-		// address, and dial into the TUN — measuring the engine it is supposed
-		// to be measuring against.
-		DialContext: probeDirectDial,
+		// Count bytes received on the wire. A few kilobytes of a stalled gzip
+		// response can decompress to more than the entire sample.
+		DisableCompression: true,
+		DialContext:        dialDirect,
 	}
 	if viaNode {
 		port := probeInboundPort()
@@ -151,43 +156,17 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 		return probeOutcome{Err: err, Elapsed: time.Since(start)}
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	// Redirects and HTTP errors are classified from the headers. A successful
+	// status also needs a readable page sample: a path can stall after a 200.
+	var n int64
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	}
 	return probeOutcome{
+		Err:      err,
 		Status:   resp.StatusCode,
 		Location: resp.Header.Get("Location"),
 		Bytes:    n,
 		Elapsed:  time.Since(start),
 	}
 }
-
-// probeDirectDial opens the direct half of a probe, deliberately bypassing the
-// tunnel the way the LAN-bound pings do.
-//
-// Two refusals rather than a best effort. A name that only resolves to a fake
-// address has no direct path to measure, and without an address to bind to
-// there is no way to keep the dial off the TUN — in both cases the probe would
-// quietly compare the tunnel against itself and hand classifyProbe a verdict it
-// has no basis for.
-var probeDirectDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	ip := resolvePingHost(host)
-	if ip == "" {
-		return nil, errors.New("probe: no usable address for " + host)
-	}
-	local, err := pickLANBindIPv4()
-	if err != nil {
-		return nil, errors.New("probe: nothing to bind the direct half to: " + err.Error())
-	}
-	d := net.Dialer{
-		Timeout:   probeDirectDialTimeout,
-		LocalAddr: &net.TCPAddr{IP: local},
-	}
-	return d.DialContext(ctx, network, net.JoinHostPort(ip, port))
-}
-
-// probeDirectDialTimeout matches the ping probes: five seconds is already long
-// enough to tell a black hole from a slow server.
-const probeDirectDialTimeout = 5 * time.Second

@@ -16,6 +16,8 @@
 package verdict
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	s.SetNamespace("home")
 	s.Learn("kept.example", Proxy)
+	s.Learn("direct.example", Direct)
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +49,41 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	rec, ok := back.Lookup("kept.example")
 	if !ok || rec.Decision != Proxy {
 		t.Fatalf("round trip lost the verdict: %v, ok=%v", rec.Decision, ok)
+	}
+	if rec, ok := back.Lookup("direct.example"); !ok || rec.Decision != Direct {
+		t.Fatalf("round trip lost the direct verdict: %v, ok=%v", rec.Decision, ok)
+	}
+}
+
+func TestLoadRechecksLearnedDirectFromVersion3(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "verdicts.cache.json")
+	clock := func() time.Time { return time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC) }
+	store := New([]byte("test salt"), clock)
+	store.SetNamespace("home")
+	store.Learn("partial.example", Direct)
+	store.Learn("tunnelled.example", Proxy)
+	store.Seed("manual.example", Direct, SourceUser)
+
+	raw, err := json.Marshal(cacheFile{Version: 3, Salt: store.salt, Spaces: store.spaces})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Load(path, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back.SetNamespace("home")
+	if rec, ok := back.Lookup("partial.example"); ok {
+		t.Errorf("old learned Direct survived: %+v", rec)
+	}
+	if rec, ok := back.Lookup("tunnelled.example"); !ok || rec.Decision != Proxy {
+		t.Errorf("learned Proxy lost: %+v, found=%v", rec, ok)
+	}
+	if rec, ok := back.Lookup("manual.example"); !ok || rec.Decision != Direct || rec.Source != SourceUser {
+		t.Errorf("manual rule lost: %+v, found=%v", rec, ok)
 	}
 }
 
@@ -126,9 +164,9 @@ func TestLoadDropsOlderCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := strings.Replace(string(raw), `"version":3`, `"version":2`, 1)
+	old := strings.Replace(string(raw), fmt.Sprintf(`"version":%d`, fileVersion), `"version":2`, 1)
 	if old == string(raw) {
-		t.Fatal("saved cache is not version 3")
+		t.Fatal("saved cache has an unexpected version")
 	}
 	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
 		t.Fatal(err)
