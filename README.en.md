@@ -211,10 +211,10 @@ The profile editor sets domains and IPs for **Direct**, **Proxy** and **Block** 
 
 ### Buy servers
 
-The **Buy** tab links to partner offers ([impVPN:telegram](https://t.me/impVPNBot?start=NzQ3MDczMjUz)), ([impVPN:site](https://my.impio.space/?ref=NzQ3MDczMjUz)) - Best VPN servers at affordable prices, and with the promo code **result** a 20% bonus to the balance top-up. You can skip this step if you already have a server or a subscription.
+On the **Buy** tab, click **Buy in Telegram** to get an official ResultV subscription from [@result_vpn_bot](https://t.me/result_vpn_bot). If you already have a ResultV subscription, click the green Telegram icon and sign in to add it to the app.
 
 <p align="center">
-  <img src="docs/images/readme/buy-en.png" width="720" alt="Buy servers">
+  <img src="docs/images/readme/buy-en.png" width="720" alt="ResultV subscription purchase page">
 </p>
 
 ### Event logs
