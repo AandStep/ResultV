@@ -219,10 +219,10 @@ programs.appimage.binfmt = true;
 
 ### Купить серверы
 
-Вкладка **Купить** ведёт на партнёрские предложения ([impVPN:telegram](https://t.me/impVPNBot?start=NzQ3MDczMjUz)), ([impVPN:site](https://my.impio.space/?ref=NzQ3MDczMjUz)) - Лучшие ВПН сервера по доступным ценам, а по промокоду **result** бонус 20% к пополнению баланса. Если у вас уже есть сервер или подписка, шаг можно пропустить.
+На вкладке **Купить** нажмите **«Купить в телеграм»**, чтобы оформить официальную подписку ResultV в боте [@result_vpn_bot](https://t.me/result_vpn_bot). Если подписка уже оформлена, нажмите зелёную иконку Telegram и подтвердите вход, чтобы добавить её в приложение.
 
 <p align="center">
-  <img src="docs/images/readme/buy-ru.png" width="720" alt="Купить серверы">
+  <img src="docs/images/readme/buy-ru.png" width="720" alt="Страница покупки подписки ResultV">
 </p>
 
 
