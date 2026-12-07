@@ -1,47 +1,31 @@
 {
-  "version": "3.6.1",
+  "version": "3.7.0",
   "releaseTitle": {
-    "ru": "Улучшен разбор конфигураций Xray",
-    "en": "Improved Xray configuration parsing"
+    "ru": "Глобальные улучшения",
+    "en": "Major improvements"
   },
   "releaseNotes": [
     {
-      "type": "fix",
-      "ru": "При импорте конфигураций Xray из подписок ResultV теперь сохраняет заданный метод отправки данных для XHTTP и параметр Salamander для Hysteria2.",
-      "en": "When importing Xray configurations from subscriptions, ResultV now preserves the XHTTP upload method and the Salamander setting for Hysteria2."
+      "type": "feature",
+      "ru": "Запустили собственную VPN-подписку ResultVPN. Её можно оформить в @result_vpn_bot и добавить через Telegram на странице «Подключить подписку ResultVPN» в приложении.",
+      "en": "We launched our own VPN subscription, ResultVPN. Get it from @result_vpn_bot and add it through Telegram on the “Connect a ResultVPN subscription” page in the app."
     },
     {
-      "type": "fix",
-      "ru": "Улучшили проверку TLS для gRPC-профилей с отпечатком сертификата из подписки. При временном тайм-ауте проверки ResultV может повторить подключение.",
-      "en": "Improved TLS verification for gRPC profiles with a certificate fingerprint from the subscription. ResultV can retry the connection after a verification timeout."
+      "type": "improve",
+      "ru": "Улучшили загрузку сайтов в «Умном» режиме. В режиме «Туннель» ResultV учитывает доступность скриптов и стилей сайта. Адаптивный режим точнее выбирает маршрут при первом открытии сайта и перепроверяет его при сбое прямого соединения.",
+      "en": "Improved website loading in Smart mode. In Tunnel mode, ResultV checks whether a site’s scripts and stylesheets are reachable. Adaptive Smart picks a better route when a site first opens and rechecks it if a direct connection fails."
+    },
+    {
+      "type": "improve",
+      "ru": "Оптимизировали туннель и XHTTP для видео и демонстрации экрана в Discord. При выборе сервера Auto теперь учитывает особенности XHTTP и проверяет доступные UDP-подключения.",
+      "en": "Optimized Tunnel mode and XHTTP for Discord video and screen sharing. Auto now takes XHTTP behavior into account and tests available UDP connections when choosing a server."
+    },
+    {
+      "type": "feature",
+      "ru": "На macOS обновили меню ResultV и улучшили стабильность туннеля. На macOS 26 VPN можно включать и выключать через Пункт управления.",
+      "en": "Updated the ResultV menu bar controls and improved tunnel stability on macOS. On macOS 26, you can turn the VPN on and off from Control Center."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",
-  "platforms": {
-    "windows-amd64-portable": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.6.1/ResultV.exe",
-      "sha256": "1fecf9980e5eff61b79f942fe5641bdaee5b9200d603dbd7e590e8db9ec7d44e",
-      "size": 63452160
-    },
-    "windows-amd64-installer": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.6.1/ResultV-amd64-installer.exe",
-      "sha256": "3579b3a7add91b3599cb57b3bc8903d8c92c5607680eb235a50646e39986694b",
-      "size": 29947025
-    },
-    "darwin-universal": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.6.1/ResultV.dmg",
-      "sha256": "16c62fd3ecac5798a9276964ad1e874e245d530917bfa3fb0d6f5532373834bd",
-      "size": 67173859
-    },
-    "linux-amd64-appimage": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.6.1/ResultV-3.6.1-x86_64.AppImage",
-      "sha256": "72cfef90ac0908eaa5fbb96ff0a05ad947881c47b3dc8a3a2ce44b215bfe4770",
-      "size": 27163128
-    },
-    "linux-amd64-deb": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.6.1/resultv_3.6.1_amd64.deb",
-      "sha256": "e445c1fa7c850d85acea93d4d9b9bf204ee1d51602dbacb94ec9a6a0c2e17048",
-      "size": 28831162
-    }
-  }
+  "platforms": {}
 }

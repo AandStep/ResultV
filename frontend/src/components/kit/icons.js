@@ -46,6 +46,7 @@ import {
   mdiClose,
   mdiCog,
   mdiCommentText,
+  mdiConnection,
   mdiContentCopy,
   mdiContentSave,
   mdiEarth,
@@ -115,6 +116,12 @@ export const ICONS = {
     path: mdiCart,
     size: 24,
     states: ['default', 'hover'],
+  },
+  connection: {
+    path: mdiConnection,
+    size: 24,
+    states: ['default', 'hover'],
+    reference: 'absent',
   },
   logs: {
     path: mdiClipboardText,

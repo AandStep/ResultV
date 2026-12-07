@@ -334,7 +334,7 @@
     "subscription_user_agent": {
       "title": "User agent",
       "desc": "Empty — the default ResultV header.",
-      "placeholder": "ResultV/3.6.2/Windows/11_10.0.26200"
+      "placeholder": "ResultV/3.7.0/Windows/11_10.0.26200"
     },
     "dns": {
       "title": "DNS Servers",
@@ -733,7 +733,7 @@
     }
   },
   "buy": {
-    "title": "Buy a Server",
+    "title": "Connect a ResultVPN subscription",
     "subtitle": "Get or connect an official ResultV subscription through Telegram.",
     "offerTitle": "ResultV Subscription",
     "offerDescription": "If you already bought a subscription from @result_vpn_bot, click the green Telegram icon to add it. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.",
