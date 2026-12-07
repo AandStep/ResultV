@@ -61,7 +61,7 @@ func TestAddrSignatureIgnoresVirtualAndLinkLocal(t *testing.T) {
 		"Ethernet": {mustCIDR("192.168.0.11/24"), mustCIDR("fe80::5fdd:2162:71f1:268e/64")},
 	}
 	noisy := map[string][]net.Addr{
-		"Ethernet": {mustCIDR("192.168.0.11/24"), mustCIDR("fe80::5fdd:2162:71f1:268e/64")},
+		"Ethernet":                          {mustCIDR("192.168.0.11/24"), mustCIDR("fe80::5fdd:2162:71f1:268e/64")},
 		"Teredo Tunneling Pseudo-Interface": {mustCIDR("fe80::30de:d3af:a542:51a6/64")},
 		"rvtun0":                            {mustCIDR("172.19.0.1/30")},
 	}
@@ -74,5 +74,17 @@ func TestAddrSignatureIgnoresVirtualAndLinkLocal(t *testing.T) {
 	}
 	if addrSignature(base) == addrSignature(roamed) {
 		t.Fatal("смена физического адреса не видна")
+	}
+}
+
+func TestNetworkSignatureDistinguishesProfilesWithTheSameAddress(t *testing.T) {
+	addresses := map[string][]net.Addr{"Wi-Fi": {&net.IPNet{IP: net.IPv4(192, 168, 1, 100), Mask: net.CIDRMask(24, 32)}}}
+	first := networkSignature(addresses, map[string]string{"Wi-Fi": "home"})
+	second := networkSignature(addresses, map[string]string{"Wi-Fi": "guest"})
+	if first == second {
+		t.Fatal("an equal DHCP lease hid a change of network profile")
+	}
+	if withTun := networkSignature(addresses, map[string]string{"Wi-Fi": "home", "rvtun0": "vpn"}); first != withTun {
+		t.Fatal("the VPN interface affected the physical network signature")
 	}
 }

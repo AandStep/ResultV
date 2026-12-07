@@ -26,8 +26,8 @@
  * высотой 48, зазор до пунктов 16, между пунктами 4.
  *
  * Главное в интерактиве: в свёрнутом виде наведение на логотип подменяет его
- * иконкой `Side` — это и есть кнопка разворота. В развёрнутом виде та же
- * кнопка стоит отдельно справа от названия.
+ * иконкой раскрытия. В развёрнутом виде кнопка свёртки стоит отдельно
+ * справа от названия.
  *
  * Высота в макете 740 — это высота монтажной области. Здесь сайдбар тянется
  * на всю высоту родителя.
@@ -134,8 +134,17 @@
   height: 30px;
 }
 
+.rv-sidebar__toggle-icon {
+  width: 24px;
+  height: 24px;
+  background-color: var(--rv-icon-default);
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+
 /* Свёрнутый сайдбар: наведение на логотип показывает иконку разворота. */
 .rv-sidebar__logo-toggle {
+  mask-image: url("../../assets/icons/sidebar-open.svg");
   opacity: 0;
 }
 
@@ -191,6 +200,10 @@
   cursor: pointer;
 }
 
+.rv-sidebar__collapse > .rv-sidebar__toggle-icon {
+  mask-image: url("../../assets/icons/sidebar-close.svg");
+}
+
 /*
  * Название и кнопка свёртки идут тем же ходом, что подписи пунктов: место
  * сначала, текст потом. Невидимая кнопка нажатий не принимает — иначе в
@@ -223,4 +236,20 @@
 /* В сайдбаре пункт занимает всю ширину, а не 118 как в отдельном компоненте. */
 .rv-sidebar .rv-menu-btn {
   width: 100%;
+}
+
+/* В свёрнутой панели внутри кнопки 50 px, у иконки 24 px.
+   Отступ 13 px ставит её по центру и сохраняет общую ось при раскрытии. */
+.rv-sidebar__logo-btn,
+.rv-sidebar .rv-menu-btn {
+  padding-inline-start: calc(var(--rv-space-12) + 1px);
+}
+
+/* У этих контуров центр смещён влево внутри SVG. */
+.rv-sidebar .rv-menu-btn:is([data-icon="list"], [data-icon="settings"]) > .rv-icon > path {
+  transform: translateX(0.25px);
+}
+
+.rv-sidebar .rv-menu-btn[data-icon="buy"] > .rv-icon > path {
+  transform: translateX(1px);
 }

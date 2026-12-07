@@ -27,7 +27,7 @@
 
 import { HomeServerList, Icon, ServerItem } from "../../components/kit";
 import PageHeader from "./PageHeader";
-import useGroupReorder from "./useGroupReorder";
+import useGroupReorder, { HOLD_MS } from "./useGroupReorder";
 import "./ServersPage.css";
 
 /* Подписи в написании макета. В приложении они идут через i18n. */
@@ -120,6 +120,7 @@ export default function ServersPage({
 
         <div
           className="rv-servers-page__body"
+          style={{ "--rv-group-hold-duration": `${HOLD_MS}ms` }}
           data-reordering={reorder.active || undefined}
           data-settling={reorder.settling || undefined}
         >

@@ -182,6 +182,10 @@ export function ImportRoutingDeepLink(arg1, arg2) {
   return window['go']['main']['App']['ImportRoutingDeepLink'](arg1, arg2);
 }
 
+export function ImportTelegramSubscriptions(arg1) {
+  return window['go']['main']['App']['ImportTelegramSubscriptions'](arg1);
+}
+
 export function IsAdmin() {
   return window['go']['main']['App']['IsAdmin']();
 }
@@ -204,6 +208,10 @@ export function PingProxy(arg1, arg2, arg3, arg4) {
 
 export function PreviewRoutingDeepLink(arg1) {
   return window['go']['main']['App']['PreviewRoutingDeepLink'](arg1);
+}
+
+export function PreviewTelegramSubscription(arg1) {
+  return window['go']['main']['App']['PreviewTelegramSubscription'](arg1);
 }
 
 export function QueueDeepLink(arg1) {

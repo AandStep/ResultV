@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -32,14 +33,24 @@ import (
 // probeOutcome is one observation of a host: what happened when we asked it a
 // question ourselves, rather than what we inferred from someone else's traffic.
 type probeOutcome struct {
-	Err      error
-	Status   int
-	Location string
-	Bytes    int64
-	Elapsed  time.Duration
+	Err             error
+	Status          int
+	Location        string
+	Bytes           int64
+	Elapsed         time.Duration
+	ContentType     string
+	Sampled         bool
+	ContentUnusable bool
+	Assets          map[string]webAssetPaths
 }
 
-func (o probeOutcome) reachable() bool { return o.Err == nil && o.Status > 0 }
+func (o probeOutcome) reachable() bool { return o.Status > 0 }
+
+func (o probeOutcome) usable() bool {
+	return o.Err == nil && !o.ContentUnusable && o.Status >= 200 && o.Status < 300
+}
+
+func (o probeOutcome) failsDirect() bool { return o.Err != nil || looksLikeRegionBlock(o) }
 
 // regionBlockMarkers are the paths and hosts services redirect a censored
 // region to. Kept as substrings because the exact URL differs per service and
@@ -83,41 +94,60 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 	if !viaNode.reachable() {
 		return verdict.Unknown
 	}
-	directBlocked, nodeBlocked := looksLikeRegionBlock(direct), looksLikeRegionBlock(viaNode)
-	if directBlocked && nodeBlocked {
-		return verdict.Direct
-	}
-	if direct.Err != nil || directBlocked {
-		if viaNode.Status >= 200 && viaNode.Status < 400 && !nodeBlocked {
+	if direct.failsDirect() || direct.ContentUnusable {
+		if viaNode.usable() {
 			return verdict.Proxy
 		}
 		return verdict.Unknown
 	}
-	if !direct.reachable() {
+	if !direct.usable() {
 		return verdict.Unknown
 	}
 	return verdict.Direct
 }
 
-// probeFetch performs one observation: a plain HTTPS GET, either straight out
-// or through the local probe inbound — the loopback listener whose traffic
-// buildRoute forces into the tunnel.
+type probeDialContext func(context.Context, string, string) (net.Conn, error)
+
+// probeFetch performs one observation using the dialer for the chosen path.
 //
 // Declared as a var so tests can hand the classifier synthetic outcomes without
 // opening a socket — the same seam autoprobe.go already uses for
 // autoProbeLookupIPAddr.
-var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcome {
+var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect probeDialContext) probeOutcome {
+	return fetchHTTPSProbe(ctx, url, viaNode, dialDirect, false)
+}
+
+const (
+	probeSampleLimit    = 64 * 1024
+	probeAssetScanLimit = 256 * 1024
+)
+
+func readProbeBody(body io.Reader, contentType, host string, collectAssets bool) (int64, map[string]webAssetPaths, error) {
+	if collectAssets && mediaType(contentType) == "text/html" {
+		sample := io.LimitReader(body, probeAssetScanLimit+1)
+		var page bytes.Buffer
+		n, err := io.Copy(&page, sample)
+		if err != nil {
+			return n, nil, err
+		}
+		return n, webAssetsInPage(page.Bytes()[:min(page.Len(), probeAssetScanLimit)], host), nil
+	}
+	sample := io.LimitReader(body, probeSampleLimit+1)
+	n, err := io.Copy(io.Discard, sample)
+	return n, nil, err
+}
+
+func fetchHTTPSProbe(ctx context.Context, url string, viaNode bool, dial probeDialContext, collectAssets bool) probeOutcome {
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
 		DisableKeepAlives: true,
-		// The direct half has to actually be direct. Left to the standard
-		// dialer it would resolve through the OS resolver, receive a fake
-		// address, and dial into the TUN — measuring the engine it is supposed
-		// to be measuring against.
-		DialContext: probeDirectDial,
+		// Count bytes received on the wire. A few kilobytes of a stalled gzip
+		// response can decompress to more than the entire sample.
+		DisableCompression: true,
+		DialContext:        dial,
 	}
-	if viaNode {
+	if viaNode && dial == nil {
 		port := probeInboundPort()
 		if port == 0 {
 			// Measuring the direct path twice and calling it a comparison is
@@ -129,9 +159,6 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 			return probeOutcome{Err: err}
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
-		// The node half goes to a loopback listener, so binding it to the
-		// physical adapter would be both pointless and wrong.
-		transport.DialContext = nil
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -151,43 +178,22 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 		return probeOutcome{Err: err, Elapsed: time.Since(start)}
 	}
 	defer resp.Body.Close()
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	// Redirects and HTTP errors are classified from the headers. A successful
+	// status also needs a readable page sample: a path can stall after a 200.
+	var n int64
+	var assets map[string]webAssetPaths
+	contentType := resp.Header.Get("Content-Type")
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		n, assets, err = readProbeBody(resp.Body, contentType, req.URL.Hostname(), collectAssets)
+	}
 	return probeOutcome{
-		Status:   resp.StatusCode,
-		Location: resp.Header.Get("Location"),
-		Bytes:    n,
-		Elapsed:  time.Since(start),
+		Err:         err,
+		Status:      resp.StatusCode,
+		Location:    resp.Header.Get("Location"),
+		Bytes:       n,
+		Sampled:     n > probeSampleLimit,
+		Elapsed:     time.Since(start),
+		ContentType: contentType,
+		Assets:      assets,
 	}
 }
-
-// probeDirectDial opens the direct half of a probe, deliberately bypassing the
-// tunnel the way the LAN-bound pings do.
-//
-// Two refusals rather than a best effort. A name that only resolves to a fake
-// address has no direct path to measure, and without an address to bind to
-// there is no way to keep the dial off the TUN — in both cases the probe would
-// quietly compare the tunnel against itself and hand classifyProbe a verdict it
-// has no basis for.
-var probeDirectDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	ip := resolvePingHost(host)
-	if ip == "" {
-		return nil, errors.New("probe: no usable address for " + host)
-	}
-	local, err := pickLANBindIPv4()
-	if err != nil {
-		return nil, errors.New("probe: nothing to bind the direct half to: " + err.Error())
-	}
-	d := net.Dialer{
-		Timeout:   probeDirectDialTimeout,
-		LocalAddr: &net.TCPAddr{IP: local},
-	}
-	return d.DialContext(ctx, network, net.JoinHostPort(ip, port))
-}
-
-// probeDirectDialTimeout matches the ping probes: five seconds is already long
-// enough to tell a black hole from a slow server.
-const probeDirectDialTimeout = 5 * time.Second

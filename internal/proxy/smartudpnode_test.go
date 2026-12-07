@@ -208,6 +208,7 @@ func udpTestOutbound(t *testing.T, nodeUDPAlive bool) (*smartOutbound, *recordin
 		direct:   direct,
 		proxy:    proxy,
 		store:    store,
+		now:      testGate().now,
 		traffic:  trackerForTest(),
 		health:   newDirectHealth(nil),
 		probes:   newProbeGate(nil),

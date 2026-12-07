@@ -30,9 +30,9 @@ import { Icon } from "../../components/kit";
 import impLogo from "../../assets/implogo.png";
 import resultvLogo from "../../assets/logo.png";
 
-const OFFICIAL_DOMAIN = "result-proxy.ru";
+const OFFICIAL_DOMAIN = "result-service.ru";
 
-/* Официальная подписка ResultV: https-адрес на домене result-proxy.ru. */
+/* Официальная подписка ResultV: HTTPS-адрес на домене подписки. */
 export function isOfficialSubscription(subscription) {
   try {
     const { protocol, hostname } = new URL(subscription?.url || "");

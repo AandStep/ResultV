@@ -16,9 +16,11 @@
 package verdict
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -37,6 +39,9 @@ type Store struct {
 
 	ns     string
 	spaces map[string]map[string]Record
+	egress string
+	scope  context.Context
+	cancel context.CancelFunc
 
 	plain map[string]string
 
@@ -49,7 +54,7 @@ func New(salt []byte, now func() time.Time) *Store {
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{
+	s := &Store{
 		now:      now,
 		salt:     append([]byte(nil), salt...),
 		ns:       "default",
@@ -57,6 +62,8 @@ func New(salt []byte, now func() time.Time) *Store {
 		plain:    make(map[string]string),
 		children: make(map[string]map[string]map[string]vote),
 	}
+	s.invalidateProbesLocked()
+	return s
 }
 
 // SetNamespace switches the active network. Nothing is dropped: the previous
@@ -67,7 +74,44 @@ func (s *Store) SetNamespace(ns string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ns = ns
+	if ns != s.ns {
+		s.ns = ns
+		s.invalidateProbesLocked()
+	}
+}
+
+// SetEgress scopes learned verdicts to the VPN exit used for comparison.
+// The persistent key is local to this cache.
+func (s *Store) SetEgress(egress string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if egress != "" {
+		egress = s.hash("egress:" + egress)
+	}
+	if egress != s.egress {
+		s.egress = egress
+		clear(s.children)
+		s.invalidateProbesLocked()
+	}
+}
+
+func (s *Store) ProbeScope() context.Context {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.scope
+}
+
+func (s *Store) InvalidateProbes() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.invalidateProbesLocked()
+}
+
+func (s *Store) invalidateProbesLocked() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	s.scope, s.cancel = context.WithCancel(context.Background())
 }
 
 func (s *Store) Namespace() string {
@@ -95,6 +139,48 @@ func (s *Store) Learn(host string, d Decision) {
 	s.put(NormalizeHost(host), rec)
 }
 
+// LearnInScope checks and writes under the same lock as a context change.
+func (s *Store) LearnInScope(scope context.Context, host string, d Decision) bool {
+	return s.learnKeyInScope(scope, NormalizeHost(host), d)
+}
+
+func (s *Store) LearnIPInScope(scope context.Context, addr netip.Addr, d Decision) bool {
+	return s.learnKeyInScope(scope, IPKey(addr), d)
+}
+
+func (s *Store) learnKeyInScope(scope context.Context, key string, d Decision) bool {
+	if key == "" || d == Unknown {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if scope != s.scope {
+		return false
+	}
+	now := s.now()
+	s.putLocked(key, Record{Decision: d, Source: SourceLearned, Observed: now, ExpiresAt: now.Add(ttlFor(d))})
+	return true
+}
+
+// InvalidateDirectInScope removes only the learned route used by this connection.
+func (s *Store) InvalidateDirectInScope(scope context.Context, host string, addr netip.Addr, observed Record) {
+	if observed.Source != SourceLearned || observed.Decision != Direct {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if scope != s.scope {
+		return
+	}
+	space := s.spaces[s.ns]
+	for _, key := range []string{NormalizeHost(host), IPKey(addr)} {
+		if h := s.hash(key); space[h] == observed {
+			delete(space, h)
+			return
+		}
+	}
+}
+
 // LearnUnverified records a proxy verdict that rests on lost races alone.
 func (s *Store) LearnUnverified(host string) {
 	s.put(NormalizeHost(host), s.unverifiedRecord())
@@ -113,12 +199,22 @@ func (s *Store) Forget(host string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.invalidateProbesLocked()
 	h := s.hash(key)
 	if rec, ok := s.spaces[s.ns][h]; ok && rec.Source == SourceLearned {
 		delete(s.spaces[s.ns], h)
 	}
 	if parent := promotionParent(key); parent != "" {
 		delete(s.children[s.ns][s.hash(parent)], h)
+	}
+	// A learned parent that still covers this name would make the explicit
+	// deletion ineffective. Keep seeded rules and independently learned siblings.
+	for _, parent := range Suffixes(key)[1:] {
+		parentHash := s.hash(parent)
+		if rec, ok := s.spaces[s.ns][parentHash]; ok && rec.Source == SourceLearned && rec.Decision == Proxy {
+			delete(s.spaces[s.ns], parentHash)
+			delete(s.children[s.ns], parentHash)
+		}
 	}
 }
 
@@ -127,6 +223,7 @@ func (s *Store) Forget(host string) {
 func (s *Store) ClearLearned() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.invalidateProbesLocked()
 	dropped := 0
 	for _, space := range s.spaces {
 		for h, rec := range space {
@@ -148,7 +245,7 @@ func (s *Store) LearnedCount(d Decision) int {
 	now := s.now()
 	n := 0
 	for _, rec := range s.spaces[s.ns] {
-		if rec.Source != SourceLearned || rec.Decision != d {
+		if rec.Source != SourceLearned || rec.Decision != d || !s.matchesEgress(rec) {
 			continue
 		}
 		if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now) {
@@ -187,11 +284,18 @@ func (s *Store) putLocked(key string, rec Record) {
 	if old, ok := space[h]; ok && old.Source > rec.Source {
 		return
 	}
+	if rec.Source == SourceLearned {
+		rec.Egress = s.egress
+	}
 	space[h] = rec
 	s.plain[h] = key
 	if rec.Source == SourceLearned && !rec.Unverified {
 		s.notePromotionLocked(key, rec.Decision)
 	}
+}
+
+func (s *Store) matchesEgress(rec Record) bool {
+	return rec.Source != SourceLearned || s.egress == "" || rec.Egress == s.egress
 }
 
 // Lookup walks the name upwards and answers with the strongest source that
@@ -218,7 +322,7 @@ func (s *Store) lookupKeysLocked(keys []string) (Record, bool) {
 	// specific) candidate when two sources tie.
 	for i, key := range keys {
 		rec, ok := space[s.hash(key)]
-		if !ok {
+		if !ok || !s.matchesEgress(rec) {
 			continue
 		}
 		if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now) {
@@ -246,7 +350,7 @@ func (s *Store) Names() map[string]Record {
 	now := s.now()
 	for h, rec := range space {
 		name, ok := s.plain[h]
-		if !ok {
+		if !ok || !s.matchesEgress(rec) {
 			continue
 		}
 		if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now) {

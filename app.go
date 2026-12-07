@@ -48,6 +48,7 @@ import (
 	"resultproxy-wails/internal/logger"
 	"resultproxy-wails/internal/proxy"
 	"resultproxy-wails/internal/system"
+	"resultproxy-wails/internal/telegramconnect"
 	"resultproxy-wails/internal/updater"
 )
 
@@ -85,6 +86,8 @@ type subscriptionRequestMetadata struct {
 }
 
 type App struct {
+	stopControlCenter func()
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -147,10 +150,13 @@ type App struct {
 	resumeProxyID string
 	resumeMode    string
 
-	deepLinkMu            sync.Mutex
-	pendingDeepLink       string
-	telegramConnectMu     sync.Mutex
-	telegramConnectCancel context.CancelFunc
+	deepLinkMu             sync.Mutex
+	pendingDeepLink        string
+	telegramConnectMu      sync.Mutex
+	telegramConnectCancel  context.CancelFunc
+	telegramImportChoices  map[string]telegramconnect.AccountSubscription
+	telegramImporting      bool
+	telegramImportedUsable bool
 
 	updateMu     sync.Mutex
 	updateCancel context.CancelFunc
@@ -510,9 +516,15 @@ func (a *App) startup(ctx context.Context) {
 		a.noTray.Store(true)
 		return
 	}
+	initial := a.config.GetConfig()
+	proxyManager.SetAdaptiveSmart(
+		initial.RoutingRules.AdaptiveSmart,
+		initial.RoutingRules.AdaptiveSmartMemoryOnly,
+		initial.RoutingRules.AdaptiveSmartBlockBrowserDoH,
+	)
 	a.proxy = proxyManager
 	a.killSwitch = killSwitch
-	_ = a.proxy.SetSocks5Exit(a.config.GetConfig().Settings.Socks5Exit)
+	_ = a.proxy.SetSocks5Exit(initial.Settings.Socks5Exit)
 	// The persistent server-IP pin cache uses the same key as the config.
 	a.proxy.SetSecretCodec(a.crypto)
 	go a.syncAutostartOnStartup()
@@ -646,6 +658,7 @@ func (a *App) startup(ctx context.Context) {
 			}
 		},
 		OnQuit: func() {
+			recordExit("quit requested from tray")
 			a.markQuitRequested()
 			wailsRuntime.Quit(a.ctx)
 		},
@@ -660,6 +673,7 @@ func (a *App) startup(ctx context.Context) {
 			if !quit && a.trayHidden.Load() != 0 {
 				a.log.Warning("Трей неожиданно завершился при скрытом окне — завершение процесса")
 				time.Sleep(300 * time.Millisecond)
+				recordExit("unexpected tray exit with hidden window")
 				os.Exit(0)
 			}
 		},
@@ -695,6 +709,7 @@ func (a *App) startup(ctx context.Context) {
 		wailsRuntime.WindowHide(a.ctx)
 	}
 
+	a.stopControlCenter = a.startControlCenter()
 	a.log.Success("ResultV готов к работе")
 
 	// A link queued from argv stays queued: the frontend picks it up with
@@ -703,12 +718,15 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	recordExit("shutdown started")
 	a.log.Info("ResultV завершает работу...")
 
-	// Free the single-instance lock first thing, so a relaunch during this
-	// (possibly slow) teardown starts a fresh, working instance instead of
-	// bouncing off us. Harmless if markQuitRequested already released it.
-	system.ReleaseSingletonLock()
+	// Native Quit can reach shutdown without passing through markQuitRequested.
+	// Block late window restores and release the singleton before teardown.
+	a.markQuitRequested()
+	if a.stopControlCenter != nil {
+		a.stopControlCenter()
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -756,10 +774,12 @@ func (a *App) shutdown(ctx context.Context) {
 
 	select {
 	case <-done:
+		recordExit("shutdown finished")
 	case <-time.After(10 * time.Second):
 		// Shutdown hung (likely sing-box instance.Close() blocking) — force exit
 		// so the singleton mutex is released and the user can relaunch.
 		a.log.Warning("Завершение зависло — принудительный выход")
+		recordExit("shutdown timed out")
 		os.Exit(0)
 	}
 }
@@ -1746,6 +1766,7 @@ func (a *App) RestartAsAdmin(connectProxyID string, mode string) error {
 
 	err = system.RestartAsAdmin(exe, system.ElevationRelaunchArgs(connectProxyID, mode)...)
 	if err == nil {
+		recordExit("relaunch with administrator privileges")
 		a.markQuitRequested()
 		wailsRuntime.Quit(a.ctx)
 	}
@@ -2605,7 +2626,8 @@ func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subsc
 	if res.ProfileTitle != "" {
 		providerName = res.ProfileTitle
 	}
-	baseID := time.Now().UnixMilli()
+	// Closely spaced imports can otherwise generate overlapping ranges of IDs.
+	baseID := time.Now().UnixNano()
 	for i := range entries {
 		entries[i].SubscriptionURL = subURL
 		entries[i].Provider = providerName
@@ -2852,7 +2874,7 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 	cfg := a.config.GetConfig()
 	staleIdx := -1
 	for i, s := range cfg.Subscriptions {
-		if s.URL != subURL {
+		if installProxies || s.URL != subURL {
 			continue
 		}
 		hasProxies := false
@@ -2871,7 +2893,7 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 		staleIdx = i
 		break
 	}
-	if staleIdx >= 0 && !installProxies {
+	if staleIdx >= 0 {
 		staleSubID := cfg.Subscriptions[staleIdx].ID
 		cfg.Subscriptions = append(cfg.Subscriptions[:staleIdx], cfg.Subscriptions[staleIdx+1:]...)
 		a.removeSubscriptionRoutingLists(&cfg, staleSubID)
@@ -2885,17 +2907,13 @@ func (a *App) addSubscription(name, subURL string, allowInsecure bool, source st
 		return nil, err
 	}
 	entries := res.Entries
-	if installProxies && !hasUsableSubscriptionEntries(entries, subURL) {
-		return nil, errors.New("telegram_subscription_unusable")
-	}
-
 	displayName := name
 	if res.ProfileTitle != "" {
 		displayName = res.ProfileTitle
 	}
 
 	sub := config.Subscription{
-		ID:              fmt.Sprintf("%d", time.Now().UnixMilli()),
+		ID:              fmt.Sprintf("%d", time.Now().UnixNano()),
 		Name:            displayName,
 		URL:             subURL,
 		UpdatedAt:       time.Now().Format(time.RFC3339),
@@ -3075,6 +3093,17 @@ func (a *App) DeleteSubscription(subID string) error {
 // sees in the list view: every entry minus the ones hidden behind an AUTO
 // group as members.
 func visibleSubscriptionCount(entries []config.ProxyEntry) int {
+	memberIDs := subscriptionAutoMemberIDs(entries)
+	visible := 0
+	for _, e := range entries {
+		if !memberIDs[e.ID] {
+			visible++
+		}
+	}
+	return visible
+}
+
+func subscriptionAutoMemberIDs(entries []config.ProxyEntry) map[string]bool {
 	memberIDs := make(map[string]bool)
 	for _, e := range entries {
 		if !strings.EqualFold(e.Type, "AUTO") || len(e.Extra) == 0 {
@@ -3091,13 +3120,7 @@ func visibleSubscriptionCount(entries []config.ProxyEntry) int {
 			}
 		}
 	}
-	visible := 0
-	for _, e := range entries {
-		if !memberIDs[e.ID] {
-			visible++
-		}
-	}
-	return visible
+	return memberIDs
 }
 
 func extractProviderName(subURL string) string {
@@ -3139,7 +3162,8 @@ func (a *App) quitOnTermination() {
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(ch)
 	select {
-	case <-ch:
+	case sig := <-ch:
+		recordExit("received signal " + sig.String())
 		a.markQuitRequested()
 		wailsRuntime.Quit(a.ctx)
 	case <-a.ctx.Done():
@@ -3175,6 +3199,9 @@ func (a *App) restoreMainWindow() {
 		return
 	}
 	a.trayHidden.Store(0)
+	if runtime.GOOS == "darwin" {
+		wailsRuntime.Show(a.ctx)
+	}
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
 
@@ -3193,6 +3220,7 @@ func (a *App) verifyWindowOrExit() {
 	time.Sleep(400 * time.Millisecond)
 	if !system.IsMainWindowVisible() {
 		a.log.Warning("Окно не стало видимым после восстановления — возможно WebView2 завис. Перезапустите приложение.")
+		recordExit("window did not become visible")
 		os.Exit(0)
 	}
 }
@@ -4399,6 +4427,7 @@ func (a *App) StartUpdate() {
 		time.Sleep(300 * time.Millisecond) // let the event reach the frontend
 		// Ensure BeforeClose allows real process exit (not "hide to tray"),
 		// otherwise the updater handover script cannot replace the running exe.
+		recordExit("restart after update")
 		a.markQuitRequested()
 		wailsRuntime.Quit(a.ctx)
 	}()

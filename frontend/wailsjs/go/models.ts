@@ -583,6 +583,54 @@ export namespace main {
 	        this.checked = source["checked"];
 	    }
 	}
+	export class TelegramConnectResult {
+	    importedUrl?: string;
+	    choices?: TelegramSubscriptionChoice[];
+
+	    static createFrom(source: any = {}) {
+	        return new TelegramConnectResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.importedUrl = source["importedUrl"];
+	        this.choices = source["choices"]?.map((choice: any) => TelegramSubscriptionChoice.createFrom(choice));
+	    }
+	}
+	export class TelegramImportResult {
+	    importedUrl?: string;
+	    failedIds?: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new TelegramImportResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.importedUrl = source["importedUrl"];
+	        this.failedIds = source["failedIds"];
+	    }
+	}
+	export class TelegramSubscriptionChoice {
+	    id: string;
+	    name: string;
+	    expireUnix: number;
+	    active: boolean;
+	    added: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new TelegramSubscriptionChoice(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.expireUnix = source["expireUnix"];
+	        this.active = source["active"];
+	        this.added = source["added"];
+	    }
+	}
 	export class SubscriptionPreview {
 	    proxies: config.ProxyEntry[];
 	    routingLists: config.RoutingList[];

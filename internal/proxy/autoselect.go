@@ -595,8 +595,11 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	now := time.Now()
 	weights := detectClassWeights(members, fast)
 	classByKey := make(map[string]string, len(members))
+	transportPenaltyByKey := make(map[string]float64, len(members))
 	for _, m := range members {
-		classByKey[AutoNodeKey(m)] = nodeClass(m)
+		key := AutoNodeKey(m)
+		classByKey[key] = nodeClass(m)
+		transportPenaltyByKey[key] = transportScorePenalty(m)
 	}
 
 	// Snapshot the store before phase 2 writes its own verdicts into it.
@@ -630,29 +633,13 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	phase1Score := make(map[string]float64, len(alive))
 	for _, r := range alive {
 		phase1Score[r.Key] = scoreNode(r, statsBeforePhase2[r.Key], r.Key == previousKey,
-			weights[classByKey[r.Key]], now)
+			weights[classByKey[r.Key]], now) + transportPenaltyByKey[r.Key]
 	}
 	sort.SliceStable(alive, func(i, j int) bool {
 		return phase1Score[alive[i].Key] < phase1Score[alive[j].Key]
 	})
 
-	shortlist := make([]config.ProxyEntry, 0, autoShortlistSize+1)
-	seen := make(map[string]bool, autoShortlistSize+1)
-	for _, r := range alive {
-		if len(shortlist) >= autoShortlistSize {
-			break
-		}
-		shortlist = append(shortlist, byKey[r.Key])
-		seen[r.Key] = true
-	}
-	if previousKey != "" && !seen[previousKey] {
-		for _, r := range alive {
-			if r.Key == previousKey {
-				shortlist = append(shortlist, byKey[previousKey])
-				break
-			}
-		}
-	}
+	shortlist := selectPhase2Shortlist(alive, byKey, previousKey)
 
 	tPhase2 := time.Now()
 	full := probeAutoNodesResolved(ctx, shortlist, DepthFull, resolved)
@@ -724,7 +711,7 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 				st = before
 			}
 		}
-		score := scoreNode(r, st, r.Key == previousKey, weights[classByKey[r.Key]], now)
+		score := scoreNode(r, st, r.Key == previousKey, weights[classByKey[r.Key]], now) + transportPenaltyByKey[r.Key]
 		ranked[i] = rankedCandidate{result: r, score: score}
 		diag.Scores[r.Key] = score
 	}
@@ -745,4 +732,79 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 		storeAutoSweepCache(cacheKey, out, diag)
 	}
 	return out, diag
+}
+
+const autoXHTTPPacketUpPenalty = 25.0
+
+// transportScorePenalty adds a modest latency penalty for XHTTP nodes running
+// in packet-up / auto mode (HTTP/2 POST batching on uplink), so true streaming
+// transports like gRPC or stream-one/stream-up win ties without disqualifying
+// XHTTP when faster or when other transports are unreachable.
+func transportScorePenalty(e config.ProxyEntry) float64 {
+	if len(e.Extra) == 0 {
+		return 0
+	}
+	var extra map[string]interface{}
+	if err := json.Unmarshal(e.Extra, &extra); err != nil {
+		return 0
+	}
+	network := strings.ToLower(strings.TrimSpace(getStringField(extra, "network", "")))
+	if network != "xhttp" && network != "splithttp" {
+		return 0
+	}
+	mode := xhttpModeFromExtra(extra)
+	if mode == "stream-one" || mode == "stream-up" {
+		return 0
+	}
+	return autoXHTTPPacketUpPenalty
+}
+
+func isUDPAutoTransport(e config.ProxyEntry) bool {
+	switch strings.ToUpper(strings.TrimSpace(e.Type)) {
+	case "HYSTERIA2", "WIREGUARD", "AMNEZIAWG":
+		return true
+	default:
+		return false
+	}
+}
+
+// selectPhase2Shortlist picks up to autoShortlistSize candidates from alive
+// (plus previousKey if outside the top N) while reserving the final shortlist
+// seat for the best reachable UDP-transport candidate when TCP SYN probes would
+// otherwise fill all five seats.
+func selectPhase2Shortlist(alive []AutoProbeResult, byKey map[string]config.ProxyEntry, previousKey string) []config.ProxyEntry {
+	shortlist := make([]config.ProxyEntry, 0, autoShortlistSize+1)
+	seen := make(map[string]bool, autoShortlistSize+1)
+	hasUDP := false
+	for _, r := range alive {
+		if len(shortlist) >= autoShortlistSize {
+			break
+		}
+		entry := byKey[r.Key]
+		if isUDPAutoTransport(entry) {
+			hasUDP = true
+		}
+		shortlist = append(shortlist, entry)
+		seen[r.Key] = true
+	}
+	if !hasUDP && len(shortlist) == autoShortlistSize {
+		for _, r := range alive[autoShortlistSize:] {
+			entry := byKey[r.Key]
+			if isUDPAutoTransport(entry) {
+				delete(seen, AutoNodeKey(shortlist[autoShortlistSize-1]))
+				shortlist[autoShortlistSize-1] = entry
+				seen[r.Key] = true
+				break
+			}
+		}
+	}
+	if previousKey != "" && !seen[previousKey] {
+		for _, r := range alive {
+			if r.Key == previousKey {
+				shortlist = append(shortlist, byKey[previousKey])
+				break
+			}
+		}
+	}
+	return shortlist
 }

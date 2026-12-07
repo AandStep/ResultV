@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeImportedProxies, mergeSubscriptionRefreshCountries, parseProxies } from "./proxyParser.js";
+import { isRoutingDeepLink, mergeImportedProxies, mergeSubscriptionRefreshCountries, parseProxies } from "./proxyParser.js";
+
+test("routing links are recognized from the queue and from pasted URLs", () => {
+    assert.equal(isRoutingDeepLink({ kind: "routing", payload: "resultv://routing/onadd/abc" }), true);
+    assert.equal(isRoutingDeepLink({ payload: "resultv://routing/onadd/abc" }), true);
+    assert.equal(isRoutingDeepLink({ payload: "RESULTV:/ROUTING/ADD/abc" }), true);
+    assert.equal(isRoutingDeepLink({ payload: "resultv:routing/abc" }), true);
+    assert.equal(isRoutingDeepLink({ kind: "subscription", payload: "https://example.org/routing/default" }), false);
+    assert.equal(isRoutingDeepLink({ payload: "resultv://rvsub/abc" }), false);
+});
 
 test("importing or reimporting a subscription keeps other subscriptions and their AUTO members", () => {
     const ownURL = "https://own.example/sub";

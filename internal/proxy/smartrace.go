@@ -17,7 +17,9 @@ package proxy
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -40,7 +42,10 @@ const (
 	smartFirstReadBudget = 8 * 1024
 	// Leave time to hand over a connected VPN fallback before the context
 	// expires, even when its server has not replied yet.
-	smartSilenceMargin = 250 * time.Millisecond
+	smartSilenceMargin     = 250 * time.Millisecond
+	tlsRecordHeaderSize    = 5
+	tlsHandshakeHeaderSize = 4
+	maxTLSPlaintext        = 16 * 1024
 )
 
 // raceTarget is what a failed race should be reported against: the name when
@@ -103,6 +108,38 @@ func raceTeaches(res raceResult) bool {
 	return res.Err == nil && !res.Unproven
 }
 
+// Read one ClientHello without consuming subsequent records. In particular,
+// TLS early data must stay on the inbound until a route is selected.
+func readSmartClientHello(conn net.Conn) ([]byte, bool) {
+	_ = conn.SetReadDeadline(time.Now().Add(smartOpeningReadTimeout))
+	defer conn.SetReadDeadline(time.Time{})
+
+	var header [tlsRecordHeaderSize]byte
+	n, err := io.ReadFull(conn, header[:])
+	if err != nil || header[0] != 22 || header[1] != 3 {
+		return header[:n], false
+	}
+	size := int(binary.BigEndian.Uint16(header[3:]))
+	if size < tlsHandshakeHeaderSize || size > maxTLSPlaintext {
+		return header[:], false
+	}
+	opening := make([]byte, tlsRecordHeaderSize+size)
+	copy(opening, header[:])
+	n, err = io.ReadFull(conn, opening[tlsRecordHeaderSize:])
+	opening = opening[:tlsRecordHeaderSize+n]
+	return opening, err == nil && isCompleteClientHello(opening)
+}
+
+func isCompleteClientHello(opening []byte) bool {
+	if len(opening) < tlsRecordHeaderSize+tlsHandshakeHeaderSize ||
+		opening[0] != 22 || opening[1] != 3 || opening[5] != 1 {
+		return false
+	}
+	recordSize := int(binary.BigEndian.Uint16(opening[3:5]))
+	helloSize := int(opening[6])<<16 | int(opening[7])<<8 | int(opening[8])
+	return recordSize == len(opening)-tlsRecordHeaderSize && helloSize == recordSize-tlsHandshakeHeaderSize
+}
+
 // connectSmartTCP tries the direct path through its response deadline. The node
 // receives the opening message only after direct fails or stays silent.
 func connectSmartTCP(ctx context.Context, first []byte, direct, proxy raceDialer) raceResult {
@@ -112,7 +149,10 @@ func connectSmartTCP(ctx context.Context, first []byte, direct, proxy raceDialer
 	directCtx, directCancel := context.WithTimeout(ctx, smartDirectTimeout)
 	result := attemptSmartTCP(directCtx, direct, first, false)
 	directCancel()
-	if result.Err == nil && !result.Unproven {
+	// A TLS alert before ServerHello, including close_notify, cannot establish
+	// the session. Until those bytes reach the client, the hello can be retried.
+	alert := len(result.Head) > 0 && result.Head[0] == 21 && isCompleteClientHello(first)
+	if result.Err == nil && !result.Unproven && !alert {
 		return result
 	}
 	if result.Conn != nil {

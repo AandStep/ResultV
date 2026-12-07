@@ -360,20 +360,8 @@ func (m *Manager) Init(ctx context.Context) {
 	m.sysProxy = newSystemProxy(m.router)
 	m.sysDNS = NewSystemDNS()
 
-	// The verdict store is an optimisation, never a precondition: a failure to
-	// load it costs a few extra probes, so it must not be able to block a
-	// connect. It is loaded unconditionally rather than behind the switch
-	// because the switch can be turned on mid-session, and an empty store at
-	// that moment would throw away everything the previous session proved.
+	// Load the verdict store once the saved memory-only setting is available.
 	m.verdictPath = filepath.Join(resultProxyDataDir(), verdictCacheFileName)
-	store, err := verdict.Load(m.verdictPath, nil)
-	if err != nil {
-		m.log.Info("[SMART] Кэш вердиктов не загружен, начинаем с чистого листа")
-		salt, _ := verdict.NewSalt()
-		store = verdict.New(salt, nil)
-	}
-	store.SetNamespace(sys.NetworkFingerprint())
-	m.verdicts = store
 	m.probes = newProbeGate(nil)
 
 	// Leftover system state from a crashed / force-killed prior run (DNS
@@ -1033,8 +1021,10 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	dnsDone := make(chan struct{})
 	go func() {
 		defer close(dnsDone)
-		m.applySystemDNSOverride(isEndpointProtocol, dnsServers)
-		m.applyTunnelAdapterDNS(mode, tunIPv4)
+		if runtime.GOOS != "darwin" {
+			m.applySystemDNSOverride(isEndpointProtocol, dnsServers)
+			_ = m.applyTunnelAdapterDNS(mode, tunIPv4)
+		}
 	}()
 
 	tProbe := time.Now()
@@ -1087,7 +1077,28 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 		}
 	}
 	m.setConnectCancel(nil)
-
+	if runtime.GOOS == "darwin" && mode == ProxyModeTunnel {
+		// Register at commit so a failed probe never leaves a resolver
+		// pointing at a closed adapter.
+		dnsErr := m.applyTunnelAdapterDNS(mode, tunIPv4)
+		cancelled := connectCtx.Err() != nil
+		if dnsErr != nil || cancelled {
+			m.revertDNSOverride()
+			_ = m.engine.Stop()
+			m.clearPendingLocked()
+			m.emitStatusLocked()
+			m.mu.Unlock()
+			if cancelled {
+				return ConnectResultDTO{Message: "Подключение отменено", ErrorCode: "cancelled"}
+			}
+			return ConnectResultDTO{
+				Message:      "Не удалось направить системный DNS в туннель",
+				Reason:       dnsErr.Error(),
+				ErrorCode:    "tunnel_dns_setup_failed",
+				TunnelFailed: true,
+			}
+		}
+	}
 	var gpoConflict bool
 	if mode == ProxyModeProxy && m.sysProxy != nil {
 		proxyAddr := fmt.Sprintf("127.0.0.1:%d", actualLocalPort)
@@ -1243,33 +1254,30 @@ func tunAdapterDNSAddrs(tunIPv4CIDR string) (adapterIP, dnsIP string) {
 	return ip4.String(), next.String()
 }
 
-// applyTunnelAdapterDNS points the TUN adapter's resolver at an address inside
-// the TUN subnet so the Windows resolver keeps working through the tunnel.
-// applySystemDNSOverride pins the *physical* adapters to neutral public
-// resolvers — right against leaks, but plain UDP/53 to them is unreachable
-// outside the tunnel (ISP blackholing; strict_route WFP drops off-TUN
-// packets), so after the override the OS resolver survived only on cache and
-// app-level DoH. Routing queries into the TUN (hijack-dns → sing-box DNS,
-// detour=proxy) makes the system resolver actually work mid-session. The
-// adapter vanishes on disconnect, so there is nothing to restore.
-func (m *Manager) applyTunnelAdapterDNS(mode ProxyMode, tunIPv4 string) {
+// applyTunnelAdapterDNS registers a resolver inside the TUN subnet. sing-box
+// intercepts its queries and resolves them through the VPN outbound.
+func (m *Manager) applyTunnelAdapterDNS(mode ProxyMode, tunIPv4 string) error {
 	if mode != ProxyModeTunnel || m.sysDNS == nil {
-		return
+		return nil
 	}
 	if !isAdminCheck() {
 		// Tunnel mode is admin-gated upstream; without admin the adapter DNS
 		// call would only fail noisily.
-		return
+		return nil
 	}
 	adapterIP, dnsIP := tunAdapterDNSAddrs(tunIPv4)
 	if dnsIP == "" {
-		return
+		if runtime.GOOS == "darwin" {
+			return fmt.Errorf("no DNS address inside the tunnel subnet %q", tunIPv4)
+		}
+		return nil
 	}
 	if err := m.sysDNS.OverrideTunnelAdapter(adapterIP, dnsIP); err != nil {
 		m.log.Warning(fmt.Sprintf("[СИСТЕМА] Не удалось направить системный DNS в туннель: %v", err))
-		return
+		return err
 	}
 	m.log.Success("[СИСТЕМА] Системный DNS направлен в туннель (резолв через VPN)")
+	return nil
 }
 
 // revertDNSOverride undoes applySystemDNSOverride/applyTunnelAdapterDNS after a
@@ -2140,6 +2148,28 @@ func (m *Manager) SetTunStack(stack string) {
 func (m *Manager) SetAdaptiveSmart(enabled, memoryOnly, blockBrowserDoH bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.verdicts == nil || m.adaptiveSmartMemoryOnly != memoryOnly {
+		if m.verdicts != nil {
+			if !m.adaptiveSmartMemoryOnly && memoryOnly {
+				m.saveVerdictsLocked()
+			}
+			m.verdicts.InvalidateProbes()
+		}
+		path := m.verdictPath
+		if memoryOnly {
+			path = ""
+		}
+		store, err := verdict.Load(path, nil)
+		if err != nil {
+			m.log.Info("[SMART] Кэш вердиктов не загружен, начинаем с чистого листа")
+			salt, _ := verdict.NewSalt()
+			store = verdict.New(salt, nil)
+		}
+		store.SetNamespace(sys.NetworkFingerprint())
+		m.verdicts = store
+	} else if m.adaptiveSmart != enabled {
+		m.verdicts.InvalidateProbes()
+	}
 	m.adaptiveSmart = enabled
 	m.adaptiveSmartMemoryOnly = memoryOnly
 	m.adaptiveSmartBlockDoH = blockBrowserDoH
@@ -2156,6 +2186,9 @@ func (m *Manager) SetAdaptiveSmart(enabled, memoryOnly, blockBrowserDoH bool) {
 //
 // Caller must hold m.mu.
 func (m *Manager) applyAdaptiveSmartLocked(cfg *EngineConfig) {
+	if cfg.Mode == ProxyModeTunnel && cfg.RoutingMode == ModeSmart {
+		cfg.Verdicts = m.verdicts
+	}
 	if !m.adaptiveSmart {
 		return
 	}
@@ -2167,7 +2200,6 @@ func (m *Manager) applyAdaptiveSmartLocked(cfg *EngineConfig) {
 	cfg.AdaptiveSmart = true
 	cfg.AdaptiveSmartBlockBrowserDoH = m.adaptiveSmartBlockDoH
 	cfg.SelfExecutablePath = exe
-	cfg.Verdicts = m.verdicts
 }
 
 // SetRoutingLists replaces the resolved routing-list specs used by the next
@@ -3318,10 +3350,13 @@ type LearnedVerdictsDTO struct {
 
 func (m *Manager) LearnedVerdicts() LearnedVerdictsDTO {
 	out := LearnedVerdictsDTO{Items: []LearnedVerdictDTO{}}
-	if m.verdicts == nil {
+	m.mu.Lock()
+	store := m.verdicts
+	m.mu.Unlock()
+	if store == nil {
 		return out
 	}
-	for name, rec := range m.verdicts.Names() {
+	for name, rec := range store.Names() {
 		if rec.Source != verdict.SourceLearned || rec.Decision != verdict.Proxy {
 			continue
 		}
@@ -3332,29 +3367,51 @@ func (m *Manager) LearnedVerdicts() LearnedVerdictsDTO {
 		})
 	}
 	sort.Slice(out.Items, func(i, j int) bool { return out.Items[i].Host < out.Items[j].Host })
-	if hidden := m.verdicts.LearnedCount(verdict.Proxy) - len(out.Items); hidden > 0 {
+	if hidden := store.LearnedCount(verdict.Proxy) - len(out.Items); hidden > 0 {
 		out.Hidden = hidden
 	}
 	return out
 }
 
 func (m *Manager) ForgetLearnedVerdict(host string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.verdicts == nil {
 		return
 	}
 	m.verdicts.Forget(host)
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.adaptiveSmartMemoryOnly && m.verdictPath != "" {
+		// Edit the archived cache in place without importing it into memory.
+		if _, err := os.Stat(m.verdictPath); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		archived, err := verdict.Load(m.verdictPath, nil)
+		if err == nil {
+			archived.SetNamespace(m.verdicts.Namespace())
+			archived.Forget(host)
+			err = archived.Save(m.verdictPath)
+		}
+		if err != nil {
+			m.log.Warning("[SMART] Не удалось удалить сохранённый вердикт")
+		}
+		return
+	}
 	m.saveVerdictsLocked()
 }
 
 func (m *Manager) ClearLearnedVerdicts() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.verdicts == nil {
 		return
 	}
 	m.verdicts.ClearLearned()
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if m.adaptiveSmartMemoryOnly && m.verdictPath != "" {
+		if err := os.Remove(m.verdictPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.log.Warning("[SMART] Не удалось удалить сохранённые вердикты")
+		}
+		return
+	}
 	m.saveVerdictsLocked()
 }
 

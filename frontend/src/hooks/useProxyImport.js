@@ -47,7 +47,6 @@ export default function useProxyImport() {
     showAlertDialog,
     showConfirmDialog,
     setPendingDeepLink,
-    setPendingDeepLinkSource,
   } = useConfigContext();
 
   const [busy, setBusy] = useState(false);
@@ -102,8 +101,10 @@ export default function useProxyImport() {
        * чтобы вставка и переход из браузера шли одной дорогой.
        */
       if (/^resultv:(\/\/)?/i.test(text)) {
-        setPendingDeepLinkSource(/^resultv:(\/\/)?rvsub\//i.test(text) ? "rvsub" : "");
-        setPendingDeepLink(text);
+        setPendingDeepLink({
+          payload: text,
+          source: /^resultv:(\/\/)?rvsub\//i.test(text) ? "rvsub" : "",
+        });
         return;
       }
 
@@ -189,7 +190,7 @@ export default function useProxyImport() {
       }
       notFound();
     },
-    [askInsecure, failed, notFound, setPendingDeepLink, setPendingDeepLinkSource, t],
+    [askInsecure, failed, notFound, setPendingDeepLink, t],
   );
 
   const cancel = useCallback(() => setPreview(null), []);

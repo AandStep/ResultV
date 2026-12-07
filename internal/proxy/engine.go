@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -378,6 +379,7 @@ type SBInbound struct {
 	InterfaceName       string   `json:"interface_name,omitempty"`
 	Listen              string   `json:"listen,omitempty"`
 	ListenPort          int      `json:"listen_port,omitempty"`
+	MTU                 uint32   `json:"mtu,omitempty"`
 	Address             []string `json:"address,omitempty"`
 	Stack               string   `json:"stack,omitempty"`
 	AutoRoute           bool     `json:"auto_route,omitempty"`
@@ -727,6 +729,7 @@ type SBRouteRule struct {
 	// port-unreachable, "drop" black-holes silently. Only "default" produces the
 	// fast client-side fallback quicRejectRule relies on.
 	Method string `json:"method,omitempty"`
+	NoDrop bool   `json:"no_drop,omitempty"`
 	// Server is the DNS server of Action="resolve".
 	Server string `json:"server,omitempty"`
 }
@@ -934,6 +937,16 @@ func effectiveDataDir(cfg EngineConfig) string {
 // FakeIP mapping has to land in this very file and not beside it.
 const singBoxCacheDBName = "sing-box-cache.db"
 
+func singBoxCachePath(dataDir string) string {
+	name := singBoxCacheDBName
+	if runtime.GOOS == "darwin" && os.Geteuid() != 0 {
+		// Older elevated tunnel runs can leave the original database owned
+		// by root. Keep the regular user's cache separate from elevated runs.
+		name = "sing-box-cache-user.db"
+	}
+	return filepath.Join(dataDir, name)
+}
+
 // singBoxLogLevel is "error" unless RESULTV_SINGBOX_LOG_LEVEL says otherwise.
 //
 // The default is not a preference, it is a necessity: at "info" the core logs
@@ -965,7 +978,7 @@ func buildExperimentalCache(dataDir string) *SBExperimental {
 	return &SBExperimental{
 		CacheFile: &SBCacheFile{
 			Enabled: true,
-			Path:    filepath.Join(dataDir, singBoxCacheDBName),
+			Path:    singBoxCachePath(dataDir),
 		},
 	}
 }
@@ -1250,10 +1263,14 @@ func BuildTunnelModeConfig(cfg EngineConfig) (SingBoxConfig, error) {
 	nodeResolver := serverDomainResolverTag(cfg.Proxy, ProxyModeTunnel, nil)
 	outbounds := buildOutbounds(cfg.Proxy, nodeResolver, directDomainResolverTag(cfg))
 	outbounds = append(outbounds, appDirectOutbounds(cfg)...)
-	if adaptiveSmartActive(cfg) {
+	if cfg.RoutingMode == ModeSmart {
+		tag := webAssetsOutboundTag
+		if adaptiveSmartActive(cfg) {
+			tag = smartOutboundTag
+		}
 		smart := SBOutbound{
-			Type:      smartOutboundTag,
-			Tag:       smartOutboundTag,
+			Type:      tag,
+			Tag:       tag,
 			Outbounds: []string{"direct", "proxy"},
 		}
 		if proxyIsEndpoint(cfg.Proxy) {
@@ -1281,12 +1298,17 @@ func BuildTunnelModeConfig(cfg EngineConfig) (SingBoxConfig, error) {
 		Type:                "tun",
 		Tag:                 "tun-in",
 		InterfaceName:       tunInterfaceName,
+		MTU:                 effectiveTunMTU(pt),
 		Address:             tunAddresses,
 		Stack:               tunStack,
 		AutoRoute:           true,
 		StrictRoute:         strictRoute,
 		RouteExcludeAddress: routeExclude,
 		DNSMode:             "hijack",
+	}
+	if runtime.GOOS == "darwin" {
+		// Let sing-box choose an available utun<N> interface.
+		tun.InterfaceName = ""
 	}
 	if pt != "WIREGUARD" && pt != "AMNEZIAWG" {
 		tun.UDPTimeout = "30s"
@@ -1348,7 +1370,7 @@ func BuildTunnelModeConfig(cfg EngineConfig) (SingBoxConfig, error) {
 		sbCfg.Experimental.CacheFile.Enabled = true
 		sbCfg.Experimental.CacheFile.StoreFakeIP = true
 		if sbCfg.Experimental.CacheFile.Path == "" {
-			sbCfg.Experimental.CacheFile.Path = filepath.Join(dd, singBoxCacheDBName)
+			sbCfg.Experimental.CacheFile.Path = singBoxCachePath(dd)
 		}
 	}
 
@@ -1379,6 +1401,30 @@ func effectiveTunStack(stack string) string {
 		return "gvisor"
 	default:
 		return "system"
+	}
+}
+
+// defaultNonWGTunMTU caps the TUN interface MTU below Hysteria2's 4096-byte
+// MaxUDPSize while keeping ~4 KiB TCP segments on Windows' single-packet
+// wintunLoop, avoiding sing-box's 65535 desktop default that triggers
+// DatagramTooLargeError on oversized UDP packets.
+const defaultNonWGTunMTU uint32 = 4064
+
+// effectiveTunMTU returns the TUN inbound MTU, letting RESULTV_TUN_MTU override
+// the default (valid range 576..65535; out-of-range values are ignored).
+// WireGuard/AmneziaWG endpoints manage their own MTU separately, so they leave
+// the TUN inbound MTU unset unless overridden explicitly.
+func effectiveTunMTU(proxyType string) uint32 {
+	if raw := strings.TrimSpace(os.Getenv("RESULTV_TUN_MTU")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 576 && v <= 65535 {
+			return uint32(v)
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(proxyType)) {
+	case "WIREGUARD", "AMNEZIAWG":
+		return 0
+	default:
+		return defaultNonWGTunMTU
 	}
 }
 
@@ -1633,6 +1679,24 @@ func realIPv4s(addrs []net.IPAddr) []string {
 // under the "proxy" tag like any outbound, but it wants addresses, not names.
 func adaptiveSmartActive(cfg EngineConfig) bool {
 	return cfg.AdaptiveSmart && cfg.Mode == ProxyModeTunnel && cfg.RoutingMode == ModeSmart
+}
+
+const speedtestAssetHost = "r.cdnst.net"
+
+func classicSmartSpeedtestCDN(cfg EngineConfig) bool {
+	if cfg.RoutingMode != ModeSmart || adaptiveSmartActive(cfg) {
+		return false
+	}
+	const site = "www.speedtest.net"
+	for _, rule := range cfg.personalSiteRoutes() {
+		if len(rule.DomainSuffix) == 1 {
+			suffix := rule.DomainSuffix[0]
+			if site == suffix || strings.HasSuffix(site, "."+suffix) {
+				return rule.Outbound == "proxy"
+			}
+		}
+	}
+	return slices.Contains(cfg.BlockedDomains, "speedtest.net") || slices.Contains(cfg.BlockedDomains, site)
 }
 
 // proxyIsEndpoint reports whether "proxy" is a WireGuard/AmneziaWG endpoint. An
@@ -1959,6 +2023,12 @@ func buildDNS(cfg EngineConfig) *SBDNS {
 		// for a censored domain is a poisoned answer. Force-VPN apps do too:
 		// their whole reason for being on that list is that the local answer is
 		// unusable.
+		if tunnelTag != "" && classicSmartSpeedtestCDN(cfg) {
+			dns.Rules = append(dns.Rules, SBDNSRule{
+				DomainSuffix: []string{speedtestAssetHost},
+				Server:       tunnelTag,
+			})
+		}
 		if smartRuleSetActive(cfg) {
 			if tunnelTag != "" {
 				dns.Rules = append(dns.Rules, SBDNSRule{
@@ -2174,6 +2244,16 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 		}
 	}
 
+	if runtime.GOOS == "darwin" && cfg.Mode == ProxyModeTunnel && !cfg.EnableIPv6 {
+		// Keep public IPv6 captured by utun. Reject it before the TUN stack
+		// acknowledges the TCP handshake so clients can fall back to IPv4.
+		rules = append(rules, SBRouteRule{
+			Inbound: []string{"tun-in"},
+			IPCidr:  []string{"2000::/3"},
+			Action:  "reject",
+			NoDrop:  true,
+		})
+	}
 	rules = append(rules, SBRouteRule{
 		Action: "sniff",
 	})
@@ -2337,6 +2417,10 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// A pre-compiled binary rule-set is preferred when the caller supplied one:
 	// inlining ~78k suffixes costs ~160 ms of config marshal/parse/index per
 	// connect. Same rule, same position — only the matcher's storage differs.
+	if classicSmartSpeedtestCDN(cfg) {
+		cdn := SBRouteRule{DomainSuffix: []string{speedtestAssetHost}, Action: "route", Outbound: "proxy"}
+		rules = append(rules, quicRejectRule(cdn), cdn)
+	}
 	if cfg.RoutingMode == ModeSmart && len(cfg.BlockedDomains) > 0 {
 		if smartRuleSetActive(cfg) {
 			route.RuleSet = append(route.RuleSet, SBRuleSet{
@@ -2442,6 +2526,14 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// rejects above stay in both cases: those are about UDP being unreliable
 	// through the node, which FakeIP does not change.
 	if cfg.RoutingMode == ModeSmart && !adaptiveSmartActive(cfg) {
+		if cfg.Mode == ProxyModeTunnel {
+			// Classify a known web asset before ordinary Smart's direct
+			// fallback. Other destinations still follow the static rules.
+			rules = append(rules, SBRouteRule{
+				Action: "route", Network: []string{"tcp"}, Protocol: []string{"tls"},
+				Port: []int{443}, Outbound: webAssetsOutboundTag,
+			})
+		}
 		rules = append(rules, quicRejectRule(SBRouteRule{}))
 	}
 	if cfg.Mode == ProxyModeTunnel && cfg.RoutingMode != ModeSmart && socks5ExitListActive(cfg) {

@@ -700,7 +700,7 @@ func (m *Manager) AddSubscriptionWithProxies(sub Subscription, entries []ProxyEn
 			continue
 		}
 		if slices.ContainsFunc(cfg.Proxies, func(p ProxyEntry) bool {
-			return p.SubscriptionURL == sub.URL && p.IP != "" && p.Type != "SECTION"
+			return p.SubscriptionURL == sub.URL && (p.Type == "SECTION" || p.IP != "")
 		}) {
 			return existing, false, nil
 		}

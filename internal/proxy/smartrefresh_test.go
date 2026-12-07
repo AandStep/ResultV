@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
+
 	"resultproxy-wails/internal/verdict"
 )
 
@@ -80,7 +82,7 @@ func refreshOutbound(t *testing.T, answer verdict.Decision) (*smartOutbound, *at
 		store:  choiceStore(t),
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			return answer
@@ -102,7 +104,7 @@ func TestExpiringVerdictIsRenewedInTheBackground(t *testing.T) {
 	}
 
 	wg.Add(1)
-	s.refreshExpiringAsync("expiring.example", rec)
+	s.refreshExpiringAsync("expiring.example", adapter.InboundContext{}, rec)
 	waitForProbes(t, wg)
 
 	if calls.Load() != 1 {
@@ -132,7 +134,7 @@ func TestFreshVerdictIsLeftAlone(t *testing.T) {
 		ExpiresAt: time.Now().Add(20 * time.Hour),
 	}
 
-	s.refreshExpiringAsync("fresh.example", rec)
+	s.refreshExpiringAsync("fresh.example", adapter.InboundContext{}, rec)
 	time.Sleep(50 * time.Millisecond)
 
 	if calls.Load() != 0 {
@@ -153,7 +155,7 @@ func TestConcurrentRechecksOfOneHostProbeOnce(t *testing.T) {
 		store:  choiceStore(t),
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			<-release
@@ -162,7 +164,7 @@ func TestConcurrentRechecksOfOneHostProbeOnce(t *testing.T) {
 	}
 
 	for i := 0; i < 20; i++ {
-		s.recheckAsync("busy.example")
+		s.recheckAsync("busy.example", adapter.InboundContext{})
 	}
 	waitForProbes(t, &wg)
 	got := calls.Load()
@@ -179,7 +181,7 @@ func TestRecheckIsPossibleAgainAfterTheProbeFinishes(t *testing.T) {
 	s, calls, wg := refreshOutbound(t, verdict.Direct)
 
 	wg.Add(1)
-	s.recheckAsync("twice.example")
+	s.recheckAsync("twice.example", adapter.InboundContext{})
 	waitForProbes(t, wg)
 	// The guard is released when the probe goroutine returns, which is after
 	// the stub has reported itself — so that, not the report, is what the
@@ -187,7 +189,7 @@ func TestRecheckIsPossibleAgainAfterTheProbeFinishes(t *testing.T) {
 	waitNotInflight(t, s, "twice.example")
 
 	wg.Add(1)
-	s.recheckAsync("twice.example")
+	s.recheckAsync("twice.example", adapter.InboundContext{})
 	waitForProbes(t, wg)
 
 	if calls.Load() != 2 {
@@ -229,7 +231,7 @@ func TestConnectionPathRenewsAnAgeingVerdictAndStillUsesIt(t *testing.T) {
 		store:  store,
 		health: newDirectHealth(nil),
 		probes: newProbeGate(nil),
-		probe: func(ctx context.Context, host string, gate *probeGate) verdict.Decision {
+		probe: func(ctx context.Context, host string, gate *probeGate, _ func(verdict.Decision)) verdict.Decision {
 			calls.Add(1)
 			wg.Done()
 			return verdict.Proxy
@@ -252,7 +254,12 @@ func waitNotInflight(t *testing.T, s *smartOutbound, host string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if _, busy := s.inflight.Load(host); !busy {
+		busy := false
+		s.inflight.Range(func(key, _ any) bool {
+			busy = key.(smartProbeKey).host == host
+			return !busy
+		})
+		if !busy {
 			return
 		}
 		if time.Now().After(deadline) {

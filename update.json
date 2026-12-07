@@ -1,19 +1,29 @@
 {
   "version": "3.6.2",
   "releaseTitle": {
-    "ru": "Улучшен разбор конфигураций Xray",
-    "en": "Improved Xray configuration parsing"
+    "ru": "Глобальные улучшения",
+    "en": "Major improvements"
   },
   "releaseNotes": [
     {
-      "type": "fix",
-      "ru": "При импорте конфигураций Xray из подписок ResultV теперь сохраняет заданный метод отправки данных для XHTTP и параметр Salamander для Hysteria2.",
-      "en": "When importing Xray configurations from subscriptions, ResultV now preserves the XHTTP upload method and the Salamander setting for Hysteria2."
+      "type": "feature",
+      "ru": "Запустили собственную VPN-подписку ResultVPN. Её можно оформить в @result_vpn_bot и добавить через Telegram на странице «Подключить подписку ResultVPN» в приложении.",
+      "en": "We launched our own VPN subscription, ResultVPN. Get it from @result_vpn_bot and add it through Telegram on the “Connect a ResultVPN subscription” page in the app."
     },
     {
-      "type": "fix",
-      "ru": "Улучшили проверку TLS для gRPC-профилей с отпечатком сертификата из подписки. При временном тайм-ауте проверки ResultV может повторить подключение.",
-      "en": "Improved TLS verification for gRPC profiles with a certificate fingerprint from the subscription. ResultV can retry the connection after a verification timeout."
+      "type": "improve",
+      "ru": "Улучшили загрузку сайтов в «Умном» режиме. В режиме «Туннель» ResultV учитывает доступность скриптов и стилей сайта. Адаптивный режим точнее выбирает маршрут при первом открытии сайта и перепроверяет его при сбое прямого соединения.",
+      "en": "Improved website loading in Smart mode. In Tunnel mode, ResultV checks whether a site’s scripts and stylesheets are reachable. Adaptive Smart picks a better route when a site first opens and rechecks it if a direct connection fails."
+    },
+    {
+      "type": "improve",
+      "ru": "Оптимизировали туннель и XHTTP для видео и демонстрации экрана в Discord. При выборе сервера Auto теперь учитывает особенности XHTTP и проверяет доступные UDP-подключения.",
+      "en": "Optimized Tunnel mode and XHTTP for Discord video and screen sharing. Auto now takes XHTTP behavior into account and tests available UDP connections when choosing a server."
+    },
+    {
+      "type": "feature",
+      "ru": "На macOS обновили меню ResultV и улучшили стабильность туннеля. На macOS 26 VPN можно включать и выключать через Пункт управления.",
+      "en": "Updated the ResultV menu bar controls and improved tunnel stability on macOS. On macOS 26, you can turn the VPN on and off from Control Center."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",

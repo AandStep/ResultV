@@ -498,6 +498,7 @@ type trafficTracker struct {
 	count         atomic.Int32
 	rotateMu      sync.Mutex
 	isSub         bool
+	webAssets     *smartWebAssets
 }
 
 // loggedRotateThreshold is how many unique host→outbound pairs we remember
@@ -677,6 +678,10 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 		mode:          cfg.Mode,
 		isSub:         cfg.Proxy.SubscriptionURL != "",
 	}
+	if cfg.Mode == ProxyModeTunnel && cfg.RoutingMode == ModeSmart {
+		tracker.webAssets = newSmartWebAssets(boxCtx)
+		boxCtx = service.ContextWith[*smartWebAssets](boxCtx, tracker.webAssets)
+	}
 	// The tracker has to exist before the core does: the smart outbound books
 	// its own traffic once it has chosen a path, and it is constructed during
 	// box.New. AppendTracker below still installs it the usual way.
@@ -729,6 +734,9 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 
 	instance.Router().AppendTracker(tracker)
 
+	if cfg.Verdicts != nil {
+		cfg.Verdicts.SetEgress(smartEgressKey(cfg))
+	}
 	if err := instance.Start(); err != nil {
 		// Start can partially bring up the TUN inbound (Wintun adapter + WFP
 		// filters for strict_route) before failing. Releasing it here lets the
@@ -1160,6 +1168,17 @@ func (t *trafficTracker) RoutedConnection(
 ) net.Conn {
 	tag := vpnOutboundTag(matchOutbound)
 	viaVPN := tag != ""
+	if t.webAssets != nil && viaVPN && metadata.Inbound == "tun-in" && isWebTLS(metadata) {
+		// Probe the routed address when known. A bare endpoint still uses
+		// probe-in for its configured tunnel DNS when the name is unresolved.
+		var dial probeDialContext
+		if tag != "proxy" || probeTargetKey(metadata) != "" {
+			dial = routedProbeDialer(metadata, matchOutbound, func(ctx context.Context, network, address string) (net.Conn, error) {
+				return matchOutbound.DialContext(ctx, network, M.ParseSocksaddr(address))
+			})
+		}
+		t.webAssets.discover(smartHost(&metadata), true, dial, probePageDiscovery)
+	}
 	// Read gets data from the client. Write returns data to the client.
 	wrapped := bufio.NewInt64CounterConn(conn, t.upCounters(viaVPN), t.downCounters(viaVPN))
 	if !viaVPN {

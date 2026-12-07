@@ -84,3 +84,86 @@ func TestClearLearnedVerdictsEmptiesTheList(t *testing.T) {
 		t.Fatal("direct verdicts must go too")
 	}
 }
+
+func TestClearLearnedVerdictsErasesOldFileInMemoryOnlyMode(t *testing.T) {
+	m := learnedManager(t)
+	m.verdicts.Learn("old.example", verdict.Proxy)
+	if err := m.verdicts.Save(m.verdictPath); err != nil {
+		t.Fatal(err)
+	}
+	m.SetAdaptiveSmart(true, true, false)
+	m.ClearLearnedVerdicts()
+
+	reloaded, err := verdict.Load(m.verdictPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.SetNamespace("test")
+	if _, found := reloaded.Lookup("old.example"); found {
+		t.Fatal("an explicitly cleared record survived on disk")
+	}
+}
+
+func TestForgetLearnedVerdictErasesOldFileInMemoryOnlyMode(t *testing.T) {
+	m := learnedManager(t)
+	m.verdicts.Learn("old.example", verdict.Proxy)
+	m.verdicts.Learn("separate.example", verdict.Proxy)
+	if err := m.verdicts.Save(m.verdictPath); err != nil {
+		t.Fatal(err)
+	}
+	session := &Manager{verdictPath: m.verdictPath}
+	session.SetAdaptiveSmart(true, true, false)
+	session.verdicts.SetNamespace("test")
+	session.verdicts.Learn("old.example", verdict.Proxy)
+	session.ForgetLearnedVerdict("old.example")
+
+	reloaded, err := verdict.Load(m.verdictPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded.SetNamespace("test")
+	if _, found := reloaded.Lookup("old.example"); found {
+		t.Fatal("an explicitly forgotten record survived on disk")
+	}
+	if _, found := reloaded.Lookup("separate.example"); !found {
+		t.Fatal("forgetting one record removed an unrelated archived result")
+	}
+}
+
+func TestMemoryOnlyStartupSkipsArchivedVerdicts(t *testing.T) {
+	m := learnedManager(t)
+	m.verdicts.Learn("archive.example", verdict.Proxy)
+	if err := m.verdicts.Save(m.verdictPath); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &Manager{verdictPath: m.verdictPath}
+	restarted.SetAdaptiveSmart(true, true, false)
+	restarted.verdicts.SetNamespace("test")
+	if _, found := restarted.verdicts.Lookup("archive.example"); found {
+		t.Fatal("memory-only mode loaded an old disk record")
+	}
+}
+
+func TestRuntimeMemoryOnlyToggleIsolatesDiskVerdicts(t *testing.T) {
+	m := learnedManager(t)
+	m.verdicts.Learn("disk.example", verdict.Proxy)
+	if err := m.verdicts.Save(m.verdictPath); err != nil {
+		t.Fatal(err)
+	}
+
+	m.SetAdaptiveSmart(true, true, false)
+	m.verdicts.SetNamespace("test")
+	if _, found := m.verdicts.Lookup("disk.example"); found {
+		t.Fatal("enabling memory-only mode kept disk verdicts in memory")
+	}
+	m.verdicts.Learn("ephemeral.example", verdict.Proxy)
+
+	m.SetAdaptiveSmart(true, false, false)
+	m.verdicts.SetNamespace("test")
+	if _, found := m.verdicts.Lookup("ephemeral.example"); found {
+		t.Fatal("disabling memory-only mode kept ephemeral verdicts instead of disk store")
+	}
+	if _, found := m.verdicts.Lookup("disk.example"); !found {
+		t.Fatal("disabling memory-only mode lost persisted disk verdicts")
+	}
+}

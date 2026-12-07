@@ -143,6 +143,28 @@ func TestUnknownDecisionIsNotStored(t *testing.T) {
 	}
 }
 
+func TestLearnedVerdictsFollowTheMeasuredEgress(t *testing.T) {
+	s := New([]byte("test-salt"), nil)
+	s.Learn("archive.example", Proxy)
+	s.SetEgress("first")
+	if _, ok := s.Lookup("archive.example"); ok {
+		t.Fatal("an unscoped verdict was applied to the active VPN exit")
+	}
+	s.Learn("measured.example", Proxy)
+	s.Seed("manual.example", Proxy, SourceUser)
+	s.SetEgress("second")
+	if _, ok := s.Lookup("measured.example"); ok {
+		t.Fatal("a verdict was applied to a different VPN exit")
+	}
+	if rec, ok := s.Lookup("manual.example"); !ok || rec.Source != SourceUser {
+		t.Fatal("a manual rule was dropped on a VPN exit change")
+	}
+	s.SetEgress("first")
+	if rec, ok := s.Lookup("measured.example"); !ok || rec.Decision != Proxy {
+		t.Fatal("the measured route lost its verdict")
+	}
+}
+
 func TestLearnedDirectParentDoesNotCoverChild(t *testing.T) {
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	s := testStore(&now)

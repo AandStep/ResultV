@@ -1,4 +1,4 @@
-// Package telegramconnect exchanges a verified Telegram login for a ResultV subscription.
+// Package telegramconnect exchanges a verified Telegram login for ResultV subscriptions.
 package telegramconnect
 
 import (
@@ -72,16 +72,30 @@ func decodeJSON(r io.Reader, value any) error {
 	return json.NewDecoder(io.LimitReader(r, 64<<10)).Decode(value)
 }
 
-type exchangeResponse struct {
-	SubscriptionURL string `json:"subscriptionUrl,omitempty"`
-	Error           string `json:"error,omitempty"`
+type AccountSubscription struct {
+	URL        string `json:"url"`
+	Name       string `json:"name"`
+	ExpireUnix int64  `json:"expireUnix"`
+	Active     bool   `json:"active"`
 }
 
-func exchange(ctx context.Context, endpoint, ticket, verifier string) (string, error) {
-	body, _ := json.Marshal(map[string]string{"ticket": ticket, "verifier": verifier})
+type exchangeRequest struct {
+	Ticket            string `json:"ticket"`
+	Verifier          string `json:"verifier"`
+	WantSubscriptions bool   `json:"wantSubscriptions,omitempty"`
+}
+
+type exchangeResponse struct {
+	SubscriptionURL string                `json:"subscriptionUrl,omitempty"`
+	Subscriptions   []AccountSubscription `json:"subscriptions,omitempty"`
+	Error           string                `json:"error,omitempty"`
+}
+
+func exchange(ctx context.Context, endpoint, ticket, verifier string) ([]AccountSubscription, error) {
+	body, _ := json.Marshal(exchangeRequest{Ticket: ticket, Verifier: verifier, WantSubscriptions: true})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+Prefix+"/exchange", strings.NewReader(string(body)))
 	if err != nil {
-		return "", ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := http.Client{
@@ -90,20 +104,30 @@ func exchange(ctx context.Context, endpoint, ticket, verifier string) (string, e
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return "", ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	defer res.Body.Close()
 	var reply exchangeResponse
 	if err := decodeJSON(res.Body, &reply); err != nil {
-		return "", ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	if res.StatusCode == http.StatusOK && SubscriptionKey(reply.SubscriptionURL) != "" {
-		return reply.SubscriptionURL, nil
+	if res.StatusCode == http.StatusOK {
+		if len(reply.Subscriptions) > 0 {
+			for _, sub := range reply.Subscriptions {
+				if SubscriptionKey(sub.URL) == "" {
+					return nil, ErrUnavailable
+				}
+			}
+			return reply.Subscriptions, nil
+		}
+		if SubscriptionKey(reply.SubscriptionURL) != "" {
+			return []AccountSubscription{{URL: reply.SubscriptionURL, Active: true}}, nil
+		}
 	}
 	for _, known := range []error{ErrNotFound, ErrInactive, ErrAmbiguous, ErrAuth} {
 		if reply.Error == known.Error() {
-			return "", known
+			return nil, known
 		}
 	}
-	return "", ErrUnavailable
+	return nil, ErrUnavailable
 }

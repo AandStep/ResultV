@@ -11,13 +11,13 @@ import (
 )
 
 // Connect opens the login page and waits for this browser's loopback callback.
-// The server gives the subscription only to the caller holding the verifier.
-func Connect(ctx context.Context, origin, language string, openBrowser func(string)) (string, error) {
+// The server gives the account subscriptions only to the caller holding the verifier.
+func Connect(ctx context.Context, origin, language string, openBrowser func(string)) ([]AccountSubscription, error) {
 	ctx, cancel := context.WithTimeout(ctx, LoginTimeout)
 	defer cancel()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return "", ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	defer listener.Close()
 
@@ -71,21 +71,21 @@ func Connect(ctx context.Context, origin, language string, openBrowser func(stri
 	query := url.Values{"port": {port}, "challenge": {state}, "lang": {language}}
 	loginURL := origin + Prefix + "/login?" + query.Encode()
 	if err := checkLoginPage(ctx, loginURL); err != nil {
-		return "", err
+		return nil, err
 	}
 	if ctx.Err() != nil {
-		return "", ErrCancelled
+		return nil, ErrCancelled
 	}
 	openBrowser(loginURL)
 	select {
 	case <-ctx.Done():
 		if ctx.Err() == context.Canceled {
-			return "", ErrCancelled
+			return nil, ErrCancelled
 		}
-		return "", ErrTimeout
+		return nil, ErrTimeout
 	case answer := <-result:
 		if answer.err != nil {
-			return "", answer.err
+			return nil, answer.err
 		}
 		return exchange(ctx, origin, answer.ticket, verifier)
 	}

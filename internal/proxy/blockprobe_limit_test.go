@@ -16,9 +16,74 @@
 package proxy
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestGateLeavesCapacityForInteractiveAndPageChecks(t *testing.T) {
+	g := testGate()
+	var background, interactive atomic.Int32
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	var releases []func()
+	load := func(priority probePriority, count *atomic.Int32) {
+		for range 40 {
+			workers.Go(func() {
+				if release, ok := g.acquire("host.example", 1, priority, nil); ok {
+					count.Add(1)
+					mu.Lock()
+					releases = append(releases, release)
+					mu.Unlock()
+				}
+			})
+		}
+		workers.Wait()
+	}
+	load(probeBackground, &background)
+	page, admitted := g.acquire("page.example", 1, probePageDiscovery, nil)
+	if !admitted {
+		t.Fatal("background work left no room for page discovery")
+	}
+	defer page()
+	load(probeInteractive, &interactive)
+	for _, release := range releases {
+		release()
+	}
+	if got := background.Load(); got != probeReservedConcurrent {
+		t.Errorf("background requests = %d", got)
+	}
+	if interactive.Load() != probeMaxConcurrent-probeReservedConcurrent-1 {
+		t.Errorf("reserved interactive requests = %d", interactive.Load())
+	}
+}
+
+func TestGateDiscardsLinkFailuresWhenScopeChanges(t *testing.T) {
+	g := testGate()
+	old, cancel := context.WithCancel(context.Background())
+	next, closeNext := context.WithCancel(context.Background())
+	defer cancel()
+	defer closeNext()
+	release, _ := g.acquire("old.example", 2, probeInteractive, old)
+	release()
+	for range probeBreakerFailures {
+		g.recordInScope("old.example", false, old)
+	}
+	cancel()
+	release, ok := g.acquire("new.example", 2, probeInteractive, next)
+	if !ok {
+		t.Fatal("old connectivity failures blocked new comparisons")
+	}
+	defer release()
+	for range probeBreakerFailures {
+		g.recordInScope("old.example", false, old)
+	}
+	if !g.open() {
+		t.Fatal("late reports from the old link reopened the breaker")
+	}
+}
 
 func TestGateCapsProbesPerMinute(t *testing.T) {
 	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
@@ -26,7 +91,7 @@ func TestGateCapsProbesPerMinute(t *testing.T) {
 
 	allowed := 0
 	for i := 0; i < probeMaxPerMinute*3; i++ {
-		if g.allow("host" + string(rune('a'+i%26)) + string(rune('a'+i/26))) {
+		if acceptTestProbe(g, "host"+string(rune('a'+i%26))+string(rune('a'+i/26))) {
 			allowed++
 		}
 	}
@@ -35,7 +100,7 @@ func TestGateCapsProbesPerMinute(t *testing.T) {
 	}
 
 	now = now.Add(time.Minute + time.Second)
-	if !g.allow("fresh.example") {
+	if !acceptTestProbe(g, "fresh.example") {
 		t.Fatal("the budget must refill after a minute")
 	}
 }
@@ -46,22 +111,22 @@ func TestGateBacksOffPerHost(t *testing.T) {
 	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 	g := newProbeGate(func() time.Time { return now })
 
-	if !g.allow("flaky.example") {
+	if !acceptTestProbe(g, "flaky.example") {
 		t.Fatal("first probe must be allowed")
 	}
 	g.record("flaky.example", false)
-	if g.allow("flaky.example") {
+	if acceptTestProbe(g, "flaky.example") {
 		t.Fatal("a just-failed host must not be probed again at once")
 	}
 
 	now = now.Add(probeBackoffBase + time.Second)
-	if !g.allow("flaky.example") {
+	if !acceptTestProbe(g, "flaky.example") {
 		t.Fatal("backoff must expire")
 	}
 	g.record("flaky.example", false)
 
 	now = now.Add(probeBackoffBase + time.Second)
-	if g.allow("flaky.example") {
+	if acceptTestProbe(g, "flaky.example") {
 		t.Fatal("the second failure must double the backoff")
 	}
 }
@@ -70,13 +135,13 @@ func TestGateSuccessClearsBackoff(t *testing.T) {
 	now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 	g := newProbeGate(func() time.Time { return now })
 
-	g.allow("good.example")
+	acceptTestProbe(g, "good.example")
 	g.record("good.example", false)
 	now = now.Add(probeBackoffBase + time.Second)
-	g.allow("good.example")
+	acceptTestProbe(g, "good.example")
 	g.record("good.example", true)
 
-	if !g.allow("good.example") {
+	if !acceptTestProbe(g, "good.example") {
 		t.Fatal("a success must clear the per-host penalty")
 	}
 }
@@ -94,7 +159,7 @@ func TestBreakerOpensAfterSustainedFailureAndCoolsDown(t *testing.T) {
 	if g.open() {
 		t.Fatal("the breaker must be tripped after a run of failures")
 	}
-	if g.allow("anything.example") {
+	if acceptTestProbe(g, "anything.example") {
 		t.Fatal("a tripped breaker must refuse every probe")
 	}
 
@@ -102,4 +167,12 @@ func TestBreakerOpensAfterSustainedFailureAndCoolsDown(t *testing.T) {
 	if !g.open() {
 		t.Fatal("the breaker must close again after the cooldown")
 	}
+}
+
+func acceptTestProbe(g *probeGate, key string) bool {
+	release, ok := g.acquire(key, 1, probePageDiscovery, nil)
+	if ok {
+		release()
+	}
+	return ok
 }

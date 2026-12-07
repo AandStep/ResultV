@@ -17,14 +17,19 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/dialer"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/common/buf"
@@ -41,6 +46,10 @@ import (
 // smartOutboundTag is both the type name and the tag. One group, one instance,
 // no reason for the two to differ.
 const smartOutboundTag = "smart"
+
+// Ordinary Smart shares only the asset comparison, without using the
+// adaptive routing or verdict cache for other destinations.
+const webAssetsOutboundTag = "web-assets"
 
 // smartOutboundOptions is the config shape of the "smart" outbound. Only the
 // member list: everything else it needs comes from the service context, which
@@ -64,22 +73,24 @@ type smartOutbound struct {
 	connection adapter.ConnectionManager
 	logger     logger.ContextLogger
 
-	tags     []string
-	direct   adapter.Outbound
-	proxy    adapter.Outbound
-	store    *verdict.Store
-	traffic  *trafficTracker
-	health   *directHealth
-	probes   *probeGate
-	udpAlive nodeUDPCheck
+	tags          []string
+	direct        adapter.Outbound
+	proxy         adapter.Outbound
+	store         *verdict.Store
+	traffic       *trafficTracker
+	health        *directHealth
+	probes        *probeGate
+	udpAlive      nodeUDPCheck
+	webAssets     *smartWebAssets
+	webAssetsOnly bool
 
 	proxyResolverTag string
 	// resolveProxy is set when the proxy member is an endpoint: it resolves the
 	// names that member is handed, through the tunnel.
 	resolveProxy func(ctx context.Context, fqdn string) ([]netip.Addr, error)
 
-	// probe is probeHost, indirected so tests can answer without a network.
-	probe func(ctx context.Context, host string, gate *probeGate) verdict.Decision
+	// Tests can substitute the HTTPS comparison.
+	probe func(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision
 	// inflight holds the hosts a probe is already running for. A page load
 	// opens dozens of connections to one host at once; without this each of
 	// them would start its own probe and one page would spend the whole
@@ -107,22 +118,77 @@ func nodeUDPCheckFor(p ProxyConfig) nodeUDPCheck {
 }
 
 func newSmartOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options smartOutboundOptions) (adapter.Outbound, error) {
-	return &smartOutbound{
-		Adapter:    outbound.NewAdapter(smartOutboundTag, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
-		ctx:        ctx,
-		outbound:   service.FromContext[adapter.OutboundManager](ctx),
-		connection: service.FromContext[adapter.ConnectionManager](ctx),
-		logger:     logger,
-		tags:       options.Outbounds,
-		store:      service.FromContext[*verdict.Store](ctx),
-		traffic:    service.FromContext[*trafficTracker](ctx),
-		health:     newDirectHealth(nil),
-		probes:     newProbeGate(nil),
-		udpAlive:   service.FromContext[nodeUDPCheck](ctx),
-		probe:      probeHost,
+	s := &smartOutbound{
+		Adapter:       outbound.NewAdapter(tag, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
+		ctx:           ctx,
+		outbound:      service.FromContext[adapter.OutboundManager](ctx),
+		connection:    service.FromContext[adapter.ConnectionManager](ctx),
+		logger:        logger,
+		tags:          options.Outbounds,
+		store:         service.FromContext[*verdict.Store](ctx),
+		traffic:       service.FromContext[*trafficTracker](ctx),
+		health:        newDirectHealth(nil),
+		probes:        newProbeGate(nil),
+		udpAlive:      service.FromContext[nodeUDPCheck](ctx),
+		webAssets:     service.FromContext[*smartWebAssets](ctx),
+		webAssetsOnly: tag == webAssetsOutboundTag,
 
 		proxyResolverTag: options.ProxyResolver,
-	}, nil
+	}
+	if s.webAssets != nil {
+		s.probes = s.webAssets.gate
+	}
+	return s, nil
+}
+
+func (s *smartOutbound) dialDirectProbe(ctx context.Context, network, address string) (net.Conn, error) {
+	// Use the same interface and DNS as the user's direct connection. A
+	// separate resolver can send the probe to a different, working CDN edge.
+	return s.direct.DialContext(ctx, network, M.ParseSocksaddr(address))
+}
+
+func (s *smartOutbound) dialVPNProbe(ctx context.Context, network, address string) (net.Conn, error) {
+	return s.dialProxy(ctx, network, M.ParseSocksaddr(address))
+}
+
+// Route both probes like the respective user connection. An address the
+// router already knows must not be re-resolved to a different CDN edge.
+func (s *smartOutbound) probeDialers(metadata adapter.InboundContext) (direct, vpn probeDialContext) {
+	return routedProbeDialer(metadata, s.direct, s.dialDirectProbe), routedProbeDialer(metadata, s.proxy, s.dialVPNProbe)
+}
+
+func routedProbeDialer(metadata adapter.InboundContext, outbound N.Dialer, resolve probeDialContext) probeDialContext {
+	// An HTTPS recheck always asks port 443, including when a non-HTTPS
+	// connection triggered it. Keep the known IPs and the original hostname.
+	metadata.Destination.Port = 443
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		copy := metadata
+		ctx = adapter.WithContext(ctx, &copy)
+		if copy.Destination.IsIP() || len(copy.DestinationAddresses) > 0 {
+			return dialSmartDirect(ctx, outbound, network, copy)
+		}
+		return resolve(ctx, network, address)
+	}
+}
+
+func probeTargetKey(metadata adapter.InboundContext) string {
+	var key strings.Builder
+	if metadata.Destination.IsIP() {
+		key.WriteString(metadata.Destination.Addr.String())
+	}
+	for _, addr := range metadata.DestinationAddresses {
+		key.WriteByte(',')
+		key.WriteString(addr.String())
+	}
+	return key.String()
+}
+
+func (s *smartOutbound) probeDestination(ctx context.Context, host string, metadata adapter.InboundContext, gate *probeGate, observer *probeObserver) verdict.Decision {
+	if s.probe != nil && observer != nil {
+		return s.probe(ctx, host, gate, observer.ready)
+	}
+	direct, vpn := s.probeDialers(metadata)
+	return probeHost(ctx, host, gate, direct, vpn, observer)
 }
 
 // nodeCarriesUDP is the measured answer, and "not measured" is not the same as
@@ -234,6 +300,12 @@ func smartHost(metadata *adapter.InboundContext) string {
 	return metadata.Destination.Fqdn
 }
 
+func isWebTLS(metadata adapter.InboundContext) bool {
+	addr := metadata.Destination.Addr
+	return metadata.Protocol == C.ProtocolTLS && metadata.Destination.Port == 443 &&
+		(!addr.IsValid() || addr.IsGlobalUnicast() && !addr.IsPrivate())
+}
+
 func (s *smartOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	choice := chooseDirect
 	if metadata := adapter.ContextFrom(ctx); metadata != nil {
@@ -277,10 +349,168 @@ func (s *smartOutbound) attributeProxy(conn net.Conn, metadata adapter.InboundCo
 func (s *smartOutbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
 	rec, known := s.lookupAndRefresh(&metadata)
 	choice := choiceFrom(rec, known)
-	if choice == chooseRace {
-		s.connectUnknownTCP(ctx, conn, metadata, onClose)
+	webTLS := isWebTLS(metadata)
+	adaptiveTLS := webTLS && (choice == chooseRace || rec.Source == verdict.SourceLearned && choice == chooseDirect)
+	if adaptiveTLS {
+		fresh := known && !verdictNeedsRefresh(rec, s.clock())
+		if selected := s.decideWebTLS(ctx, metadata, fresh); selected != chooseRace {
+			choice = selected
+		}
+	}
+	if s.webAssetsOnly {
+		if choice == chooseRace {
+			choice = chooseDirect
+		}
+		s.dispatchTCP(ctx, conn, metadata, onClose, choice)
 		return
 	}
+	if adaptiveTLS && choice != chooseProxy && s.store != nil && s.connection != nil &&
+		!metadata.TLSFragment && !metadata.TLSRecordFragment && metadata.TLSSpoof == "" {
+		scope := s.store.ProbeScope()
+		opening, replayable := readSmartClientHello(conn)
+		if err := ctx.Err(); err != nil {
+			N.CloseOnHandshakeFailure(conn, onClose, err)
+			return
+		}
+		if replayable {
+			s.relaySmartOpening(ctx, conn, metadata, onClose, opening, scope, rec)
+			return
+		}
+		if len(opening) > 0 {
+			conn = bufio.NewCachedConn(conn, buf.As(opening))
+		}
+		choice = chooseDirect
+	}
+	if choice == chooseRace {
+		s.connectUnknownTCP(ctx, conn, metadata, onClose, webTLS)
+		return
+	}
+	if choice == chooseDirect && known && rec.Source == verdict.SourceLearned && webTLS && s.connection != nil {
+		s.dispatchLearnedDirect(ctx, conn, metadata, onClose, rec)
+		return
+	}
+	s.dispatchTCP(ctx, conn, metadata, onClose, choice)
+}
+
+func (s *smartOutbound) decideWebTLS(ctx context.Context, metadata adapter.InboundContext, fresh bool) smartChoice {
+	ctx, cancel := context.WithTimeout(ctx, probeRouteTimeout)
+	defer cancel()
+	host := smartHost(&metadata)
+	var asset *webAsset
+	if s.webAssets != nil {
+		asset = s.webAssets.lookup(host)
+	}
+	var probe *smartProbe
+	if asset == nil && !fresh && !s.webAssetsOnly && s.health.healthy() {
+		probe = s.recheckAsync(host, metadata)
+	}
+	if asset == nil && !fresh && !s.webAssetsOnly && s.webAssets != nil && s.webAssets.hasPending() {
+		if probe == nil {
+			asset = s.webAssets.wait(ctx, host)
+		} else {
+			waitCtx, cancelWait := context.WithCancel(ctx)
+			assetCh := make(chan *webAsset, 1)
+			go func() {
+				assetCh <- s.webAssets.wait(waitCtx, host)
+			}()
+			select {
+			case asset = <-assetCh:
+				cancelWait()
+			case <-probe.ready:
+				cancelWait()
+				<-assetCh
+				return probe.await(ctx)
+			case <-probe.scope.Done():
+				cancelWait()
+				<-assetCh
+				return chooseRace
+			case <-ctx.Done():
+				cancelWait()
+				<-assetCh
+				return probe.await(ctx)
+			}
+		}
+	}
+	if asset != nil {
+		asset = asset.forTarget(probeTargetKey(metadata))
+		direct, vpn := s.probeDialers(metadata)
+		if choice := asset.selectRoute(ctx, s.webAssets.ctx, host, s.probes, direct, vpn); choice != chooseRace {
+			return choice
+		}
+	}
+	return probe.await(ctx)
+}
+
+func dialSmartDirect(ctx context.Context, outbound N.Dialer, network string, metadata adapter.InboundContext) (net.Conn, error) {
+	if len(metadata.DestinationAddresses) > 0 || metadata.Destination.IsIP() {
+		return dialer.DialSerialNetwork(ctx, outbound, network, metadata.Destination, metadata.DestinationAddresses,
+			metadata.NetworkStrategy, metadata.NetworkType, metadata.FallbackNetworkType, metadata.FallbackDelay)
+	}
+	return outbound.DialContext(ctx, network, metadata.Destination)
+}
+
+type learnedDirectConn struct {
+	net.Conn
+	serverBytes atomic.Int64
+	earlyReset  atomic.Bool
+}
+
+func (c *learnedDirectConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.serverBytes.Add(int64(n))
+	} else if err != nil && c.serverBytes.Load() == 0 && isConnectionResetErr(err) {
+		c.earlyReset.Store(true)
+	}
+	return n, err
+}
+
+func (c *learnedDirectConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil && c.serverBytes.Load() == 0 && isConnectionResetErr(err) {
+		c.earlyReset.Store(true)
+	}
+	return n, err
+}
+
+func isRemoteResetErr(err error, remoteAddr net.Addr) bool {
+	if err == nil || remoteAddr == nil || !isConnectionResetErr(err) {
+		return false
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Addr != nil && op.Addr.String() == remoteAddr.String()
+}
+
+func (s *smartOutbound) dispatchLearnedDirect(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc, rec verdict.Record) {
+	scope := s.store.ProbeScope()
+	dialCtx := adapter.WithContext(ctx, &metadata)
+	remote, err := dialSmartDirect(dialCtx, s.direct, N.NetworkTCP, metadata)
+	host := smartHost(&metadata)
+	if err != nil {
+		if ctx.Err() != nil || scope.Err() != nil {
+			N.CloseOnHandshakeFailure(conn, onClose, err)
+			return
+		}
+		s.store.InvalidateDirectInScope(scope, host, metadata.Destination.Addr, rec)
+		s.recheckInScope(host, metadata, scope, true)
+		s.dispatchTCP(ctx, conn, metadata, onClose, chooseProxy)
+		return
+	}
+	s.discoverWebAssets(metadata, false)
+	observed := &learnedDirectConn{Conn: remote}
+	s.connection.NewConnection(ctx, constantDialer{conn: observed}, conn, metadata, func(err error) {
+		if observed.earlyReset.Load() || (observed.serverBytes.Load() == 0 && isRemoteResetErr(err, remote.RemoteAddr())) {
+			s.store.InvalidateDirectInScope(scope, host, metadata.Destination.Addr, rec)
+			s.recheckInScope(host, metadata, scope, true)
+		}
+		if onClose != nil {
+			onClose(err)
+		}
+	})
+}
+
+func (s *smartOutbound) dispatchTCP(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc, choice smartChoice) {
+	s.discoverWebAssets(metadata, choice == chooseProxy)
 	if choice == chooseProxy {
 		if err := s.resolveForProxy(ctx, &metadata); err != nil {
 			N.CloseOnHandshakeFailure(conn, onClose, err)
@@ -302,7 +532,11 @@ func (s *smartOutbound) NewConnection(ctx context.Context, conn net.Conn, metada
 // The client's opening bytes are usually already waiting in the connection: the
 // router pushes the sniffed buffer back before handing it over (fork
 // route/route.go:155-157), so on the normal path this read costs nothing.
-func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc, webChecked bool) {
+	var scope context.Context
+	if s.store != nil {
+		scope = s.store.ProbeScope()
+	}
 	first := make([]byte, smartFirstReadBudget)
 	_ = conn.SetReadDeadline(time.Now().Add(smartOpeningReadTimeout))
 	n, readErr := conn.Read(first)
@@ -318,13 +552,43 @@ func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, me
 		return
 	}
 
-	res := connectSmartTCP(ctx, first[:n],
+	opening := first[:n]
+	choice := chooseRace
+	if !webChecked {
+		choice = s.routeTLSOpening(ctx, &metadata, opening)
+	}
+	if err := ctx.Err(); err != nil {
+		N.CloseOnHandshakeFailure(conn, onClose, err)
+		return
+	}
+	if choice != chooseRace {
+		s.dispatchTCP(ctx, bufio.NewCachedConn(conn, buf.As(opening)), metadata, onClose, choice)
+		return
+	}
+
+	s.relaySmartOpening(ctx, conn, metadata, onClose, opening, scope, verdict.Record{})
+}
+
+func (s *smartOutbound) relaySmartOpening(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc, opening []byte, scope context.Context, directRecord verdict.Record) {
+	res := connectSmartTCP(ctx, opening,
 		func(dialCtx context.Context) (net.Conn, error) {
-			return s.direct.DialContext(dialCtx, N.NetworkTCP, metadata.Destination)
+			copy := metadata
+			return dialSmartDirect(adapter.WithContext(dialCtx, &copy), s.direct, N.NetworkTCP, copy)
 		},
 		func(dialCtx context.Context) (net.Conn, error) {
-			return s.dialProxy(dialCtx, N.NetworkTCP, metadata.Destination)
+			copy := metadata
+			dialCtx = adapter.WithContext(dialCtx, &copy)
+			if err := s.resolveForProxy(dialCtx, &copy); err != nil {
+				return nil, err
+			}
+			return dialSmartDirect(dialCtx, s.proxy, N.NetworkTCP, copy)
 		})
+	if res.ViaProxy && directRecord.Source == verdict.SourceLearned && directRecord.Decision == verdict.Direct &&
+		ctx.Err() == nil && scope.Err() == nil {
+		host := smartHost(&metadata)
+		s.store.InvalidateDirectInScope(scope, host, metadata.Destination.Addr, directRecord)
+		s.recheckInScope(host, metadata, scope, true)
+	}
 	if report, ok := raceLinkEvidence(res); report {
 		s.health.record(smartHost(&metadata), ok)
 	}
@@ -334,7 +598,8 @@ func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, me
 		return
 	}
 
-	s.noteRace(metadata, res)
+	s.noteRaceInScope(metadata, res, scope)
+	s.discoverWebAssets(metadata, res.ViaProxy)
 	if res.ViaProxy {
 		conn = s.attributeProxy(conn, metadata)
 	}
@@ -349,23 +614,47 @@ func (s *smartOutbound) connectUnknownTCP(ctx context.Context, conn net.Conn, me
 	s.connection.NewConnection(ctx, constantDialer{conn: server}, conn, metadata, onClose)
 }
 
+func (s *smartOutbound) discoverWebAssets(metadata adapter.InboundContext, viaVPN bool) {
+	if s.webAssets == nil || s.webAssetsOnly || !isWebTLS(metadata) {
+		return
+	}
+	dial, vpn := s.probeDialers(metadata)
+	if viaVPN {
+		dial = vpn
+	}
+	s.webAssets.discover(smartHost(&metadata), viaVPN, dial, probeBackground)
+}
+
+func (s *smartOutbound) routeTLSOpening(ctx context.Context, metadata *adapter.InboundContext, opening []byte) smartChoice {
+	if metadata.Destination.Port != 443 || !s.health.healthy() {
+		return chooseRace
+	}
+	// An inbound without sniffing can still recognize the leading TLS
+	// handshake record (22, version family 3) and ClientHello message (1).
+	clientHello := len(opening) >= 6 && opening[0] == 22 && opening[1] == 3 && opening[5] == 1
+	if metadata.Protocol != C.ProtocolTLS && !clientHello {
+		return chooseRace
+	}
+	return s.decideWebTLS(ctx, *metadata, false)
+}
+
 // noteRace turns one finished race into knowledge.
 //
-// A working direct connection can teach a direct route. A VPN fallback only
-// schedules the independent probe, which can confirm that the node is needed.
-func (s *smartOutbound) noteRace(metadata adapter.InboundContext, res raceResult) {
-	if s.store == nil || !raceTeaches(res) || !s.health.healthy() {
+// For named HTTPS destinations the independent probe must confirm the route:
+// a TLS reply alone says nothing about whether the page can be read.
+func (s *smartOutbound) noteRaceInScope(metadata adapter.InboundContext, res raceResult, scope context.Context) {
+	if s.store == nil || scope.Err() != nil || !raceTeaches(res) || !s.health.healthy() {
 		return
 	}
 	host := smartHost(&metadata)
 	if !res.ViaProxy {
-		if host != "" {
-			s.store.Learn(host, verdict.Direct)
-		} else {
-			s.store.LearnIP(metadata.Destination.Addr, verdict.Direct)
+		if host == "" {
+			s.store.LearnIPInScope(scope, metadata.Destination.Addr, verdict.Direct)
+		} else if metadata.Destination.Port != 443 {
+			s.store.LearnInScope(scope, host, verdict.Direct)
 		}
 	}
-	s.recheckAsync(host)
+	s.recheckInScope(host, metadata, scope, true)
 }
 
 func (s *smartOutbound) clock() time.Time {
@@ -382,29 +671,114 @@ func (s *smartOutbound) logVerdict(name, where string) {
 	s.traffic.log.Info("[SMART] " + name + " → " + where)
 }
 
-// recheckAsync re-examines a name the race decided in favour of the direct
-// path. The race only knows whether bytes arrived; a region wall arrives as
-// bytes too. Always asynchronous — a connection is already being served and
-// must never wait on this.
-func (s *smartOutbound) recheckAsync(host string) {
-	if host == "" || s.store == nil || s.probe == nil {
-		return
+type smartProbe struct {
+	ready    chan struct{}
+	route    verdict.Decision // Read after ready closes.
+	fallback atomic.Uint32
+	scope    context.Context
+}
+
+func (p *smartProbe) await(ctx context.Context) smartChoice {
+	if p == nil {
+		return chooseRace
 	}
-	if _, busy := s.inflight.LoadOrStore(host, struct{}{}); busy {
-		return
+	select {
+	case <-p.ready:
+	case <-p.scope.Done():
+		return chooseRace
+	case <-ctx.Done():
+	}
+	if p.scope.Err() != nil {
+		return chooseRace
+	}
+	select {
+	case <-p.ready:
+		return choiceFor(p.route)
+	default:
+		return choiceFor(verdict.Decision(p.fallback.Load()))
+	}
+}
+
+type smartProbeKey struct {
+	host   string
+	target string
+	scope  context.Context
+}
+
+func withProbeScope(parent, scope context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	if scope == nil {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(scope, cancel)
+	if scope.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// recheckAsync shares one pair of HTTPS requests between simultaneous visits.
+// Only the completed comparison is saved as a learned verdict.
+func (s *smartOutbound) recheckAsync(host string, metadata adapter.InboundContext) *smartProbe {
+	if s.store == nil {
+		return nil
+	}
+	return s.recheckInScope(host, metadata, s.store.ProbeScope(), false)
+}
+
+func (s *smartOutbound) recheckInScope(host string, metadata adapter.InboundContext, scope context.Context, background bool) *smartProbe {
+	if host == "" || scope.Err() != nil || (s.probe == nil && (s.direct == nil || s.proxy == nil)) {
+		return nil
+	}
+	key := smartProbeKey{host: host, target: probeTargetKey(metadata), scope: scope}
+	probe := &smartProbe{ready: make(chan struct{}), scope: scope}
+	if active, busy := s.inflight.LoadOrStore(key, probe); busy {
+		return active.(*smartProbe)
 	}
 	go func() {
-		defer s.inflight.Delete(host)
-		d := s.probe(context.Background(), host, s.probes)
-		if d == verdict.Unknown {
-			return
+		defer s.inflight.Delete(key)
+		parent := s.ctx
+		if parent == nil {
+			parent = context.Background()
 		}
-		before, known := s.store.Lookup(host)
-		s.store.Learn(host, d)
-		if d == verdict.Proxy && !(known && before.Decision == verdict.Proxy && !before.Unverified) {
-			s.logVerdict(host, "узел (проверка: напрямую недоступен или закрыт)")
+		ctx, cancel := withProbeScope(parent, scope)
+		defer cancel()
+		var published bool
+		publishRoute := func(route verdict.Decision) {
+			if !published {
+				published = true
+				if scope.Err() == nil && parent.Err() == nil {
+					probe.route = route
+				}
+				close(probe.ready)
+			}
 		}
+		d := s.probeDestination(ctx, host, metadata, s.probes, &probeObserver{
+			background: background,
+			scope:      scope,
+			ready:      publishRoute,
+			fallback: func(route verdict.Decision) {
+				probe.fallback.Store(uint32(route))
+			},
+			denied: func() {
+				if !background {
+					s.logVerdict(host, "проба пропущена (лимит или пауза)")
+				}
+			},
+		})
+		if d != verdict.Unknown && ctx.Err() == nil {
+			before, known := s.store.Lookup(host)
+			if s.store.LearnInScope(scope, host, d) && d == verdict.Proxy &&
+				!(known && before.Decision == verdict.Proxy && !before.Unverified) {
+				s.logVerdict(host, "узел (проверка: напрямую недоступен или закрыт)")
+			}
+		}
+		publishRoute(d)
 	}()
+	return probe
 }
 
 // verdictRefreshDivisor sets how early a learned verdict is renewed: once less
@@ -439,11 +813,11 @@ func verdictNeedsRefresh(rec verdict.Record, now time.Time) bool {
 //
 // Nothing waits on it: the record still in force answers the connection that
 // triggered this, and the probe replaces it behind the user's back.
-func (s *smartOutbound) refreshExpiringAsync(host string, rec verdict.Record) {
+func (s *smartOutbound) refreshExpiringAsync(host string, metadata adapter.InboundContext, rec verdict.Record) {
 	if !verdictNeedsRefresh(rec, s.clock()) {
 		return
 	}
-	s.recheckAsync(host)
+	s.recheckInScope(host, metadata, s.store.ProbeScope(), true)
 }
 
 // constantDialer hands the core a connection that is already open, so the
@@ -469,6 +843,14 @@ func (s *smartOutbound) NewPacketConnection(ctx context.Context, conn N.PacketCo
 	// — where the race does work — rather than the full HTTP/3 timeout.
 	rec, known := s.lookupAndRefresh(&metadata)
 	choice := choiceFrom(rec, known)
+	if s.webAssets != nil && metadata.Destination.Port == 443 &&
+		(!known || rec.Source == verdict.SourceLearned && choice == chooseDirect) {
+		if asset := s.webAssets.lookup(smartHost(&metadata)); asset != nil {
+			if assetChoice := asset.forTarget(probeTargetKey(metadata)).currentRoute(); assetChoice != chooseRace {
+				choice, known = assetChoice, true
+			}
+		}
+	}
 	switch decideSmartUDP(choice, known, metadata.Destination.Port, s.nodeCarriesUDP()) {
 	case udpRefuse:
 		err := E.New("smart: udp to ", metadata.Destination, " refused (verdict ", choice,
@@ -518,10 +900,13 @@ func (s *smartOutbound) dispatchPacket(
 // because this is the moment a name is proven to still matter — a store full
 // of names the user stopped visiting is not worth probing.
 func (s *smartOutbound) lookupAndRefresh(metadata *adapter.InboundContext) (verdict.Record, bool) {
+	if s.webAssetsOnly || s.store == nil {
+		return verdict.Record{}, false
+	}
 	host := smartHost(metadata)
 	rec, known := lookupSmart(s.store, host, metadata.Destination.Addr)
 	if known {
-		s.refreshExpiringAsync(host, rec)
+		s.refreshExpiringAsync(host, *metadata, rec)
 	}
 	return rec, known
 }
@@ -534,6 +919,7 @@ func (s *smartOutbound) lookupAndRefresh(metadata *adapter.InboundContext) (verd
 func extendedBoxContext(ctx context.Context) context.Context {
 	outbounds := include.OutboundRegistry()
 	outbound.Register[smartOutboundOptions](outbounds, smartOutboundTag, newSmartOutbound)
+	outbound.Register[smartOutboundOptions](outbounds, webAssetsOutboundTag, newSmartOutbound)
 	outbound.Register[appDirectOptions](outbounds, appDirectTag, newAppDirectOutbound)
 	registerSocks5ExitOutbounds(outbounds)
 	dnsTransports := include.DNSTransportRegistry()

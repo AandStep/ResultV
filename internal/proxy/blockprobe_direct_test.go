@@ -18,101 +18,98 @@ package proxy
 import (
 	"context"
 	"errors"
-	"net"
-	"strconv"
+	"net/netip"
 	"testing"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/log"
+	M "github.com/sagernet/sing/common/metadata"
+
+	"resultproxy-wails/internal/verdict"
 )
 
-// The prober compares the direct path against the node. If its "direct" half
-// resolves through the OS resolver it gets a fake address, dials into the TUN,
-// and is routed by the very engine it is supposed to be measuring — so both
-// halves would describe the tunnel and classifyProbe would compare a thing with
-// itself. It must refuse rather than measure the wrong thing.
-func TestProbeDirectDialRefusesAFakeAddress(t *testing.T) {
-	resetPingResolveCache()
-	t.Cleanup(resetPingResolveCache)
-
-	prevLookup := pingLookupIPAddr
-	pingLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("198.18.0.224")}}, nil
-	}
-	t.Cleanup(func() { pingLookupIPAddr = prevLookup })
-
-	prevDoH := pingDoHResolve
-	pingDoHResolve = func(host string) []string { return nil }
-	t.Cleanup(func() { pingDoHResolve = prevDoH })
-
-	dialed := false
-	prevBind := pickLANBindIPv4
-	pickLANBindIPv4 = func() (net.IP, error) {
-		dialed = true
-		return net.ParseIP("192.168.0.11"), nil
-	}
-	t.Cleanup(func() { pickLANBindIPv4 = prevBind })
-
-	conn, err := probeDirectDial(context.Background(), "tcp", "example.com:443")
-	if err == nil {
-		conn.Close()
-		t.Fatal("the direct half dialled an address that only exists inside the tunnel")
-	}
-	if dialed {
-		t.Fatal("it got as far as picking a bind address for an unusable destination")
-	}
-}
-
-// Without an address to bind to there is no way to guarantee the dial bypasses
-// the tunnel, and a probe that silently measures the tunnel twice is worse than
-// no probe at all.
-func TestProbeDirectDialRefusesWithoutABindAddress(t *testing.T) {
-	resetPingResolveCache()
-	t.Cleanup(resetPingResolveCache)
-
-	prevLookup := pingLookupIPAddr
-	pingLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("203.0.113.7")}}, nil
-	}
-	t.Cleanup(func() { pingLookupIPAddr = prevLookup })
-
-	prevBind := pickLANBindIPv4
-	pickLANBindIPv4 = func() (net.IP, error) { return nil, errors.New("no suitable LAN IPv4 for bind") }
-	t.Cleanup(func() { pickLANBindIPv4 = prevBind })
-
-	if conn, err := probeDirectDial(context.Background(), "tcp", "example.com:443"); err == nil {
-		conn.Close()
-		t.Fatal("the direct half dialled without binding to the physical adapter")
-	}
-}
-
-// The happy path still has to reach a real server, bound to the real adapter.
-func TestProbeDirectDialReachesARealListener(t *testing.T) {
-	resetPingResolveCache()
-	t.Cleanup(resetPingResolveCache)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func TestSmartProbeUsesTheDirectOutboundResolver(t *testing.T) {
+	ctx := context.Background()
+	outbound, err := newSmartOutbound(ctx, nil, log.NewNOPFactory().NewLogger("test"), smartOutboundTag, smartOutboundOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	go func() {
-		if c, err := ln.Accept(); err == nil {
-			c.Close()
+	smart := outbound.(*smartOutbound)
+	direct := &recordingMember{tag: "direct"}
+	smart.direct = direct
+
+	fetch := probeFetch
+	probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect probeDialContext) probeOutcome {
+		if viaNode {
+			return ok200()
 		}
-	}()
-	addr := ln.Addr().(*net.TCPAddr)
-
-	prevLookup := pingLookupIPAddr
-	pingLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
-		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+		return fetch(ctx, url, false, dialDirect)
 	}
-	t.Cleanup(func() { pingLookupIPAddr = prevLookup })
+	t.Cleanup(func() { probeFetch = fetch })
 
-	prevBind := pickLANBindIPv4
-	pickLANBindIPv4 = func() (net.IP, error) { return net.ParseIP("127.0.0.1"), nil }
-	t.Cleanup(func() { pickLANBindIPv4 = prevBind })
+	if got := smart.probeDestination(ctx, "cdn.example", adapter.InboundContext{}, testGate(), nil); got != verdict.Proxy {
+		t.Fatalf("failed direct outbound with a working VPN path: got %v, want proxy", got)
+	}
+	if len(direct.dialed) != 1 || direct.dialed[0].String() != "cdn.example:443" {
+		t.Fatalf("the direct outbound did not get the original hostname: %v", direct.dialed)
+	}
+}
 
-	conn, err := probeDirectDial(context.Background(), "tcp", net.JoinHostPort("probe.example", strconv.Itoa(addr.Port)))
+func TestSmartProbeUsesTheVPNOutbound(t *testing.T) {
+	ctx := context.Background()
+	out, err := newSmartOutbound(ctx, nil, log.NewNOPFactory().NewLogger("test"), smartOutboundTag, smartOutboundOptions{})
 	if err != nil {
-		t.Fatalf("a reachable listener was not reached: %v", err)
+		t.Fatal(err)
 	}
-	conn.Close()
+	smart := out.(*smartOutbound)
+	direct := &recordingMember{tag: "direct"}
+	vpn := &recordingMember{tag: socks5ExitSelector}
+	smart.direct = direct
+	smart.proxy = vpn
+	original := probeFetch
+	exitUnavailable := false
+	probeFetch = func(ctx context.Context, address string, viaNode bool, dial probeDialContext) probeOutcome {
+		if dial == nil {
+			t.Error("comparison used the first-hop listener instead of the selected VPN route")
+			return ok200()
+		}
+		conn, err := dial(ctx, "tcp", "cdn.example:443")
+		if err != nil {
+			return probeOutcome{Err: err}
+		}
+		_ = conn.Close()
+		if !viaNode {
+			return probeOutcome{Status: 451}
+		}
+		if exitUnavailable {
+			return probeOutcome{Err: errors.New("test SOCKS5 exit is unavailable")}
+		}
+		return ok200()
+	}
+	t.Cleanup(func() { probeFetch = original })
+
+	if got := smart.probeDestination(ctx, "cdn.example", adapter.InboundContext{Destination: M.ParseSocksaddr("192.0.2.17:443")}, testGate(), nil); got != verdict.Proxy {
+		t.Fatalf("direct error with healthy VPN: got %v, want proxy", got)
+	}
+	if len(vpn.dialed) != 1 || vpn.dialed[0].String() != "192.0.2.17:443" {
+		t.Fatalf("the selected VPN route got destinations %v", vpn.dialed)
+	}
+	if len(direct.dialed) != 1 || direct.dialed[0].String() != "192.0.2.17:443" {
+		t.Fatalf("the direct route got destinations %v", direct.dialed)
+	}
+	meta := adapter.InboundContext{
+		Destination:          M.ParseSocksaddr("cdn.example:80"),
+		DestinationAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.18")},
+	}
+	if got := smart.probeDestination(ctx, "cdn.example", meta, testGate(), nil); got != verdict.Proxy {
+		t.Fatalf("the pinned DNS answers did not compare successfully: %v", got)
+	}
+	if len(vpn.dialed) != 2 || vpn.dialed[1].String() != "192.0.2.18:443" ||
+		len(direct.dialed) != 2 || direct.dialed[1].String() != "192.0.2.18:443" {
+		t.Fatalf("HTTPS comparison diverged from the DNS answers: direct %v, VPN %v", direct.dialed, vpn.dialed)
+	}
+	exitUnavailable = true
+	if got := smart.probeDestination(ctx, "cdn.example", meta, testGate(), nil); got != verdict.Unknown {
+		t.Fatalf("an unavailable active exit confirmed %v", got)
+	}
 }

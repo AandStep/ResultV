@@ -90,53 +90,76 @@ func (telegramKeyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 // RemnawaveLookup reads only users matching the verified numeric Telegram ID.
-func RemnawaveLookup(baseURL, token string) func(context.Context, int64) (string, error) {
+func RemnawaveLookup(baseURL, token string) func(context.Context, int64) ([]AccountSubscription, error) {
 	client := &http.Client{
 		Timeout:       8 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return func(ctx context.Context, id int64) (string, error) {
+	return func(ctx context.Context, id int64) ([]AccountSubscription, error) {
 		query := url.Values{
-			"start": {"0"}, "size": {"2"},
+			"size":        {"10"},
 			"filters":     {fmt.Sprintf(`[{"id":"telegramId","value":%d}]`, id)},
 			"filterModes": {`{"telegramId":"equals"}`},
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/users?"+query.Encode(), nil)
-		if err != nil {
-			return "", ErrUnavailable
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", ErrUnavailable
-		}
-		defer resp.Body.Close()
-		var payload struct {
-			Response struct {
-				Total int
-				Users []struct {
-					TelegramID      int64
-					Status          string
-					ExpireAt        time.Time
-					SubscriptionURL string
+		var subscriptions []AccountSubscription
+		seen := make(map[string]bool)
+		now := time.Now()
+		for offset := 0; ; {
+			query.Set("start", strconv.Itoa(offset))
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/users?"+query.Encode(), nil)
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := client.Do(req)
+			if err != nil {
+				return nil, ErrUnavailable
+			}
+			var payload struct {
+				Response struct {
+					Total int
+					Users []struct {
+						TelegramID      int64
+						Username        string
+						Status          string
+						ExpireAt        time.Time
+						SubscriptionURL string
+					}
 				}
 			}
-		}
-		if resp.StatusCode != http.StatusOK || decodeJSON(resp.Body, &payload) != nil {
-			return "", ErrUnavailable
-		}
-		if payload.Response.Total > 1 {
-			return "", ErrAmbiguous
-		}
-		for _, user := range payload.Response.Users {
-			if user.TelegramID != id {
-				continue
+			err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK || err != nil {
+				return nil, ErrUnavailable
 			}
-			if user.Status != "ACTIVE" || !user.ExpireAt.After(time.Now()) {
-				return "", ErrInactive
+			for _, user := range payload.Response.Users {
+				if user.TelegramID != id {
+					continue
+				}
+				key := SubscriptionKey(user.SubscriptionURL)
+				if key == "" {
+					return nil, ErrUnavailable
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				subscriptions = append(subscriptions, AccountSubscription{
+					URL: user.SubscriptionURL, Name: user.Username, ExpireUnix: user.ExpireAt.Unix(),
+					Active: user.Status == "ACTIVE" && user.ExpireAt.After(now),
+				})
 			}
-			return user.SubscriptionURL, nil
+			offset += len(payload.Response.Users)
+			if offset >= payload.Response.Total {
+				break
+			}
+			if len(payload.Response.Users) == 0 {
+				return nil, ErrUnavailable
+			}
 		}
-		return "", ErrNotFound
+		if len(subscriptions) == 0 {
+			return nil, ErrNotFound
+		}
+		return subscriptions, nil
 	}
 }

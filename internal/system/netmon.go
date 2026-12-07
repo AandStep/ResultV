@@ -205,8 +205,9 @@ func localAddrSignature() string {
 		return ""
 	}
 	byName := make(map[string][]net.Addr, len(ifaces))
+	networkIDs := make(map[string]string)
 	for _, ifi := range ifaces {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
+		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 || VirtualInterfaceName(ifi.Name) {
 			continue
 		}
 		addrs, err := ifi.Addrs()
@@ -214,11 +215,29 @@ func localAddrSignature() string {
 			continue
 		}
 		byName[ifi.Name] = addrs
+		if id := interfaceNetworkID(ifi.Index); id != "" {
+			networkIDs[ifi.Name] = id
+		}
 	}
-	if sig := addrSignature(byName); sig != "" {
+	if sig := networkSignature(byName, networkIDs); sig != "" {
 		return sig
 	}
 	return "none"
+}
+
+func networkSignature(byName map[string][]net.Addr, networkIDs map[string]string) string {
+	addresses := addrSignature(byName)
+	profiles := make([]string, 0, len(networkIDs))
+	for name, id := range networkIDs {
+		if !VirtualInterfaceName(name) {
+			profiles = append(profiles, name+"="+id)
+		}
+	}
+	if len(profiles) == 0 {
+		return addresses
+	}
+	sort.Strings(profiles)
+	return addresses + "|" + strings.Join(profiles, ",")
 }
 
 // addrSignature skips tunnel adapters and link-local addresses: Teredo drops
@@ -273,31 +292,11 @@ func VirtualInterfaceName(name string) bool {
 // Returns "" when the adapters cannot be enumerated, which callers treat as
 // "keep using whatever namespace we were on" rather than as a new network.
 func NetworkFingerprint() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
+	signature := localAddrSignature()
+	if signature == "" || signature == "none" {
 		return ""
 	}
-	parts := make([]string, 0, len(ifaces))
-	for _, ifi := range ifaces {
-		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		if VirtualInterfaceName(ifi.Name) {
-			continue
-		}
-		addrs, err := ifi.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			parts = append(parts, ifi.Name+"="+a.String())
-		}
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	sort.Strings(parts)
-	sum := sha256.Sum256([]byte(strings.Join(parts, ",")))
+	sum := sha256.Sum256([]byte(signature))
 	return hex.EncodeToString(sum[:8])
 }
 
