@@ -1263,10 +1263,14 @@ func BuildTunnelModeConfig(cfg EngineConfig) (SingBoxConfig, error) {
 	nodeResolver := serverDomainResolverTag(cfg.Proxy, ProxyModeTunnel, nil)
 	outbounds := buildOutbounds(cfg.Proxy, nodeResolver, directDomainResolverTag(cfg))
 	outbounds = append(outbounds, appDirectOutbounds(cfg)...)
-	if adaptiveSmartActive(cfg) {
+	if cfg.RoutingMode == ModeSmart {
+		tag := webAssetsOutboundTag
+		if adaptiveSmartActive(cfg) {
+			tag = smartOutboundTag
+		}
 		smart := SBOutbound{
-			Type:      smartOutboundTag,
-			Tag:       smartOutboundTag,
+			Type:      tag,
+			Tag:       tag,
 			Outbounds: []string{"direct", "proxy"},
 		}
 		if proxyIsEndpoint(cfg.Proxy) {
@@ -1677,6 +1681,24 @@ func adaptiveSmartActive(cfg EngineConfig) bool {
 	return cfg.AdaptiveSmart && cfg.Mode == ProxyModeTunnel && cfg.RoutingMode == ModeSmart
 }
 
+const speedtestAssetHost = "r.cdnst.net"
+
+func classicSmartSpeedtestCDN(cfg EngineConfig) bool {
+	if cfg.RoutingMode != ModeSmart || adaptiveSmartActive(cfg) {
+		return false
+	}
+	const site = "www.speedtest.net"
+	for _, rule := range cfg.personalSiteRoutes() {
+		if len(rule.DomainSuffix) == 1 {
+			suffix := rule.DomainSuffix[0]
+			if site == suffix || strings.HasSuffix(site, "."+suffix) {
+				return rule.Outbound == "proxy"
+			}
+		}
+	}
+	return slices.Contains(cfg.BlockedDomains, "speedtest.net") || slices.Contains(cfg.BlockedDomains, site)
+}
+
 // proxyIsEndpoint reports whether "proxy" is a WireGuard/AmneziaWG endpoint. An
 // endpoint cannot hand a name to the far side the way VLESS does: it resolves
 // the name itself, and on the pre-match path it refuses a fake destination that
@@ -2001,6 +2023,12 @@ func buildDNS(cfg EngineConfig) *SBDNS {
 		// for a censored domain is a poisoned answer. Force-VPN apps do too:
 		// their whole reason for being on that list is that the local answer is
 		// unusable.
+		if tunnelTag != "" && classicSmartSpeedtestCDN(cfg) {
+			dns.Rules = append(dns.Rules, SBDNSRule{
+				DomainSuffix: []string{speedtestAssetHost},
+				Server:       tunnelTag,
+			})
+		}
 		if smartRuleSetActive(cfg) {
 			if tunnelTag != "" {
 				dns.Rules = append(dns.Rules, SBDNSRule{
@@ -2389,6 +2417,10 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// A pre-compiled binary rule-set is preferred when the caller supplied one:
 	// inlining ~78k suffixes costs ~160 ms of config marshal/parse/index per
 	// connect. Same rule, same position — only the matcher's storage differs.
+	if classicSmartSpeedtestCDN(cfg) {
+		cdn := SBRouteRule{DomainSuffix: []string{speedtestAssetHost}, Action: "route", Outbound: "proxy"}
+		rules = append(rules, quicRejectRule(cdn), cdn)
+	}
 	if cfg.RoutingMode == ModeSmart && len(cfg.BlockedDomains) > 0 {
 		if smartRuleSetActive(cfg) {
 			route.RuleSet = append(route.RuleSet, SBRuleSet{
@@ -2494,6 +2526,14 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// rejects above stay in both cases: those are about UDP being unreliable
 	// through the node, which FakeIP does not change.
 	if cfg.RoutingMode == ModeSmart && !adaptiveSmartActive(cfg) {
+		if cfg.Mode == ProxyModeTunnel {
+			// Classify a known web asset before ordinary Smart's direct
+			// fallback. Other destinations still follow the static rules.
+			rules = append(rules, SBRouteRule{
+				Action: "route", Network: []string{"tcp"}, Protocol: []string{"tls"},
+				Port: []int{443}, Outbound: webAssetsOutboundTag,
+			})
+		}
 		rules = append(rules, quicRejectRule(SBRouteRule{}))
 	}
 	if cfg.Mode == ProxyModeTunnel && cfg.RoutingMode != ModeSmart && socks5ExitListActive(cfg) {

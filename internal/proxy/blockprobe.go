@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -32,18 +33,24 @@ import (
 // probeOutcome is one observation of a host: what happened when we asked it a
 // question ourselves, rather than what we inferred from someone else's traffic.
 type probeOutcome struct {
-	Err      error
-	Status   int
-	Location string
-	Bytes    int64
-	Elapsed  time.Duration
+	Err             error
+	Status          int
+	Location        string
+	Bytes           int64
+	Elapsed         time.Duration
+	ContentType     string
+	Sampled         bool
+	ContentUnusable bool
+	Assets          map[string]webAssetPaths
 }
 
-func (o probeOutcome) reachable() bool { return o.Err == nil && o.Status > 0 }
+func (o probeOutcome) reachable() bool { return o.Status > 0 }
 
 func (o probeOutcome) usable() bool {
-	return o.reachable() && o.Status >= 200 && o.Status < 400 && !looksLikeRegionBlock(o)
+	return o.Err == nil && !o.ContentUnusable && o.Status >= 200 && o.Status < 300
 }
+
+func (o probeOutcome) failsDirect() bool { return o.Err != nil || looksLikeRegionBlock(o) }
 
 // regionBlockMarkers are the paths and hosts services redirect a censored
 // region to. Kept as substrings because the exact URL differs per service and
@@ -87,17 +94,13 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 	if !viaNode.reachable() {
 		return verdict.Unknown
 	}
-	directBlocked, nodeBlocked := looksLikeRegionBlock(direct), looksLikeRegionBlock(viaNode)
-	if directBlocked && nodeBlocked {
-		return verdict.Direct
-	}
-	if direct.Err != nil || directBlocked {
+	if direct.failsDirect() || direct.ContentUnusable {
 		if viaNode.usable() {
 			return verdict.Proxy
 		}
 		return verdict.Unknown
 	}
-	if !direct.reachable() {
+	if !direct.usable() {
 		return verdict.Unknown
 	}
 	return verdict.Direct
@@ -105,14 +108,36 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 
 type probeDialContext func(context.Context, string, string) (net.Conn, error)
 
-// probeFetch performs one observation: a plain HTTPS GET, either straight out
-// or through the local probe inbound — the loopback listener whose traffic
-// buildRoute forces into the tunnel.
+// probeFetch performs one observation using the dialer for the chosen path.
 //
 // Declared as a var so tests can hand the classifier synthetic outcomes without
 // opening a socket — the same seam autoprobe.go already uses for
 // autoProbeLookupIPAddr.
 var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect probeDialContext) probeOutcome {
+	return fetchHTTPSProbe(ctx, url, viaNode, dialDirect, false)
+}
+
+const (
+	probeSampleLimit    = 64 * 1024
+	probeAssetScanLimit = 256 * 1024
+)
+
+func readProbeBody(body io.Reader, contentType, host string, collectAssets bool) (int64, map[string]webAssetPaths, error) {
+	if collectAssets && mediaType(contentType) == "text/html" {
+		sample := io.LimitReader(body, probeAssetScanLimit+1)
+		var page bytes.Buffer
+		n, err := io.Copy(&page, sample)
+		if err != nil {
+			return n, nil, err
+		}
+		return n, webAssetsInPage(page.Bytes()[:min(page.Len(), probeAssetScanLimit)], host), nil
+	}
+	sample := io.LimitReader(body, probeSampleLimit+1)
+	n, err := io.Copy(io.Discard, sample)
+	return n, nil, err
+}
+
+func fetchHTTPSProbe(ctx context.Context, url string, viaNode bool, dial probeDialContext, collectAssets bool) probeOutcome {
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
@@ -120,9 +145,9 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect 
 		// Count bytes received on the wire. A few kilobytes of a stalled gzip
 		// response can decompress to more than the entire sample.
 		DisableCompression: true,
-		DialContext:        dialDirect,
+		DialContext:        dial,
 	}
-	if viaNode {
+	if viaNode && dial == nil {
 		port := probeInboundPort()
 		if port == 0 {
 			// Measuring the direct path twice and calling it a comparison is
@@ -134,9 +159,6 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect 
 			return probeOutcome{Err: err}
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
-		// The node half goes to a loopback listener, so binding it to the
-		// physical adapter would be both pointless and wrong.
-		transport.DialContext = nil
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -159,14 +181,19 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool, dialDirect 
 	// Redirects and HTTP errors are classified from the headers. A successful
 	// status also needs a readable page sample: a path can stall after a 200.
 	var n int64
+	var assets map[string]webAssetPaths
+	contentType := resp.Header.Get("Content-Type")
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		n, assets, err = readProbeBody(resp.Body, contentType, req.URL.Hostname(), collectAssets)
 	}
 	return probeOutcome{
-		Err:      err,
-		Status:   resp.StatusCode,
-		Location: resp.Header.Get("Location"),
-		Bytes:    n,
-		Elapsed:  time.Since(start),
+		Err:         err,
+		Status:      resp.StatusCode,
+		Location:    resp.Header.Get("Location"),
+		Bytes:       n,
+		Sampled:     n > probeSampleLimit,
+		Elapsed:     time.Since(start),
+		ContentType: contentType,
+		Assets:      assets,
 	}
 }

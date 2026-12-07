@@ -516,9 +516,15 @@ func (a *App) startup(ctx context.Context) {
 		a.noTray.Store(true)
 		return
 	}
+	initial := a.config.GetConfig()
+	proxyManager.SetAdaptiveSmart(
+		initial.RoutingRules.AdaptiveSmart,
+		initial.RoutingRules.AdaptiveSmartMemoryOnly,
+		initial.RoutingRules.AdaptiveSmartBlockBrowserDoH,
+	)
 	a.proxy = proxyManager
 	a.killSwitch = killSwitch
-	_ = a.proxy.SetSocks5Exit(a.config.GetConfig().Settings.Socks5Exit)
+	_ = a.proxy.SetSocks5Exit(initial.Settings.Socks5Exit)
 	// The persistent server-IP pin cache uses the same key as the config.
 	a.proxy.SetSecretCodec(a.crypto)
 	go a.syncAutostartOnStartup()

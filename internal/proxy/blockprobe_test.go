@@ -63,10 +63,10 @@ func TestProbeRequiresAReadableSuccessBody(t *testing.T) {
 	if compressed.Status != 200 || compressed.Bytes <= 0 || compressed.Bytes >= 3150 || !errors.Is(compressed.Err, io.ErrUnexpectedEOF) {
 		t.Errorf("the probe accepted an incomplete gzip response: %+v", compressed)
 	}
-	if !short.reachable() || short.Bytes != 2 {
+	if !short.usable() || short.Bytes != 2 || short.Sampled {
 		t.Errorf("the probe rejected a complete small response: %+v", short)
 	}
-	if !large.reachable() || large.Bytes != 64*1024 {
+	if !large.usable() || large.Bytes != 64*1024+1 || !large.Sampled {
 		t.Errorf("the probe did not finish after the bounded sample: %+v", large)
 	}
 	if got := classifyProbe(partial, large); got != verdict.Proxy {
@@ -108,18 +108,18 @@ func TestForbiddenAndUnavailableForLegalReasonsMeanBlocked(t *testing.T) {
 	}
 }
 
-// Anti-bot challenges and CDN roots answer a plain GET with 403 whichever path
-// it takes. The node seeing the same wall proves the wall is the site's own.
-func TestWallOnBothPathsIsNotABlock(t *testing.T) {
+func TestErrorPagesDoNotProveADirectRoute(t *testing.T) {
 	walls := []probeOutcome{
 		{Status: 403, Elapsed: 200 * time.Millisecond},
 		{Status: 451, Elapsed: 200 * time.Millisecond},
+		{Status: 404, Elapsed: 200 * time.Millisecond},
+		{Status: 429, Elapsed: 200 * time.Millisecond},
 		{Status: 302, Location: "https://example.com/unavailable-in-region", Elapsed: 200 * time.Millisecond},
 	}
 	for _, direct := range walls {
 		for _, viaNode := range walls {
-			if got := classifyProbe(direct, viaNode); got != verdict.Direct {
-				t.Fatalf("direct %d, node %d: got %v, want direct", direct.Status, viaNode.Status, got)
+			if got := classifyProbe(direct, viaNode); got != verdict.Unknown {
+				t.Errorf("direct %d, node %d: got %v, want unknown", direct.Status, viaNode.Status, got)
 			}
 		}
 	}
@@ -159,11 +159,10 @@ func TestNodeErrorPageCannotConfirmVPNRoute(t *testing.T) {
 	}
 }
 
-// A redirect to the same site is ordinary web plumbing, not a region wall.
-func TestOrdinaryRedirectIsNotABlock(t *testing.T) {
+func TestUnverifiedRedirectLeavesTheRouteUnknown(t *testing.T) {
 	direct := probeOutcome{Status: 301, Location: "https://www.example.com/", Elapsed: 120 * time.Millisecond}
-	if got := classifyProbe(direct, ok200()); got != verdict.Direct {
-		t.Fatalf("got %v, want direct", got)
+	if got := classifyProbe(direct, ok200()); got != verdict.Unknown {
+		t.Fatalf("got %v, want unknown", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -78,7 +79,7 @@ func routeVPNThroughSocks5Exit(sb *SingBoxConfig) {
 		sb.Route.Final = socks5ExitSelector
 	}
 	for i := range sb.Outbounds {
-		if sb.Outbounds[i].Tag == smartOutboundTag {
+		if sb.Outbounds[i].Tag == smartOutboundTag || sb.Outbounds[i].Tag == webAssetsOutboundTag {
 			sb.Outbounds[i].Outbounds = []string{"direct", socks5ExitSelector}
 		}
 	}
@@ -195,6 +196,10 @@ func (s *socks5ExitSwitch) WritePackets(packets [][]byte) error {
 }
 
 func (s *socks5ExitSwitch) SelectOutbound(tag string) bool {
+	return s.selectOutbound(tag, nil)
+}
+
+func (s *socks5ExitSwitch) selectOutbound(tag string, updateEgress func()) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.Now()
@@ -204,7 +209,20 @@ func (s *socks5ExitSwitch) SelectOutbound(tag string) bool {
 	if old != tag {
 		s.revision++
 	}
+	if updateEgress != nil {
+		updateEgress()
+	}
 	return true
+}
+
+func smartEgressKey(cfg EngineConfig) string {
+	node := AutoNodeKeyOf(cfg.Proxy)
+	p := cfg.Socks5Exit
+	if !p.IsActive() {
+		return node
+	}
+	exit, _ := config.NormalizeSocks5ExitConfig(*p)
+	return fmt.Sprintf("%s/%q/%d/%q/%q/%t", node, exit.Host, exit.Port, exit.Username, exit.Password, exit.HasLists())
 }
 
 func (s *socks5ExitSwitch) currentRevision() uint64 {
@@ -259,7 +277,13 @@ func (e *SingBoxEngine) SetSocks5Exit(profile *config.Socks5ExitConfig) error {
 			return err
 		}
 	}
-	if !selector.SelectOutbound(tag) {
+	cfg := e.savedCfg
+	cfg.Socks5Exit = profile
+	if !selector.selectOutbound(tag, func() {
+		if cfg.Verdicts != nil {
+			cfg.Verdicts.SetEgress(smartEgressKey(cfg))
+		}
+	}) {
 		return errors.New("SOCKS5 selector could not apply the requested exit")
 	}
 	e.savedCfg.Socks5Exit = profile

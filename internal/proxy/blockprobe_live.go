@@ -23,8 +23,13 @@ import (
 )
 
 const (
+	// Give direct traffic half a second to answer cleanly before a working
+	// VPN probe takes over on a slow or stalled site.
+	probeDirectGrace = 500 * time.Millisecond
 	// The browser needs a route before it commits to a TLS session.
-	probeRouteTimeout = 500 * time.Millisecond
+	probeRouteTimeout = 1500 * time.Millisecond
+	// Keep waiting briefly for a busy gate slot so the next visit learns.
+	probeAdmissionTimeout = 2 * time.Second
 	// Keep measuring a slow path after choosing a route for the browser.
 	probeRecheckTimeout = 12 * time.Second
 )
@@ -36,52 +41,127 @@ const (
 // Russian address with a 302 to a region page in 407 ms over a perfectly
 // healthy TCP connection, so the direct path wins the race while the site stays
 // broken. Only reading the answer tells the two apart.
-func probeHost(ctx context.Context, host string, gate *probeGate, dialDirect probeDialContext, publishRoute func(verdict.Decision)) verdict.Decision {
-	if host == "" || gate == nil {
+type probeObserver struct {
+	ready      func(verdict.Decision)
+	fallback   func(verdict.Decision)
+	denied     func()
+	background bool
+	scope      context.Context
+}
+
+func probeHost(ctx context.Context, host string, gate *probeGate, dialDirect, dialVPN probeDialContext, observer *probeObserver) verdict.Decision {
+	url := "https://" + host + "/"
+	return compareHTTPSProbe(ctx, host, gate, func(ctx context.Context, viaNode bool) probeOutcome {
+		if viaNode {
+			return probeFetch(ctx, url, true, dialVPN)
+		}
+		return probeFetch(ctx, url, false, dialDirect)
+	}, observer)
+}
+
+func compareHTTPSProbe(ctx context.Context, host string, gate *probeGate, fetch func(context.Context, bool) probeOutcome, observer *probeObserver) verdict.Decision {
+	if host == "" || gate == nil || ctx.Err() != nil {
 		return verdict.Unknown
 	}
-	if !gate.allow(host) {
+	var observation probeObserver
+	if observer != nil {
+		observation = *observer
+	}
+	priority := probeRoot
+	if observation.background {
+		priority = probeBackground
+	}
+	release, retry := gate.tryAcquire(host, 2, priority, observation.scope)
+	if release == nil && retry != nil && observer != nil && !observation.background {
+		admission, cancel := context.WithTimeout(ctx, probeAdmissionTimeout)
+		defer cancel()
+		for release == nil && retry != nil {
+			select {
+			case <-admission.Done():
+				return verdict.Unknown
+			case <-retry:
+				release, retry = gate.tryAcquire(host, 2, priority, observation.scope)
+			}
+		}
+	}
+	if release == nil {
+		if observation.denied != nil {
+			observation.denied()
+		}
+		return verdict.Unknown
+	}
+	defer release()
+	return compareAdmittedHTTPSProbe(ctx, host, gate, fetch, observer)
+}
+
+func compareAdmittedHTTPSProbe(ctx context.Context, key string, gate *probeGate, fetch func(context.Context, bool) probeOutcome, observer *probeObserver) verdict.Decision {
+	if ctx.Err() != nil {
 		return verdict.Unknown
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, probeRecheckTimeout)
 	defer cancel()
 
-	url := "https://" + host + "/"
 	type half struct {
 		out     probeOutcome
 		viaNode bool
 	}
 	results := make(chan half, 2)
-	go func() { results <- half{probeFetch(probeCtx, url, false, dialDirect), false} }()
-	go func() { results <- half{probeFetch(probeCtx, url, true, nil), true} }()
-
-	var routeDeadline <-chan time.Time
-	if publishRoute != nil {
-		timer := time.NewTimer(probeRouteTimeout)
-		defer timer.Stop()
-		routeDeadline = timer.C
-	}
+	go func() { results <- half{fetch(probeCtx, false), false} }()
+	go func() { results <- half{fetch(probeCtx, true), true} }()
 
 	var direct, viaNode probeOutcome
-	for remaining := 2; remaining > 0; {
+	var directDone, nodeDone bool
+	var grace *time.Timer
+	var graceC <-chan time.Time
+	var graceExpired, readySent bool
+	if observer != nil {
+		grace = time.NewTimer(probeDirectGrace)
+		defer grace.Stop()
+		graceC = grace.C
+	}
+	sendReady := func(d verdict.Decision) {
+		if readySent {
+			return
+		}
+		readySent = true
+		graceC = nil
+		if grace != nil {
+			grace.Stop()
+		}
+		observer.ready(d)
+	}
+	for received := 0; received < 2; {
 		select {
-		case <-routeDeadline:
-			routeDeadline = nil
-			if viaNode.usable() {
-				publishRoute(verdict.Proxy)
-			} else {
-				publishRoute(verdict.Unknown)
-			}
 		case r := <-results:
-			remaining--
+			received++
 			if r.viaNode {
-				viaNode = r.out
+				viaNode, nodeDone = r.out, true
 			} else {
-				direct = r.out
-				if routeDeadline != nil && direct.usable() {
-					routeDeadline = nil
-					publishRoute(verdict.Direct)
-				}
+				direct, directDone = r.out, true
+			}
+			if observer == nil || ctx.Err() != nil {
+				continue
+			}
+			candidate := verdict.Unknown
+			switch {
+			case direct.usable():
+				candidate = verdict.Direct
+			case viaNode.usable(), !nodeDone && direct.failsDirect():
+				// With a definite direct failure, the user's connection can try
+				// the active VPN once while its independent probe finishes.
+				candidate = verdict.Proxy
+			}
+			observer.fallback(candidate)
+			if !r.viaNode && direct.usable() {
+				sendReady(verdict.Direct)
+			} else if graceExpired && nodeDone && viaNode.usable() && !directDone {
+				sendReady(verdict.Proxy)
+			}
+		case <-graceC:
+			graceExpired = true
+			graceC = nil
+			if observer != nil && ctx.Err() == nil && nodeDone && viaNode.usable() && !directDone {
+				sendReady(verdict.Proxy)
 			}
 		}
 	}
@@ -90,9 +170,12 @@ func probeHost(ctx context.Context, host string, gate *probeGate, dialDirect pro
 	}
 
 	decision := classifyProbe(direct, viaNode)
-	// The gate's notion of failure is "this probe told us nothing", not "the
-	// site is blocked": a host that keeps teaching nothing is the one worth
-	// backing off from.
-	gate.record(host, decision != verdict.Unknown)
+	// A site can return an HTTP error on both paths while both links work.
+	// Those observations are inconclusive for routing and valid for link health.
+	var scope context.Context
+	if observer != nil {
+		scope = observer.scope
+	}
+	gate.recordInScope(key, direct.reachable() || viaNode.reachable(), scope)
 	return decision
 }

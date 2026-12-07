@@ -55,8 +55,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadRechecksLearnedDirectFromVersion3(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "verdicts.cache.json")
+func TestLoadRechecksOlderLearnedDirect(t *testing.T) {
 	clock := func() time.Time { return time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC) }
 	store := New([]byte("test salt"), clock)
 	store.SetNamespace("home")
@@ -64,26 +63,31 @@ func TestLoadRechecksLearnedDirectFromVersion3(t *testing.T) {
 	store.Learn("tunnelled.example", Proxy)
 	store.Seed("manual.example", Direct, SourceUser)
 
-	raw, err := json.Marshal(cacheFile{Version: 3, Salt: store.salt, Spaces: store.spaces})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	back, err := Load(path, clock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	back.SetNamespace("home")
-	if rec, ok := back.Lookup("partial.example"); ok {
-		t.Errorf("old learned Direct survived: %+v", rec)
-	}
-	if rec, ok := back.Lookup("tunnelled.example"); !ok || rec.Decision != Proxy {
-		t.Errorf("learned Proxy lost: %+v, found=%v", rec, ok)
-	}
-	if rec, ok := back.Lookup("manual.example"); !ok || rec.Decision != Direct || rec.Source != SourceUser {
-		t.Errorf("manual rule lost: %+v, found=%v", rec, ok)
+	for _, version := range []int{3, 4} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "verdicts.cache.json")
+			raw, err := json.Marshal(cacheFile{Version: version, Salt: store.salt, Spaces: store.spaces})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			back, err := Load(path, clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			back.SetNamespace("home")
+			if rec, ok := back.Lookup("partial.example"); ok {
+				t.Errorf("old learned Direct survived: %+v", rec)
+			}
+			if rec, ok := back.Lookup("tunnelled.example"); !ok || rec.Decision != Proxy {
+				t.Errorf("learned Proxy lost: %+v, found=%v", rec, ok)
+			}
+			if rec, ok := back.Lookup("manual.example"); !ok || rec.Decision != Direct || rec.Source != SourceUser {
+				t.Errorf("manual rule lost: %+v, found=%v", rec, ok)
+			}
+		})
 	}
 }
 

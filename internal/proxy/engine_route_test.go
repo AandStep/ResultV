@@ -104,6 +104,43 @@ func TestBuildRoute_GlobalMode_FinalProxy(t *testing.T) {
 	}
 }
 
+func TestClassicSmartSpeedtestCDNBackup(t *testing.T) {
+	const cdn = "r.cdnst.net"
+	for _, tt := range []struct {
+		name     string
+		listed   string
+		adaptive bool
+		direct   bool
+		want     bool
+	}{
+		{"classic with Speedtest listed", "speedtest.net", false, false, true},
+		{"classic with www listed", "www.speedtest.net", false, false, true},
+		{"classic with Speedtest unlisted", "example.net", false, false, false},
+		{"classic with a direct exception", "speedtest.net", false, true, false},
+		{"adaptive with Speedtest listed", "speedtest.net", true, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := adaptiveTunnelConfig()
+			cfg.AdaptiveSmart = tt.adaptive
+			cfg.BlockedDomains = []string{tt.listed}
+			if tt.direct {
+				cfg.PersonalRouting.SmartDirectSites = []string{"www.speedtest.net"}
+			}
+			built := mustBuildTunnelModeConfig(t, cfg)
+			route := slices.ContainsFunc(built.Route.Rules, func(r SBRouteRule) bool {
+				return r.Outbound == "proxy" && slices.Contains(r.DomainSuffix, cdn)
+			})
+			tunnelDNS := firstDetourServerTag(built.DNS.Servers, "proxy")
+			dns := slices.ContainsFunc(built.DNS.Rules, func(r SBDNSRule) bool {
+				return r.Server == tunnelDNS && slices.Contains(r.DomainSuffix, cdn)
+			})
+			if route != tt.want || dns != tt.want {
+				t.Fatalf("CDN routes through VPN: traffic=%t DNS=%t, want both %t", route, dns, tt.want)
+			}
+		})
+	}
+}
+
 // TestBuildRoute_SmartMode_BlockedDomainsTunneled verifies the block-list is
 // routed through the proxy outbound in Smart mode.
 func TestBuildRoute_SmartMode_BlockedDomainsTunneled(t *testing.T) {
