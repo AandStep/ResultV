@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_title">Update available</string>
+    <string name="update_message">You have version %1$s installed; version %2$s is available.</string>
+    <string name="update_downloading">Downloading…</string>
+    <string name="update_verifying">Verifying integrity…</string>
+    <string name="update_verifying_body">Checking the integrity of the downloaded file…</string>
+    <string name="update_installing">Installing…</string>
+    <string name="update_installing_body">Launching the Android installer…</string>
+    <string name="update_permission_title">Allow installation</string>
+    <string name="update_permission_body">To install the update, allow ResultV to install apps from this source in Android settings.</string>
+    <string name="update_permission_settings">Open settings</string>
+    <string name="update_failed">Update failed</string>
+    <string name="update_error_stage">Stage: %1$s</string>
+    <string name="update_stage_check">check</string>
+    <string name="update_stage_download">download</string>
+    <string name="update_stage_verify">verification</string>
+    <string name="update_stage_install">installation</string>
+    <string name="update_later">Later</string>
+    <string name="update_download">Update</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_retry">Retry</string>
+    <string name="update_browser">In browser</string>
+    <string name="update_unit_kb">KB</string>
+    <string name="update_unit_mb">MB</string>
+    <string name="update_unit_kbps">KB/s</string>
+    <string name="update_unit_mbps">MB/s</string>
+</resources>

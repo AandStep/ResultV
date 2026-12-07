@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -23,18 +24,30 @@ import (
 // The prober asks the network questions on the user's behalf, which makes it a
 // candidate for exactly the failure this project has already diagnosed once: a
 // storm of retries that got the source banned upstream and presented itself as
-// the application breaking on its own. These three limits exist so it cannot
-// become that storm.
+// the application breaking on its own. These limits exist so it cannot become
+// that storm.
 const (
-	// probeMaxPerMinute is the global budget. A page load touching thirty new
-	// subdomains must not become thirty probes in one second.
-	probeMaxPerMinute = 20
+	// Count actual HTTPS requests, including both paths and every asset.
+	probeMaxPerMinute       = 120
+	probeMaxConcurrent      = 12
+	probeReservedConcurrent = 2
+	probeReservedPerMinute  = 20
+	probeAssetSlots         = 4
 	// probeBackoffBase is the first penalty after a host fails; it doubles.
 	probeBackoffBase = 30 * time.Second
 	// probeBreakerFailures is how many failures in a row trip the breaker.
 	probeBreakerFailures = 8
 	// probeBreakerCooldown is how long everything stays quiet afterwards.
 	probeBreakerCooldown = 5 * time.Minute
+)
+
+type probePriority uint8
+
+const (
+	probeInteractive probePriority = iota
+	probeRoot
+	probeBackground
+	probePageDiscovery
 )
 
 type hostPenalty struct {
@@ -47,8 +60,10 @@ type probeGate struct {
 	mu  sync.Mutex
 	now func() time.Time
 
-	windowStart time.Time
-	inWindow    int
+	requests []time.Time
+	active   int
+	scope    context.Context
+	changed  chan struct{}
 
 	penalties map[string]hostPenalty
 
@@ -60,7 +75,7 @@ func newProbeGate(now func() time.Time) *probeGate {
 	if now == nil {
 		now = time.Now
 	}
-	return &probeGate{now: now, penalties: make(map[string]hostPenalty)}
+	return &probeGate{now: now, penalties: make(map[string]hostPenalty), changed: make(chan struct{})}
 }
 
 // open reports whether the breaker is closed, i.e. probing is permitted at all.
@@ -70,31 +85,76 @@ func (g *probeGate) open() bool {
 	return !g.now().Before(g.breakerUntil)
 }
 
-func (g *probeGate) allow(key string) bool {
+func (g *probeGate) acquire(key string, requests int, priority probePriority, scope context.Context) (release func(), ok bool) {
+	release, _ = g.tryAcquire(key, requests, priority, scope)
+	return release, release != nil
+}
+
+func (g *probeGate) tryAcquire(key string, requests int, priority probePriority, scope context.Context) (release func(), retry <-chan struct{}) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.now()
+	if scope != nil {
+		if scope.Err() != nil {
+			return nil, nil
+		}
+		if scope != g.scope {
+			g.scope = scope
+			clear(g.penalties)
+			g.consecutiveFailures = 0
+			g.breakerUntil = time.Time{}
+		}
+	}
 
-	if now.Before(g.breakerUntil) {
-		return false
+	if requests <= 0 || now.Before(g.breakerUntil) {
+		return nil, nil
 	}
-	if now.Sub(g.windowStart) >= time.Minute {
-		g.windowStart = now
-		g.inWindow = 0
+	first := 0
+	for first < len(g.requests) && now.Sub(g.requests[first]) >= time.Minute {
+		first++
 	}
-	if g.inWindow >= probeMaxPerMinute {
-		return false
+	g.requests = append(g.requests[:0], g.requests[first:]...)
+	maxMinute, maxActive := probeMaxPerMinute, probeMaxConcurrent
+	if priority == probeRoot || priority == probeBackground {
+		maxActive -= probeAssetSlots
+		maxMinute -= probeReservedPerMinute
+	}
+	if priority == probeBackground {
+		maxMinute = probeMaxPerMinute / 3
+		maxActive = probeReservedConcurrent
+	}
+	if len(g.requests)+requests > maxMinute || requests > maxActive {
+		return nil, nil
 	}
 	if p, ok := g.penalties[key]; ok && now.Before(p.until) {
-		return false
+		return nil, nil
 	}
-	g.inWindow++
-	return true
+	if g.active+requests > maxActive {
+		return nil, g.changed
+	}
+	for range requests {
+		g.requests = append(g.requests, now)
+	}
+	g.active += requests
+	return func() {
+		g.mu.Lock()
+		g.active -= requests
+		close(g.changed)
+		g.changed = make(chan struct{})
+		g.mu.Unlock()
+	}, nil
 }
 
 func (g *probeGate) record(key string, ok bool) {
+	g.recordInScope(key, ok, nil)
+}
+
+func (g *probeGate) recordInScope(key string, ok bool, scope context.Context) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if scope != nil && (scope != g.scope || scope.Err() != nil) {
+		return
+	}
 	now := g.now()
 
 	if ok {

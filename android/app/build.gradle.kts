@@ -89,6 +89,7 @@ android {
             dimension = "dist"
             buildConfigField("boolean", "BROWSER_ADBLOCK", "true")
             buildConfigField("boolean", "DNS_ADBLOCK", "true")
+            buildConfigField("boolean", "IN_APP_UPDATER", "true")
         }
         create("play") {
             dimension = "dist"
@@ -97,6 +98,10 @@ android {
             // no_adblock убирает списки и домены из .so (см. adblock_stub.go),
             // а этот флаг убирает то, что от неё оставалось в Kotlin.
             buildConfigField("boolean", "DNS_ADBLOCK", "false")
+            // Google Play запрещает самообновление APK и разрешение
+            // REQUEST_INSTALL_PACKAGES — обновления в play-сборке приходят
+            // только через магазин.
+            buildConfigField("boolean", "IN_APP_UPDATER", "false")
         }
     }
 

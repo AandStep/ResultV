@@ -74,6 +74,8 @@ type Record struct {
 	// Unverified marks a proxy verdict inferred from repeated lost races with
 	// no probe to confirm it.
 	Unverified bool `json:"u,omitempty"`
+	// Egress identifies the VPN route against which this verdict was measured.
+	Egress string `json:"g,omitempty"`
 }
 
 // TTLs are asymmetric on purpose. A stale "blocked" costs some wasted node

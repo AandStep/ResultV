@@ -33,18 +33,23 @@ import (
 // probeOutcome is one observation of a host: what happened when we asked it a
 // question ourselves, rather than what we inferred from someone else's traffic.
 type probeOutcome struct {
-	Err      error
-	Status   int
-	Location string
-	Bytes    int64
-	Elapsed  time.Duration
+	Err             error
+	Status          int
+	Location        string
+	Bytes           int64
+	Elapsed         time.Duration
+	ContentType     string
+	Sampled         bool
+	ContentUnusable bool
 }
 
-func (o probeOutcome) reachable() bool { return o.Err == nil && o.Status > 0 }
+func (o probeOutcome) reachable() bool { return o.Status > 0 }
 
 func (o probeOutcome) usable() bool {
-	return o.reachable() && o.Status >= 200 && o.Status < 400 && !looksLikeRegionBlock(o)
+	return o.Err == nil && !o.ContentUnusable && o.Status >= 200 && o.Status < 300
 }
+
+func (o probeOutcome) failsDirect() bool { return o.Err != nil || looksLikeRegionBlock(o) }
 
 // regionBlockMarkers are the paths and hosts services redirect a censored
 // region to. Kept as substrings because the exact URL differs per service and
@@ -88,17 +93,13 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 	if !viaNode.reachable() {
 		return verdict.Unknown
 	}
-	directBlocked, nodeBlocked := looksLikeRegionBlock(direct), looksLikeRegionBlock(viaNode)
-	if directBlocked && nodeBlocked {
-		return verdict.Direct
-	}
-	if direct.Err != nil || directBlocked {
+	if direct.failsDirect() || direct.ContentUnusable {
 		if viaNode.usable() {
 			return verdict.Proxy
 		}
 		return verdict.Unknown
 	}
-	if !direct.reachable() {
+	if !direct.usable() {
 		return verdict.Unknown
 	}
 	return verdict.Direct
@@ -158,16 +159,19 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 	}
 	defer resp.Body.Close()
 	// A 200 from a stalled connection is not a usable HTTPS response.
+	const probeSampleLimit = 64 * 1024
 	var n int64
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, probeSampleLimit+1))
 	}
 	return probeOutcome{
-		Err:      err,
-		Status:   resp.StatusCode,
-		Location: resp.Header.Get("Location"),
-		Bytes:    n,
-		Elapsed:  time.Since(start),
+		Err:         err,
+		Status:      resp.StatusCode,
+		Location:    resp.Header.Get("Location"),
+		Bytes:       n,
+		Elapsed:     time.Since(start),
+		ContentType: resp.Header.Get("Content-Type"),
+		Sampled:     n > probeSampleLimit,
 	}
 }
 

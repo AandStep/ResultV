@@ -329,25 +329,16 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	if len(alive) == 0 {
 		return nil, diag
 	}
-	sort.SliceStable(alive, func(i, j int) bool { return effectiveRTTms(alive[i]) < effectiveRTTms(alive[j]) })
+	transportPenaltyByKey := make(map[string]float64, len(members))
+	for _, m := range members {
+		transportPenaltyByKey[AutoNodeKey(m)] = transportScorePenalty(m)
+	}
+	sort.SliceStable(alive, func(i, j int) bool {
+		return effectiveRTTms(alive[i])+transportPenaltyByKey[alive[i].Key] <
+			effectiveRTTms(alive[j])+transportPenaltyByKey[alive[j].Key]
+	})
 
-	shortlist := make([]config.ProxyEntry, 0, autoShortlistSize+1)
-	seen := make(map[string]bool, autoShortlistSize+1)
-	for _, r := range alive {
-		if len(shortlist) >= autoShortlistSize {
-			break
-		}
-		shortlist = append(shortlist, byKey[r.Key])
-		seen[r.Key] = true
-	}
-	if previousKey != "" && !seen[previousKey] {
-		for _, r := range alive {
-			if r.Key == previousKey {
-				shortlist = append(shortlist, byKey[previousKey])
-				break
-			}
-		}
-	}
+	shortlist := selectPhase2Shortlist(alive, byKey, previousKey)
 
 	// Phase 2's budget is the remainder of the ORIGINAL deadline (fraction
 	// 1.0 in autoPhaseContext resolves against ctx's own deadline, not
@@ -416,7 +407,7 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	for i, r := range scored {
 		ranked[i] = rankedCandidate{
 			result: r,
-			score:  scoreNode(r, nodeStats().Get(r.Key), r.Key == previousKey, weights[classByKey[r.Key]], now),
+			score:  scoreNode(r, nodeStats().Get(r.Key), r.Key == previousKey, weights[classByKey[r.Key]], now) + transportPenaltyByKey[r.Key],
 		}
 	}
 	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score < ranked[j].score })
@@ -429,4 +420,79 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 		out = append(out, byKey[r.result.Key])
 	}
 	return out, diag
+}
+
+const autoXHTTPPacketUpPenalty = 25.0
+
+// transportScorePenalty adds a modest latency penalty for XHTTP nodes running
+// in packet-up / auto mode (HTTP/2 POST batching on uplink), so true streaming
+// transports like gRPC or stream-one/stream-up win ties without disqualifying
+// XHTTP when faster or when other transports are unreachable.
+func transportScorePenalty(e config.ProxyEntry) float64 {
+	if len(e.Extra) == 0 {
+		return 0
+	}
+	var extra map[string]interface{}
+	if err := json.Unmarshal(e.Extra, &extra); err != nil {
+		return 0
+	}
+	network := strings.ToLower(strings.TrimSpace(getStringField(extra, "network", "")))
+	if network != "xhttp" && network != "splithttp" {
+		return 0
+	}
+	mode := xhttpModeFromExtra(extra)
+	if mode == "stream-one" || mode == "stream-up" {
+		return 0
+	}
+	return autoXHTTPPacketUpPenalty
+}
+
+func isUDPAutoTransport(e config.ProxyEntry) bool {
+	switch strings.ToUpper(strings.TrimSpace(e.Type)) {
+	case "HYSTERIA2", "WIREGUARD", "AMNEZIAWG":
+		return true
+	default:
+		return false
+	}
+}
+
+// selectPhase2Shortlist picks up to autoShortlistSize candidates from alive
+// (plus previousKey if outside the top N) while reserving the final shortlist
+// seat for the best reachable UDP-transport candidate when TCP SYN probes would
+// otherwise fill all five seats.
+func selectPhase2Shortlist(alive []AutoProbeResult, byKey map[string]config.ProxyEntry, previousKey string) []config.ProxyEntry {
+	shortlist := make([]config.ProxyEntry, 0, autoShortlistSize+1)
+	seen := make(map[string]bool, autoShortlistSize+1)
+	hasUDP := false
+	for _, r := range alive {
+		if len(shortlist) >= autoShortlistSize {
+			break
+		}
+		entry := byKey[r.Key]
+		if isUDPAutoTransport(entry) {
+			hasUDP = true
+		}
+		shortlist = append(shortlist, entry)
+		seen[r.Key] = true
+	}
+	if !hasUDP && len(shortlist) == autoShortlistSize {
+		for _, r := range alive[autoShortlistSize:] {
+			entry := byKey[r.Key]
+			if isUDPAutoTransport(entry) {
+				delete(seen, AutoNodeKey(shortlist[autoShortlistSize-1]))
+				shortlist[autoShortlistSize-1] = entry
+				seen[r.Key] = true
+				break
+			}
+		}
+	}
+	if previousKey != "" && !seen[previousKey] {
+		for _, r := range alive {
+			if r.Key == previousKey {
+				shortlist = append(shortlist, byKey[previousKey])
+				break
+			}
+		}
+	}
+	return shortlist
 }

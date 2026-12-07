@@ -88,11 +88,11 @@ func TestNodeErrorPageCannotConfirmVPNRoute(t *testing.T) {
 	}
 }
 
-// A redirect to the same site is ordinary web plumbing, not a region wall.
-func TestOrdinaryRedirectIsNotABlock(t *testing.T) {
+// An unverified redirect says nothing about the site's assets.
+func TestUnverifiedRedirectLeavesTheRouteUnknown(t *testing.T) {
 	direct := probeOutcome{Status: 301, Location: "https://www.example.com/", Elapsed: 120 * time.Millisecond}
-	if got := classifyProbe(direct, ok200()); got != verdict.Direct {
-		t.Fatalf("got %v, want direct", got)
+	if got := classifyProbe(direct, ok200()); got != verdict.Unknown {
+		t.Fatalf("got %v, want unknown", got)
 	}
 }
 
@@ -105,11 +105,19 @@ func TestNodeFailureAloneTeachesNothing(t *testing.T) {
 	}
 }
 
-func TestClassifyProbe_SameRestrictedResponseKeepsDirect(t *testing.T) {
-	for _, status := range []int{403, 451} {
-		blocked := probeOutcome{Status: status}
-		if got := classifyProbe(blocked, blocked); got != verdict.Direct {
-			t.Fatalf("both paths returned %d: got %v, want direct", status, got)
+func TestErrorPagesDoNotProveADirectRoute(t *testing.T) {
+	walls := []probeOutcome{
+		{Status: 403, Elapsed: 200 * time.Millisecond},
+		{Status: 451, Elapsed: 200 * time.Millisecond},
+		{Status: 404, Elapsed: 200 * time.Millisecond},
+		{Status: 429, Elapsed: 200 * time.Millisecond},
+		{Status: 302, Location: "https://example.com/unavailable-in-region", Elapsed: 200 * time.Millisecond},
+	}
+	for _, direct := range walls {
+		for _, viaNode := range walls {
+			if got := classifyProbe(direct, viaNode); got != verdict.Unknown {
+				t.Errorf("direct %d, node %d: got %v, want unknown", direct.Status, viaNode.Status, got)
+			}
 		}
 	}
 }

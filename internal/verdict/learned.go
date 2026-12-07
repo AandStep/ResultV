@@ -13,6 +13,7 @@ func (s *Store) Learned(decision Decision) (map[string]Record, int) {
 	now := s.now()
 	for hash, rec := range s.spaces[s.ns] {
 		if rec.Source != SourceLearned || rec.Decision != decision || rec.Unverified ||
+			!s.matchesEgress(rec) ||
 			(!rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now)) {
 			continue
 		}
@@ -34,12 +35,22 @@ func (s *Store) ForgetLearned(host string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.invalidateProbesLocked()
 	hash := s.hash(key)
 	if rec, ok := s.spaces[s.ns][hash]; ok && rec.Source == SourceLearned {
 		delete(s.spaces[s.ns], hash)
 	}
 	if parent := promotionParent(key); parent != "" {
 		delete(s.children[s.ns][s.hash(parent)], hash)
+	}
+	// A learned parent that still covers this name would make the explicit
+	// deletion ineffective. Keep seeded rules and independently learned siblings.
+	for _, parent := range Suffixes(key)[1:] {
+		parentHash := s.hash(parent)
+		if rec, ok := s.spaces[s.ns][parentHash]; ok && rec.Source == SourceLearned && rec.Decision == Proxy {
+			delete(s.spaces[s.ns], parentHash)
+			delete(s.children[s.ns], parentHash)
+		}
 	}
 }
 
@@ -48,6 +59,7 @@ func (s *Store) ForgetLearned(host string) {
 func (s *Store) ClearLearned() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.invalidateProbesLocked()
 	for _, space := range s.spaces {
 		for hash, rec := range space {
 			if rec.Source == SourceLearned {

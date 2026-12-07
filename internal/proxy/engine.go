@@ -247,6 +247,7 @@ type SBInbound struct {
 	Tag                 string   `json:"tag"`
 	Listen              string   `json:"listen,omitempty"`
 	ListenPort          int      `json:"listen_port,omitempty"`
+	MTU                 uint32   `json:"mtu,omitempty"`
 	Address             []string `json:"address,omitempty"`
 	Stack               string   `json:"stack,omitempty"`
 	AutoRoute           bool     `json:"auto_route,omitempty"`
@@ -748,6 +749,7 @@ func BuildTunnelModeConfig(cfg EngineConfig) SingBoxConfig {
 	tun := SBInbound{
 		Type:                "tun",
 		Tag:                 "tun-in",
+		MTU:                 effectiveTunMTU(pt),
 		Address:             tunAddresses,
 		Stack:               tunStack,
 		AutoRoute:           true,
@@ -781,6 +783,29 @@ func BuildTunnelModeConfig(cfg EngineConfig) SingBoxConfig {
 	}
 
 	return config
+}
+
+// defaultNonWGTunMTU caps the TUN interface MTU below Hysteria2's 4096-byte
+// MaxUDPSize while keeping ~4 KiB TCP segments, avoiding oversized UDP packets
+// that trigger DatagramTooLargeError on Hysteria2 or fragmented WebRTC bursts.
+const defaultNonWGTunMTU uint32 = 4064
+
+// effectiveTunMTU returns the TUN inbound MTU, letting RESULTV_TUN_MTU override
+// the default (valid range 576..65535; out-of-range values are ignored).
+// WireGuard/AmneziaWG endpoints manage their own MTU separately, so they leave
+// the TUN inbound MTU unset unless overridden explicitly.
+func effectiveTunMTU(proxyType string) uint32 {
+	if raw := strings.TrimSpace(os.Getenv("RESULTV_TUN_MTU")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 576 && v <= 65535 {
+			return uint32(v)
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(proxyType)) {
+	case "WIREGUARD", "AMNEZIAWG":
+		return 0
+	default:
+		return defaultNonWGTunMTU
+	}
 }
 
 // serverDomainResolverTag называет сервер DNS, который обязан ответить за

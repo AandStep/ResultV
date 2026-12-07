@@ -16,8 +16,10 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -83,6 +85,40 @@ func muteServer(t *testing.T) raceDialer {
 func refusingDialer() raceDialer {
 	return func(ctx context.Context) (net.Conn, error) {
 		return nil, errors.New("connection refused")
+	}
+}
+
+func TestReadSmartClientHelloLeavesEarlyDataOnTheInbound(t *testing.T) {
+	client, conn := net.Pipe()
+	defer client.Close()
+	defer conn.Close()
+	hello := []byte{22, 3, 1, 0, 5, 1, 0, 0, 1, 42}
+	earlyData := []byte{23, 3, 3, 0, 1, 43}
+	go func() {
+		_, _ = client.Write(hello[:3])
+		_, _ = client.Write(append(append([]byte{}, hello[3:]...), earlyData...))
+	}()
+	opening, replayable := readSmartClientHello(conn)
+	if !replayable || !bytes.Equal(opening, hello) {
+		t.Fatalf("opening = %x, replayable = %t", opening, replayable)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	left := make([]byte, len(earlyData))
+	if _, err := io.ReadFull(conn, left); err != nil || !bytes.Equal(left, earlyData) {
+		t.Fatalf("remaining record = %x, error = %v", left, err)
+	}
+}
+
+func TestRaceRetriesClientHelloWhenDirectReturnsTLSAlert(t *testing.T) {
+	hello := []byte{22, 3, 1, 0, 5, 1, 0, 0, 1, 42}
+	alert := string([]byte{21, 3, 3, 0, 2, 1, 0})
+	res := connectSmartTCP(context.Background(), hello, liveServer(t, alert), liveServer(t, "vpn-ok"))
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	defer res.Conn.Close()
+	if !res.ViaProxy || string(res.Head) != "vpn-ok" {
+		t.Fatalf("expected VPN retry after TLS alert, got viaProxy=%t head=%q", res.ViaProxy, res.Head)
 	}
 }
 

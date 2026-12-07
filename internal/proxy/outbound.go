@@ -17,10 +17,10 @@ package proxy
 
 import (
 	"encoding/json"
+	"os"
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 func parseExtra(proxy ProxyConfig) map[string]interface{} {
@@ -937,6 +937,7 @@ func applyTransportOnly(out *SBOutbound, extra map[string]interface{}) {
 		uplink := xhttpUplinkHTTPMethodFromExtra(extra, mode)
 		headers := transportHeadersFromExtra(extra)
 		xmuxRaw := xmuxJSONFromExtra(extra)
+		scMinPostsInterval := xhttpMinPostsInterval(extra, mode)
 		out.Transport = &SBOutboundTransport{
 			Type:                 "xhttp",
 			Path:                 getStringField(extra, "path", "/"),
@@ -948,7 +949,7 @@ func applyTransportOnly(out *SBOutbound, extra map[string]interface{}) {
 			NoGRPCHeader:         boolPtrFromExtra(extra, "noGRPCHeader", "no_grpc_header"),
 			NoSSEHeader:          boolPtrFromExtra(extra, "noSSEHeader", "no_sse_header"),
 			ScMaxEachPostBytes:   rangeRawFromExtra(extra, "scMaxEachPostBytes", "sc_max_each_post_bytes"),
-			ScMinPostsIntervalMs: rangeRawFromExtra(extra, "scMinPostsIntervalMs", "sc_min_posts_interval_ms"),
+			ScMinPostsIntervalMs: scMinPostsInterval,
 			ScStreamUpServerSecs: rangeRawFromExtra(extra, "scStreamUpServerSecs", "sc_stream_up_server_secs"),
 			Xmux:                 xmuxRaw,
 			XPaddingObfsMode:     boolPtrFromExtra(extra, "xPaddingObfsMode", "x_padding_obfs_mode"),
@@ -1261,11 +1262,37 @@ var xhttpModes = map[string]bool{
 }
 
 func xhttpModeFromExtra(extra map[string]interface{}) string {
+	if override := strings.ToLower(strings.TrimSpace(os.Getenv("RESULTV_XHTTP_MODE"))); override != "" && xhttpModes[override] {
+		return override
+	}
 	raw := strings.ToLower(strings.TrimSpace(getStringField(extra, "mode", "")))
 	if xhttpModes[raw] {
 		return raw
 	}
 	return "auto"
+}
+
+// defaultXHTTPPacketUpIntervalMs replaces sing-box's 30 ms default POST pacing
+// interval in packet-up / auto mode so 60 fps real-time traffic (e.g. WebRTC)
+// is not stalled across 30 ms uplink batches when the subscription omits an
+// explicit sc_min_posts_interval_ms.
+const defaultXHTTPPacketUpIntervalMs = "5"
+
+// xhttpMinPostsInterval resolves sc_min_posts_interval_ms from the node extra,
+// falling back to RESULTV_XHTTP_POST_INTERVAL_MS or 5 ms in auto/packet-up mode.
+func xhttpMinPostsInterval(extra map[string]interface{}, mode string) json.RawMessage {
+	if raw := rangeRawFromExtra(extra, "scMinPostsIntervalMs", "sc_min_posts_interval_ms"); len(raw) > 0 {
+		return raw
+	}
+	if mode != "auto" && mode != "packet-up" {
+		return nil
+	}
+	if override := strings.TrimSpace(os.Getenv("RESULTV_XHTTP_POST_INTERVAL_MS")); override != "" && isPositiveRangeString(override) {
+		raw, _ := json.Marshal(override)
+		return raw
+	}
+	raw, _ := json.Marshal(defaultXHTTPPacketUpIntervalMs)
+	return raw
 }
 
 // xhttpUplinkHTTPMethodFromExtra canonicalizes uplink_http_method. The core

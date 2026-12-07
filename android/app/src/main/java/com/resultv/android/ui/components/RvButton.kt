@@ -83,9 +83,9 @@ fun RvButton(
     )
 }
 
-internal enum class RvButtonVariant { Default, Green }
+internal enum class RvButtonVariant { Default, Green, Red }
 
-/** Default and Green variants of the desktop kit's Button on the mobile grid. */
+/** Default, Green, and Red variants of the desktop kit's Button on the mobile grid. */
 @Composable
 internal fun RvKitButton(
     label: String,
@@ -100,23 +100,33 @@ internal fun RvKitButton(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val colors = RvColor
-    val green = variant == RvButtonVariant.Green
     val active = enabled && pressed
     val fill by animateColorAsState(
         when {
-            green && active -> colors.mainA20
-            green -> colors.mainA10
+            variant == RvButtonVariant.Green && active -> colors.mainA20
+            variant == RvButtonVariant.Green -> colors.mainA10
+            variant == RvButtonVariant.Red && active -> colors.errorsA20
+            variant == RvButtonVariant.Red -> colors.errorsA10
             active -> colors.DarkGrey
             else -> colors.Grey
         },
         animationSpec = tween(RvMotion.durationMillis, easing = RvMotion.easing),
         label = "kitButtonFill",
     )
-    val text = if (green) colors.Main else colors.whiteA80
+    val text = when (variant) {
+        RvButtonVariant.Green -> colors.Main
+        RvButtonVariant.Red -> colors.Errors
+        RvButtonVariant.Default -> colors.whiteA80
+    }
+    val outline = when (variant) {
+        RvButtonVariant.Green -> SolidColor(colors.mainA10)
+        RvButtonVariant.Red -> SolidColor(colors.errorsA10)
+        RvButtonVariant.Default -> RvBorderBrush
+    }
     RvButton(
         onClick = onClick,
         fill = fill,
-        outline = if (green) SolidColor(colors.mainA10) else RvBorderBrush,
+        outline = outline,
         modifier = modifier,
         enabled = enabled,
         interactionSource = source,

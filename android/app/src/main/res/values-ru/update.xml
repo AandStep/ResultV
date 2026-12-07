@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_title">Доступно обновление</string>
+    <string name="update_message">У вас установлена версия %1$s, доступна новая версия %2$s.</string>
+    <string name="update_downloading">Скачивание…</string>
+    <string name="update_verifying">Проверка целостности…</string>
+    <string name="update_verifying_body">Проверяем целостность загруженного файла…</string>
+    <string name="update_installing">Установка…</string>
+    <string name="update_installing_body">Запускаем установщик обновления, подождите…</string>
+    <string name="update_permission_title">Разрешите установку</string>
+    <string name="update_permission_body">Чтобы установить обновление, разрешите ResultV установку приложений из этого источника в настройках Android.</string>
+    <string name="update_permission_settings">Настройки</string>
+    <string name="update_failed">Ошибка обновления</string>
+    <string name="update_error_stage">Этап: %1$s</string>
+    <string name="update_stage_check">проверка</string>
+    <string name="update_stage_download">скачивание</string>
+    <string name="update_stage_verify">проверка целостности</string>
+    <string name="update_stage_install">установка</string>
+    <string name="update_later">Позже</string>
+    <string name="update_download">Обновить</string>
+    <string name="update_cancel">Отмена</string>
+    <string name="update_retry">Повторить</string>
+    <string name="update_browser">В браузере</string>
+    <string name="update_unit_kb">кб</string>
+    <string name="update_unit_mb">Мб</string>
+    <string name="update_unit_kbps">кб/с</string>
+    <string name="update_unit_mbps">Мб/с</string>
+</resources>

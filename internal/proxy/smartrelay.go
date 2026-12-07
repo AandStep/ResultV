@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	// Псевдоним обязателен: пакет здесь сам называется proxy, и импорт под тем
@@ -81,6 +82,8 @@ type SmartRelayOptions struct {
 	// MemoryOnly — не писать на диск ничего, кроме пустого скелета rule-set
 	// (без файла ядро не стартует).
 	MemoryOnly bool
+	// EgressKey scopes learned verdicts to the active VPN route when non-empty.
+	EgressKey string
 }
 
 // SmartRelay — loopback-прокси, в который маршрутные правила отправляют всё,
@@ -95,16 +98,14 @@ type SmartRelay struct {
 	cancel   context.CancelFunc
 
 	// probe вынесен полем, чтобы тест мог ответить без сети.
-	probe func(ctx context.Context, host string, gate *probeGate, publishRoute func(verdict.Decision)) verdict.Decision
+	probe func(ctx context.Context, host string, gate *probeGate, observer *probeObserver) verdict.Decision
 
 	// inflight держит хосты, по которым проба уже идёт. Загрузка страницы
 	// открывает десятки соединений к одному имени разом; без этого каждое
 	// начало бы свою пробу и одна страница съела бы весь бюджет намордника.
-	inflight sync.Map
-	learnMu  sync.Mutex
-	// Results measured before a user edit cannot restore removed decisions.
-	learnGeneration uint64
-	persistMu       sync.Mutex
+	inflight  sync.Map
+	learnMu   sync.Mutex
+	persistMu sync.Mutex
 
 	dirty  chan struct{}
 	closed chan struct{}
@@ -125,6 +126,9 @@ func StartSmartRelay(opts SmartRelayOptions) (*SmartRelay, error) {
 	store, err := verdict.Load(storePath, nil)
 	if err != nil {
 		return nil, err
+	}
+	if opts.EgressKey != "" {
+		store.SetEgress(opts.EgressKey)
 	}
 	store.Rehydrate(names)
 
@@ -169,6 +173,13 @@ func StartSmartRelay(opts SmartRelayOptions) (*SmartRelay, error) {
 // Port — на каком порту реле в итоге слушает. Тесты просят нулевой и узнают
 // ответ здесь.
 func (r *SmartRelay) Port() int { return r.listener.Addr().(*net.TCPAddr).Port }
+
+// SetEgress scopes learned verdicts to the active VPN route and updates the
+// local direct rule-set if the visible direct set changed.
+func (r *SmartRelay) SetEgress(egress string) {
+	r.store.SetEgress(egress)
+	r.markDirty()
+}
 
 // Close останавливает реле и сохраняет выученное.
 func (r *SmartRelay) Close() error {
@@ -284,7 +295,7 @@ func (r *SmartRelay) serve(client net.Conn) {
 		return
 	}
 
-	host, _, err := net.SplitHostPort(target)
+	host, port, err := net.SplitHostPort(target)
 	if err != nil {
 		return
 	}
@@ -293,17 +304,42 @@ func (r *SmartRelay) serve(client net.Conn) {
 		tunnelPort = r.opts.ExitTunnelPort
 	}
 	addr, _ := netip.ParseAddr(host)
+	namedHTTPS := port == "443" && !addr.IsValid()
 
+	scope := r.store.ProbeScope()
 	rec, known := lookupSmart(r.store, host, addr)
-	switch choiceFrom(rec, known) {
+	choice := choiceFrom(rec, known)
+	if choice == chooseDirect && rec.Source == verdict.SourceLearned && namedHTTPS {
+		opening, replayable := readSmartClientHello(bufferedConn{Conn: client, r: reader})
+		if replayable {
+			r.relaySmartOpening(client, reader, target, host, addr, namedHTTPS, tunnelPort, opening, rec, scope)
+			return
+		}
+		if len(opening) > 0 {
+			r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), reader), target, smartRelayDirect)
+			return
+		}
+		r.pipeVia(client, reader, target, smartRelayDirect)
+		return
+	}
+	switch choice {
 	case chooseProxy:
 		r.pipeVia(client, reader, target, tunnelPort)
 	case chooseDirect:
 		r.pipeVia(client, reader, target, smartRelayDirect)
 	default:
-		r.connectUnknownTCP(client, reader, target, host, tunnelPort)
+		r.connectUnknownTCP(client, reader, target, host, addr, namedHTTPS, tunnelPort, scope)
 	}
 }
+
+// bufferedConn pairs the underlying net.Conn (for deadlines and metadata) with
+// the bufio.Reader that already parsed the CONNECT request header.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 // pipeVia ведёт соединение по выбранному пути.
 func (r *SmartRelay) pipeVia(client net.Conn, buffered io.Reader, target string, tunnelPort int) {
@@ -324,42 +360,48 @@ func (r *SmartRelay) pipeVia(client net.Conn, buffered io.Reader, target string,
 }
 
 // connectUnknownTCP пробует прямой путь перед тем, как подключить VPN.
-func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, target, host string, tunnelPort int) {
-	r.learnMu.Lock()
-	generation := r.learnGeneration
-	r.learnMu.Unlock()
-	first := make([]byte, smartFirstReadBudget)
-	_ = client.SetReadDeadline(time.Now().Add(smartOpeningReadTimeout))
-	n, _ := buffered.Read(first)
-	_ = client.SetReadDeadline(time.Time{})
-	if n == 0 {
-		// Если протокол ждёт первые байты от сервера, оставляем прямой путь.
-		r.pipeVia(client, buffered, target, smartRelayDirect)
-		return
+func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, target, host string, addr netip.Addr, namedHTTPS bool, tunnelPort int, scope context.Context) {
+	var opening []byte
+	var replayable bool
+	if namedHTTPS {
+		opening, replayable = readSmartClientHello(bufferedConn{Conn: client, r: buffered})
+		if len(opening) == 0 {
+			r.pipeVia(client, buffered, target, smartRelayDirect)
+			return
+		}
+	} else {
+		first := make([]byte, smartFirstReadBudget)
+		_ = client.SetReadDeadline(time.Now().Add(smartOpeningReadTimeout))
+		n, _ := buffered.Read(first)
+		_ = client.SetReadDeadline(time.Time{})
+		if n == 0 {
+			// Если протокол ждёт первые байты от сервера, оставляем прямой путь.
+			r.pipeVia(client, buffered, target, smartRelayDirect)
+			return
+		}
+		opening = first[:n]
 	}
 
-	_, port, _ := net.SplitHostPort(target)
-	addr, _ := netip.ParseAddr(host)
-	namedHTTPS := port == "443" && !addr.IsValid()
-	opening := first[:n]
-	if namedHTTPS && isTLSClientHello(opening) && r.health.healthy() {
-		if probe := r.recheckAsync(host); probe != nil {
-			select {
-			case <-probe.ready:
-				switch choiceFor(probe.route) {
-				case chooseDirect:
-					r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, smartRelayDirect)
-					return
-				case chooseProxy:
-					r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, tunnelPort)
-					return
-				}
-			case <-r.ctx.Done():
+	if namedHTTPS && replayable && r.health.healthy() {
+		if probe := r.recheckInScope(host, scope, false); probe != nil {
+			waitCtx, cancel := context.WithTimeout(r.ctx, probeRouteTimeout)
+			route := probe.await(waitCtx)
+			cancel()
+			switch route {
+			case chooseDirect:
+				r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, smartRelayDirect)
+				return
+			case chooseProxy:
+				r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, tunnelPort)
 				return
 			}
 		}
 	}
 
+	r.relaySmartOpening(client, buffered, target, host, addr, namedHTTPS, tunnelPort, opening, verdict.Record{}, scope)
+}
+
+func (r *SmartRelay) relaySmartOpening(client net.Conn, buffered *bufio.Reader, target, host string, addr netip.Addr, namedHTTPS bool, tunnelPort int, opening []byte, directRecord verdict.Record, scope context.Context) {
 	res := connectSmartTCP(r.ctx, opening,
 		func(ctx context.Context) (net.Conn, error) { return r.dialDirect(ctx, target) },
 		func(ctx context.Context) (net.Conn, error) { return r.dialTunnel(ctx, target, tunnelPort) },
@@ -367,21 +409,23 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 	if report, ok := raceLinkEvidence(res); report {
 		r.health.record(host, ok)
 	}
+	learnedDirect := directRecord.Source == verdict.SourceLearned && directRecord.Decision == verdict.Direct
+	if res.ViaProxy && res.Err == nil && learnedDirect && r.ctx.Err() == nil && scope.Err() == nil {
+		r.store.InvalidateDirectInScope(scope, host, addr, directRecord)
+		r.markDirty()
+		r.recheckInScope(host, scope, true)
+	}
 	if res.Err != nil {
 		return
 	}
 	defer res.Conn.Close()
 
-	if raceTeaches(res) {
-		r.learnMu.Lock()
-		if generation == r.learnGeneration {
-			if namedHTTPS && r.health.healthy() {
-				r.recheckLocked(host)
-			} else {
-				r.learn(host, res.ViaProxy)
-			}
+	if !learnedDirect && raceTeaches(res) {
+		if namedHTTPS && r.health.healthy() {
+			r.recheckInScope(host, scope, false)
+		} else {
+			r.learnInScope(scope, host, addr, res.ViaProxy)
 		}
-		r.learnMu.Unlock()
 	}
 
 	// У переданного молчащего узла первых байт сервера нет — писать нечего.
@@ -393,54 +437,63 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 	splice(client, buffered, res.Conn)
 }
 
-func isTLSClientHello(opening []byte) bool {
-	return len(opening) >= 6 && opening[0] == 22 && opening[1] == 3 && opening[5] == 1
-}
-
-// learn records a working direct connection. A VPN fallback only requests
+// learnInScope records a working direct connection. A VPN fallback only requests
 // an independent probe, which can confirm that the node is needed.
-// The caller holds learnMu.
-func (r *SmartRelay) learn(host string, viaTunnel bool) {
+func (r *SmartRelay) learnInScope(scope context.Context, host string, addr netip.Addr, viaTunnel bool) {
 	if !r.health.healthy() {
 		return
 	}
-	addr, _ := netip.ParseAddr(host)
 	if !viaTunnel {
+		var learned bool
 		if addr.IsValid() {
-			r.store.LearnIP(addr, verdict.Direct)
+			learned = r.store.LearnIPInScope(scope, addr, verdict.Direct)
 		} else {
-			r.store.Learn(host, verdict.Direct)
+			learned = r.store.LearnInScope(scope, host, verdict.Direct)
 		}
-		r.markDirty()
+		if learned {
+			r.markDirty()
+		}
 	}
 	if !addr.IsValid() {
-		r.recheckLocked(host)
+		r.recheckInScope(host, scope, true)
 	}
 }
 
 type smartRelayProbe struct {
-	ready chan struct{}
-	route verdict.Decision
+	ready    chan struct{}
+	route    verdict.Decision
+	fallback atomic.Uint32
+	scope    context.Context
 }
 
-func (r *SmartRelay) recheckAsync(host string) *smartRelayProbe {
-	r.learnMu.Lock()
-	defer r.learnMu.Unlock()
-	return r.recheckLocked(host)
+func (p *smartRelayProbe) await(ctx context.Context) smartChoice {
+	select {
+	case <-p.ready:
+		return choiceFor(p.route)
+	case <-ctx.Done():
+		return choiceFor(verdict.Decision(p.fallback.Load()))
+	}
 }
 
-// recheckLocked shares one comparison with simultaneous connections to the host.
-func (r *SmartRelay) recheckLocked(host string) *smartRelayProbe {
-	if host == "" || r.probe == nil {
+// recheckInScope shares one comparison with simultaneous connections to the host.
+func (r *SmartRelay) recheckInScope(host string, scope context.Context, background bool) *smartRelayProbe {
+	if host == "" || r.probe == nil || scope.Err() != nil {
 		return nil
 	}
-	probe := &smartRelayProbe{ready: make(chan struct{})}
-	if active, busy := r.inflight.LoadOrStore(host, probe); busy {
-		return active.(*smartRelayProbe)
+	probe := &smartRelayProbe{ready: make(chan struct{}), scope: scope}
+	for {
+		active, busy := r.inflight.LoadOrStore(host, probe)
+		if !busy {
+			break
+		}
+		existing := active.(*smartRelayProbe)
+		if existing.scope == scope {
+			return existing
+		}
+		r.inflight.CompareAndDelete(host, active)
 	}
-	generation := r.learnGeneration
 	go func() {
-		defer r.inflight.Delete(host)
+		defer r.inflight.CompareAndDelete(host, probe)
 		var publish sync.Once
 		publishRoute := func(d verdict.Decision) {
 			publish.Do(func() {
@@ -448,14 +501,24 @@ func (r *SmartRelay) recheckLocked(host string) *smartRelayProbe {
 				close(probe.ready)
 			})
 		}
-		d := r.probe(r.ctx, host, r.probes, publishRoute)
-		if d != verdict.Unknown && r.ctx.Err() == nil {
-			r.learnMu.Lock()
-			if generation == r.learnGeneration {
-				r.store.Learn(host, d)
+		probeCtx, cancel := context.WithCancel(r.ctx)
+		stopScope := context.AfterFunc(scope, cancel)
+		defer func() {
+			stopScope()
+			cancel()
+		}()
+		obs := &probeObserver{
+			ready:      publishRoute,
+			fallback:   func(d verdict.Decision) { probe.fallback.Store(uint32(d)) },
+			denied:     func() { publishRoute(verdict.Unknown) },
+			background: background,
+			scope:      scope,
+		}
+		d := r.probe(probeCtx, host, r.probes, obs)
+		if d != verdict.Unknown && probeCtx.Err() == nil && scope.Err() == nil {
+			if r.store.LearnInScope(scope, host, d) {
 				r.markDirty()
 			}
-			r.learnMu.Unlock()
 		}
 		publishRoute(d)
 	}()

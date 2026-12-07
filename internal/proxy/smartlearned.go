@@ -62,7 +62,6 @@ func editSmartLearnedRoutes(store *verdict.Store, host string, reset bool) {
 func (r *SmartRelay) editLearnedRoutes(host string, reset bool) error {
 	r.learnMu.Lock()
 	defer r.learnMu.Unlock()
-	r.learnGeneration++
 	editSmartLearnedRoutes(r.store, host, reset)
 	if r.opts.MemoryOnly {
 		// Apply the explicit removal to any disk cache left from a previous

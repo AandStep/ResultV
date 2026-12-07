@@ -17,6 +17,7 @@ package verdict
 
 import (
 	"bytes"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func TestLoadPreviousVersionForgetsLearnedDirect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"version":3`), []byte(`"version":2`), 1), 0o600); err != nil {
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"version":6`), []byte(`"version":4`), 1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := Load(path, nil)
@@ -54,6 +55,54 @@ func TestLoadPreviousVersionForgetsLearnedDirect(t *testing.T) {
 		if rec, ok := restored.Lookup(host); !ok || rec.Decision != want {
 			t.Errorf("%s: got %+v, want %v", host, rec, want)
 		}
+	}
+}
+
+func TestEgressScopingAndProbeScope(t *testing.T) {
+	s := New([]byte("salt"), nil)
+	s.SetEgress("node-a")
+	scopeA := s.ProbeScope()
+	if !s.LearnInScope(scopeA, "site.example", Proxy) {
+		t.Fatal("LearnInScope failed for active scope")
+	}
+	if rec, ok := s.Lookup("site.example"); !ok || rec.Decision != Proxy {
+		t.Fatalf("lookup on node-a: %+v, ok=%v", rec, ok)
+	}
+
+	s.SetEgress("node-b")
+	if scopeA.Err() == nil {
+		t.Fatal("SetEgress did not cancel previous ProbeScope")
+	}
+	if _, ok := s.Lookup("site.example"); ok {
+		t.Fatal("learned verdict leaked across egress")
+	}
+	if s.LearnInScope(scopeA, "stale.example", Direct) {
+		t.Fatal("LearnInScope wrote with stale scope")
+	}
+
+	s.SetEgress("node-a")
+	if rec, ok := s.Lookup("site.example"); !ok || rec.Decision != Proxy {
+		t.Fatalf("verdict did not return for node-a: %+v, ok=%v", rec, ok)
+	}
+}
+
+func TestInvalidateDirectInScopeAndForgetParent(t *testing.T) {
+	s := New([]byte("salt"), nil)
+	scope := s.ProbeScope()
+	s.LearnInScope(scope, "ok.example", Direct)
+	rec, ok := s.Lookup("ok.example")
+	if !ok || rec.Decision != Direct {
+		t.Fatalf("expected learned Direct, got %+v (%v)", rec, ok)
+	}
+	s.InvalidateDirectInScope(scope, "ok.example", netip.Addr{}, rec)
+	if _, ok := s.Lookup("ok.example"); ok {
+		t.Fatal("InvalidateDirectInScope did not clear Direct")
+	}
+
+	s.Learn("parent.example", Proxy)
+	s.ForgetLearned("child.parent.example")
+	if _, ok := s.Lookup("child.parent.example"); ok {
+		t.Fatal("ForgetLearned left covering learned parent Proxy in place")
 	}
 }
 

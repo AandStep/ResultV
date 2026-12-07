@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"testing"
 
@@ -86,13 +87,13 @@ func TestSmartLearnedRoutesResetDiscardsAnOngoingProbe(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = relay.Close() })
 	started, result := make(chan struct{}), make(chan struct{})
-	relay.probe = func(context.Context, string, *probeGate, func(verdict.Decision)) verdict.Decision {
+	relay.probe = func(context.Context, string, *probeGate, *probeObserver) verdict.Decision {
 		close(started)
 		<-result
 		return verdict.Proxy
 	}
 	host := "inflight.example.org"
-	relay.learn(host, true)
+	relay.learnInScope(relay.store.ProbeScope(), host, netip.Addr{}, true)
 	<-started
 	_, err = ManageSmartLearnedRoutes(dir, relay, "", true)
 	close(result)

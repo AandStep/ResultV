@@ -77,6 +77,9 @@ internal object BuildOptionsBuilder {
             // the watchdog has engaged (proxy down).
             .put("killSwitchArmed", settings.killSwitch)
             .put("killSwitchPanic", panic)
+            // Loopback mixed inbound for in-app update checks and APK downloads
+            // while the VPN is connected (full flavor only).
+            .put("enableUpdateInbound", com.resultv.android.BuildConfig.IN_APP_UPDATER)
             .toString()
     }
 

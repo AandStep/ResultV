@@ -63,7 +63,10 @@ func TestProbeHostPublishesDirectWhileNodeIsPending(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		probeHost(ctx, "example.com", testGate(), func(d verdict.Decision) { route <- d })
+		probeHost(ctx, "example.com", testGate(), &probeObserver{
+			ready:    func(d verdict.Decision) { route <- d },
+			fallback: func(verdict.Decision) {},
+		})
 	}()
 	defer func() { cancel(); <-done }()
 	select {

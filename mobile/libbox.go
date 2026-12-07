@@ -62,6 +62,14 @@ const SmartRaceInboundPort = 18131
 // SmartRelayPort — порт самого реле. Сюда смотрит аутбаунд smart-relay.
 const SmartRelayPort = 18132
 
+// UpdateInboundPort — loopback-инбаунд для встроенного обновления приложения.
+// Как и update-in на ПК, отправляет запросы на GitHub/релизы через активный
+// VPN-узел независимо от режима маршрутизации, так как процесс самого
+// приложения исключён из VPN через addDisallowedApplication.
+const UpdateInboundPort = 18133
+
+const updateInboundTag = "update-in"
+
 // smartRelayOutboundTag — аутбаунд, в который уходит всё неизвестное. Назван
 // константой, потому что упоминается в двух далёких местах: сборке конфига и
 // кил-свитче, где его обязательно надо гасить вместе с proxy и direct.
@@ -932,6 +940,10 @@ type BuildOptions struct {
 	// actions falls back to DefaultRoutingOrder rather than being guessed at:
 	// the order decides which rule wins when several match.
 	RoutingOrder string `json:"routingOrder,omitempty"`
+	// EnableUpdateInbound exposes a loopback mixed inbound (UpdateInboundPort)
+	// whose traffic always routes through the VPN node, matching desktop's
+	// update-in inbound for GitHub release checks and APK downloads.
+	EnableUpdateInbound bool `json:"enableUpdateInbound,omitempty"`
 }
 
 // BuildSingBoxConfig converts a proxy URI directly into a sing-box JSON
@@ -1085,6 +1097,13 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 	if adaptiveSmartActive(opts) {
 		rules = append(rules, proxy.SBRouteRule{
 			Inbound:  []string{"smart-race-in"},
+			Action:   "route",
+			Outbound: "proxy",
+		})
+	}
+	if opts.EnableUpdateInbound {
+		rules = append(rules, proxy.SBRouteRule{
+			Inbound:  []string{updateInboundTag},
 			Action:   "route",
 			Outbound: "proxy",
 		})
@@ -1735,6 +1754,15 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 		})
 	}
 
+	if opts.EnableUpdateInbound {
+		sb.Inbounds = append(sb.Inbounds, proxy.SBInbound{
+			Type:       "mixed",
+			Tag:        updateInboundTag,
+			Listen:     "127.0.0.1",
+			ListenPort: UpdateInboundPort,
+		})
+	}
+
 	// Адаптивный Smart: инбаунд для туннельной ноги реле, аутбаунд, смотрящий
 	// на само реле, и rule-set выученных «прямых».
 	//
@@ -1742,6 +1770,7 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 	// нерабочая, и гейт живёт здесь, в одном месте, покрытом тестом, а не в
 	// Kotlin.
 	if adaptiveSmartActive(opts) {
+		setActiveSmartEgress(smartEgressKey(entry, opts.Socks5Exit))
 		sb.Inbounds = append(sb.Inbounds, proxy.SBInbound{
 			Type:       "mixed",
 			Tag:        "smart-race-in",

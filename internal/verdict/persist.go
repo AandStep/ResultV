@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const fileVersion = 3
+const fileVersion = 6
 
 type cacheFile struct {
 	Version int                          `json:"version"`
@@ -55,7 +55,7 @@ func Load(path string, now func() time.Time) (*Store, error) {
 	}
 	var file cacheFile
 	if err := json.Unmarshal(raw, &file); err != nil ||
-		(file.Version != fileVersion && file.Version != 2) || len(file.Salt) == 0 {
+		(file.Version < 2 || file.Version > fileVersion) || len(file.Salt) == 0 {
 		salt, saltErr := NewSalt()
 		if saltErr != nil {
 			return nil, saltErr
@@ -66,8 +66,9 @@ func Load(path string, now func() time.Time) (*Store, error) {
 	for ns, space := range file.Spaces {
 		copied := make(map[string]Record, len(space))
 		for k, rec := range space {
-			// Old relays could learn Direct from a TLS handshake alone.
-			if file.Version == 2 && rec.Source == SourceLearned && rec.Decision == Direct {
+			// Older caches could learn Direct from a TLS handshake alone (v2),
+			// an unreadable page (v3), or an HTTP error (v4).
+			if file.Version < 5 && rec.Source == SourceLearned && rec.Decision == Direct {
 				continue
 			}
 			copied[k] = rec
@@ -83,16 +84,28 @@ func (s *Store) Prune() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	expired := make(map[string]struct{})
 	for ns, space := range s.spaces {
 		for key, rec := range space {
 			if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(now) {
 				delete(space, key)
-				delete(s.plain, key)
+				expired[key] = struct{}{}
 			}
 		}
 		if len(space) == 0 {
 			delete(s.spaces, ns)
 		}
+	}
+	if len(expired) == 0 {
+		return
+	}
+	for _, space := range s.spaces {
+		for key := range space {
+			delete(expired, key)
+		}
+	}
+	for key := range expired {
+		delete(s.plain, key)
 	}
 }
 

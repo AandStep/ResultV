@@ -76,8 +76,12 @@ import com.resultv.android.ui.components.ClearFocusOnImeHide
 import com.resultv.android.ui.components.HomeHeader
 import com.resultv.android.ui.components.PageHeader
 import com.resultv.android.ui.components.RoutingDeepLinkSheet
+import com.resultv.android.ui.components.UpdateDialog
 import com.resultv.android.ui.screens.RulesScreen
 import com.resultv.android.ui.screens.SettingsScreen
+import com.resultv.android.update.AppUpdater
+import com.resultv.android.update.GITHUB_RELEASES_PAGE_URL
+import com.resultv.android.update.isSafeBrowserUrl
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +206,7 @@ class MainActivity : ComponentActivity() {
         // alive (matches the desktop's React hook). The refresher self-
         // arms based on SettingsRepository.subscriptionAutoUpdate / interval.
         com.resultv.android.vpn.SubscriptionRefresher.start(lifecycleScope, applicationContext)
+        AppUpdater.init(applicationContext)
 
 
         
@@ -241,7 +246,13 @@ class MainActivity : ComponentActivity() {
             // Activity recreate (e.g. language switch) doesn't re-log it.
             com.resultv.android.vpn.AppLog.info(getString(R.string.log_app_started))
             handleDeepLinkIntent(intent)
+            AppUpdater.checkForUpdates(viaVpn = VpnState.status.value is VpnStatus.Connected)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppUpdater.onResumeFromSettings(this)
     }
 
     /**
@@ -430,6 +441,36 @@ private fun AppShell(
     }
 
     RoutingImportSheet(dataDir)
+
+    if (BuildConfig.IN_APP_UPDATER) {
+        val vpnStatus by VpnState.status.collectAsStateWithLifecycle()
+        val isConnected = vpnStatus is VpnStatus.Connected
+        var wasConnected by remember { mutableStateOf(isConnected) }
+        LaunchedEffect(isConnected) {
+            if (isConnected && !wasConnected) {
+                AppUpdater.onVpnConnected()
+            }
+            wasConnected = isConnected
+        }
+
+        val updateState by AppUpdater.state.collectAsStateWithLifecycle()
+        if (updateState.visible) {
+            UpdateDialog(
+                state = updateState,
+                onDismiss = AppUpdater::dismiss,
+                onStartUpdate = { AppUpdater.startDownload(viaVpn = isConnected) },
+                onCancelDownload = AppUpdater::cancelDownload,
+                onRetry = { AppUpdater.retry(viaVpn = isConnected) },
+                onOpenPermissionSettings = { AppUpdater.openInstallPermissionSettings(ctx) },
+                onOpenInBrowser = {
+                    val target = updateState.availableRelease?.htmlUrl
+                    val safeUrl = if (isSafeBrowserUrl(target)) target!! else GITHUB_RELEASES_PAGE_URL
+                    openUrl(ctx, safeUrl)
+                    AppUpdater.dismiss()
+                },
+            )
+        }
+    }
 }
 
 /**

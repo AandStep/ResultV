@@ -98,18 +98,20 @@ func TestSmartRelayRoutesFirstTLSRequestViaNodeWhenProbeConfirmsBlock(t *testing
 	defer relay.Close()
 	ready := make(chan struct{})
 	relay.learnMu.Lock()
-	relay.probe = func(_ context.Context, host string, _ *probeGate, publish func(verdict.Decision)) verdict.Decision {
+	relay.probe = func(_ context.Context, host string, _ *probeGate, obs *probeObserver) verdict.Decision {
 		if host != "blocked.example" {
 			t.Errorf("tested host = %q", host)
 		}
 		close(ready)
-		publish(verdict.Proxy)
+		if obs != nil && obs.ready != nil {
+			obs.ready(verdict.Proxy)
+		}
 		return verdict.Proxy
 	}
 	relay.learnMu.Unlock()
 	conn := dialThroughRelay(t, relay.Port(), "blocked.example:443")
 	defer conn.Close()
-	opening := []byte{22, 3, 3, 0, 1, 1}
+	opening := []byte{22, 3, 3, 0, 5, 1, 0, 0, 1, 42}
 	if _, err := conn.Write(opening); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +423,7 @@ func TestSmartRelayRepeatedFallbackDoesNotLearnVPNRoute(t *testing.T) {
 	const host = "203.0.113.50"
 	addr := netip.MustParseAddr(host)
 	for range 3 {
-		relay.learn(host, true)
+		relay.learnInScope(relay.store.ProbeScope(), host, addr, true)
 		if rec, ok := relay.store.LookupIP(addr); ok {
 			t.Fatalf("fallback without confirmation taught a proxy verdict: %+v", rec)
 		}
@@ -435,15 +437,39 @@ func TestSmartRelayHostnameProxyVerdictRequiresProbeConfirmation(t *testing.T) {
 	}
 	defer relay.Close()
 
-	relay.probe = func(context.Context, string, *probeGate, func(verdict.Decision)) verdict.Decision {
+	relay.probe = func(context.Context, string, *probeGate, *probeObserver) verdict.Decision {
 		return verdict.Proxy
 	}
 	const host = "confirmed.example.org"
-	relay.learn(host, true)
+	relay.learnInScope(relay.store.ProbeScope(), host, netip.Addr{}, true)
 	waitFor(t, func() bool {
 		rec, ok := relay.store.Lookup(host)
 		return ok && rec.Decision == verdict.Proxy && !rec.Unverified
 	}, "proxy verdict was not confirmed")
+}
+
+func TestSmartRelayNonReplayableUnknownTLSStillFallsBackToVPN(t *testing.T) {
+	tunnelSite := echoServer(t, "tunnel")
+	tunnel := fakeSocksInbound(t, tunnelSite.Addr().String())
+	relay, err := StartSmartRelay(SmartRelayOptions{
+		DataDir: t.TempDir(), TunnelPort: tunnel, MemoryOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+
+	// Fragmented ClientHello (recordSize=5, helloSize=20 > 5-4) is non-replayable,
+	// yet unknown host must still fall back to VPN when direct fails.
+	conn := dialThroughRelay(t, relay.Port(), "nonexistent.invalid:443")
+	defer conn.Close()
+	fragment := []byte{22, 3, 1, 0, 5, 1, 0, 0, 20, 0}
+	if _, err := conn.Write(fragment); err != nil {
+		t.Fatal(err)
+	}
+	if reply, want := readAll(t, conn), "tunnel:"+string(fragment); reply != want {
+		t.Fatalf("split ClientHello reply = %q, want %q", reply, want)
+	}
 }
 
 func TestSmartRelayKeepsSelectedAppExitOnTheTunnelLeg(t *testing.T) {

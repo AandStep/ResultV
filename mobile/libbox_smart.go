@@ -9,12 +9,14 @@ import (
 	"strings"
 	"sync"
 
+	"resultproxy-wails/internal/config"
 	"resultproxy-wails/internal/proxy"
 )
 
 var (
-	smartRelayMu sync.Mutex
-	smartRelay   *proxy.SmartRelay
+	smartRelayMu     sync.Mutex
+	smartRelay       *proxy.SmartRelay
+	smartRelayEgress string
 )
 
 // StartAdaptiveSmart поднимает реле адаптивного Smart на loopback.
@@ -43,6 +45,7 @@ func StartAdaptiveSmart(dataDir string, memoryOnly bool) (string, error) {
 		TunnelPort:     SmartRaceInboundPort,
 		ExitTunnelPort: smartRaceExitInboundPort,
 		MemoryOnly:     memoryOnly,
+		EgressKey:      smartRelayEgress,
 	})
 	if err != nil {
 		return "", err
@@ -60,6 +63,28 @@ func StopAdaptiveSmart() {
 		_ = smartRelay.Close()
 		smartRelay = nil
 	}
+}
+
+// SetAdaptiveSmartEgress scopes learned verdicts to the active VPN route.
+func SetAdaptiveSmartEgress(egress string) {
+	setActiveSmartEgress(egress)
+}
+
+func setActiveSmartEgress(egress string) {
+	smartRelayMu.Lock()
+	defer smartRelayMu.Unlock()
+	smartRelayEgress = egress
+	if smartRelay != nil {
+		smartRelay.SetEgress(egress)
+	}
+}
+
+func smartEgressKey(entry config.ProxyEntry, exit *config.Socks5ExitConfig) string {
+	key := fmt.Sprintf("%s|%s:%d", strings.ToUpper(strings.TrimSpace(entry.Type)), strings.ToLower(strings.TrimSpace(entry.IP)), entry.Port)
+	if exit != nil && exit.Enabled && strings.TrimSpace(exit.Host) != "" && exit.Port > 0 {
+		key += fmt.Sprintf("|socks5:%s:%d", strings.ToLower(strings.TrimSpace(exit.Host)), exit.Port)
+	}
+	return key
 }
 
 // AdaptiveSmartRunning — поднято ли реле. Нужно Kotlin для строки в логе и
