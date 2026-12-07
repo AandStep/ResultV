@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sagernet/sing/protocol/socks/socks5"
 
 	"resultproxy-wails/internal/config"
 	"resultproxy-wails/internal/logger"
@@ -65,6 +69,43 @@ func testSTUNResponder(t *testing.T) int {
 	return udp.LocalAddr().(*net.UDPAddr).Port
 }
 
+func testSocks5AuthRejectPort(t *testing.T, want socks5.UsernamePasswordAuthRequest) int {
+	t.Helper()
+	listener := testExitListener(t)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		reader := bufio.NewReader(conn)
+		if _, err := socks5.ReadAuthRequest(reader); err != nil {
+			return
+		}
+		if err := socks5.WriteAuthResponse(conn, socks5.AuthResponse{Method: socks5.AuthTypeUsernamePassword}); err != nil {
+			return
+		}
+		request, err := socks5.ReadUsernamePasswordAuthRequest(reader)
+		if err != nil {
+			return
+		}
+		if request != want {
+			t.Error("SOCKS5 exit did not send the configured credentials")
+			return
+		}
+		if err := socks5.WriteUsernamePasswordAuthResponse(conn, socks5.UsernamePasswordAuthResponse{
+			Status: socks5.UsernamePasswordStatusFailure,
+		}); err != nil {
+			return
+		}
+		// The integration path relays the reply through VLESS. Wait for the
+		// client to read it and close instead of racing it with a TCP reset.
+		_, _ = reader.ReadByte()
+	}()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
 func TestSocks5ExitCheck(t *testing.T) {
 	trace := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ip=203.0.113.7\nloc=NL\n"))
@@ -108,7 +149,11 @@ func TestSocks5ExitCheck(t *testing.T) {
 		t.Fatal("a confirmed check did not enable UDP")
 	}
 
-	profile := config.Socks5ExitConfig{Enabled: true, Host: "127.0.0.1", Port: int(socksPort), Username: "test-user", Password: "wrong"}
+	profile := config.Socks5ExitConfig{Enabled: true, Host: "127.0.0.1", Username: "test-user", Password: "wrong"}
+	profile.Port = testSocks5AuthRejectPort(t, socks5.UsernamePasswordAuthRequest{
+		Username: profile.Username,
+		Password: profile.Password,
+	})
 	if err := engine.SetSocks5Exit(&profile); err != nil {
 		t.Fatal(err)
 	}
