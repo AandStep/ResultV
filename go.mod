@@ -272,6 +272,10 @@ replace github.com/sagernet/sing => github.com/shtorm-7/sing v0.9.7-extended-1.2
 
 replace github.com/sagernet/wireguard-go => ./third_party/wireguard-go
 
+replace github.com/sagernet/sing-quic => ./third_party/sing-quic
+
+replace github.com/sagernet/sing-tun => ./third_party/sing-tun
+
 replace github.com/energye/systray => ./third_party/systray
 
 replace github.com/sagernet/tailscale => github.com/shtorm-7/tailscale v1.102.1-sing-box-1.14-mod.5-extended-1.0.3

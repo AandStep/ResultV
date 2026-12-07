@@ -543,8 +543,25 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 		port := asInt(settings["port"])
 
 		var auth string
+		var upMbps, downMbps int
 		if hySettings, ok := asMap(stream["hysteriaSettings"]); ok {
 			auth = asString(hySettings["auth"])
+			upMbps = firstPositiveMbps(hySettings, "up_mbps", "upMbps", "up")
+			downMbps = firstPositiveMbps(hySettings, "down_mbps", "downMbps", "down")
+			if bw, ok := asMap(hySettings["bandwidth"]); ok {
+				if upMbps == 0 {
+					upMbps = firstPositiveMbps(bw, "up_mbps", "upMbps", "up")
+				}
+				if downMbps == 0 {
+					downMbps = firstPositiveMbps(bw, "down_mbps", "downMbps", "down")
+				}
+			}
+		}
+		if upMbps == 0 {
+			upMbps = firstPositiveMbps(settings, "up_mbps", "upMbps", "up")
+		}
+		if downMbps == 0 {
+			downMbps = firstPositiveMbps(settings, "down_mbps", "downMbps", "down")
 		}
 
 		if name == "" {
@@ -553,6 +570,12 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 
 		extra := map[string]interface{}{}
 		extra["password"] = auth
+		if upMbps > 0 {
+			extra["up_mbps"] = upMbps
+		}
+		if downMbps > 0 {
+			extra["down_mbps"] = downMbps
+		}
 
 		finalMask, ok := asMap(stream["finalmask"])
 		if !ok {
@@ -1561,6 +1584,12 @@ func parseHysteria2URI(uri string) (config.ProxyEntry, error) {
 		"mport":         firstNonEmpty(params.Get("mport"), params.Get("ports")),
 		"hop_interval":  firstNonEmpty(params.Get("hop-interval"), params.Get("hopInterval")),
 	}
+	if upMbps := parseHysteriaMbps(firstNonEmpty(params.Get("upmbps"), params.Get("up_mbps"), params.Get("up"))); upMbps > 0 {
+		extra["up_mbps"] = upMbps
+	}
+	if downMbps := parseHysteriaMbps(firstNonEmpty(params.Get("downmbps"), params.Get("down_mbps"), params.Get("down"))); downMbps > 0 {
+		extra["down_mbps"] = downMbps
+	}
 
 	extraJSON, _ := json.Marshal(extra)
 	host := u.Hostname()
@@ -1572,6 +1601,63 @@ func parseHysteria2URI(uri string) (config.ProxyEntry, error) {
 		Country: countryFromNameAndHost(name, host),
 		Extra:   extraJSON,
 	}, nil
+}
+
+// firstPositiveMbps returns the first positive Mbps value across the given keys
+// in m, accepting numeric JSON values as well as strings like "100" or "100 mbps".
+func firstPositiveMbps(m map[string]interface{}, keys ...string) int {
+	if m == nil {
+		return 0
+	}
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case int:
+			if t > 0 {
+				return t
+			}
+		case int64:
+			if t > 0 {
+				return int(t)
+			}
+		case float64:
+			if t > 0 {
+				return int(t)
+			}
+		case json.Number:
+			if n, err := t.Int64(); err == nil && n > 0 {
+				return int(n)
+			}
+		case string:
+			if n := parseHysteriaMbps(t); n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// parseHysteriaMbps parses a Hysteria2 bandwidth string (e.g. "100", "100 mbps")
+// into a positive integer Mbps count, returning 0 for invalid or non-positive values.
+func parseHysteriaMbps(raw string) int {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0
+	}
+	for _, suffix := range []string{"mbps", "mb/s", "mbit/s", "m"} {
+		if strings.HasSuffix(s, suffix) {
+			s = strings.TrimSpace(strings.TrimSuffix(s, suffix))
+			break
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 func parseWireGuardURI(uri string) (config.ProxyEntry, error) {
