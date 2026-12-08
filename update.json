@@ -1,8 +1,8 @@
 {
-  "version": "3.7.0",
+  "version": "3.7.1",
   "releaseTitle": {
-    "ru": "Глобальные улучшения",
-    "en": "Major improvements"
+    "ru": "Исправления для macOS и «Умного» режима",
+    "en": "macOS and Smart mode fixes"
   },
   "releaseNotes": [
     {
@@ -11,19 +11,14 @@
       "en": "We launched our own VPN subscription, ResultVPN. Get it from @result_vpn_bot and add it through Telegram on the “Connect a ResultVPN subscription” page in the app."
     },
     {
-      "type": "improve",
-      "ru": "Улучшили загрузку сайтов в «Умном» режиме. В режиме «Туннель» ResultV учитывает доступность скриптов и стилей сайта. Адаптивный режим точнее выбирает маршрут при первом открытии сайта и перепроверяет его при сбое прямого соединения.",
-      "en": "Improved website loading in Smart mode. In Tunnel mode, ResultV checks whether a site’s scripts and stylesheets are reachable. Adaptive Smart picks a better route when a site first opens and rechecks it if a direct connection fails."
+      "type": "fix",
+      "ru": "На macOS ResultV теперь запрашивает права администратора при запуске и сохраняет владельца файлов профиля и конфигурации. Исправлена ошибка, из-за которой конфигурации становились недоступны при запуске без прав администратора после работы с повышенными правами.",
+      "en": "On macOS, ResultV now requests administrator privileges on startup and preserves ownership of profile and configuration files. Fixed an issue where configurations became unavailable when launching without administrator privileges after an elevated session."
     },
     {
       "type": "improve",
-      "ru": "Оптимизировали туннель и XHTTP для видео и демонстрации экрана в Discord. При выборе сервера Auto теперь учитывает особенности XHTTP и проверяет доступные UDP-подключения.",
-      "en": "Optimized Tunnel mode and XHTTP for Discord video and screen sharing. Auto now takes XHTTP behavior into account and tests available UDP connections when choosing a server."
-    },
-    {
-      "type": "feature",
-      "ru": "На macOS обновили меню ResultV и улучшили стабильность туннеля. На macOS 26 VPN можно включать и выключать через Пункт управления.",
-      "en": "Updated the ResultV menu bar controls and improved tunnel stability on macOS. On macOS 26, you can turn the VPN on and off from Control Center."
+      "ru": "В адаптивном «Умном» режиме убрали лишние фоновые проверки для уже изученных прямых маршрутов и сохранили переключение на VPN при фрагментированном TLS ClientHello.",
+      "en": "In Adaptive Smart mode, removed redundant background probes for already learned direct routes and preserved VPN fallback for fragmented TLS ClientHello packets."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",
