@@ -1,5 +1,5 @@
 {
-  "version": "3.7.0",
+  "version": "3.7.1",
   "releaseTitle": {
     "ru": "Исправления для macOS и «Умного» режима",
     "en": "macOS and Smart mode fixes"
@@ -24,29 +24,29 @@
   "downloadUrl": "https://result-proxy.ru/",
   "platforms": {
     "windows-amd64-portable": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.0/ResultV.exe",
-      "sha256": "7bce754d69fc5038f846b71cf0ebb287c7921d828a96609f2314256c6fc12e8a",
-      "size": 63630336
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.1/ResultV.exe",
+      "sha256": "8bfecda7e68f39d5c0b81bbc28f9512e245381e126936b562f67df82988d29dc",
+      "size": 63629824
     },
     "windows-amd64-installer": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.0/ResultV-amd64-installer.exe",
-      "sha256": "3bbee600e90d84887ece16649d1403048780ee03d70304b4cc381cd5b7b94c17",
-      "size": 30013184
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.1/ResultV-amd64-installer.exe",
+      "sha256": "b50dc3081f024541d5f9fb7b62e76aafa3acd3156748f3f8178ccbd39df53ecb",
+      "size": 30013696
     },
     "darwin-universal": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.0/ResultV.dmg",
-      "sha256": "a142c84b2e2188628ee952e5030764e2bc5f2bb88882876255320189351f99c1",
-      "size": 67434689
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.1/ResultV.dmg",
+      "sha256": "3d3d7024d5a174fa01ad1ddfd4a6679302429a0f9357af7faadb456bfd4991b9",
+      "size": 67435878
     },
     "linux-amd64-appimage": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.0/ResultV-3.7.0-x86_64.AppImage",
-      "sha256": "91ed9718aeb8f4e2dc5e70fb3f02b7091b1cf709f052ed99fcd4eab6bf51d255",
-      "size": 27212280
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.1/ResultV-3.7.1-x86_64.AppImage",
+      "sha256": "86efd7182423ed727db3b887c2a62d66fd22a028a72c5e71858e1188f0189c5f",
+      "size": 27208184
     },
     "linux-amd64-deb": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.0/resultv_3.7.0_amd64.deb",
-      "sha256": "96c9dced2f5b0961538120f0a3695f62f7cf86e3859b394480e0176c7827b1fd",
-      "size": 28900508
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.7.1/resultv_3.7.1_amd64.deb",
+      "sha256": "a51792aab134a35eba6e07c1ef0c6bf9b3eff82279afb812afb6433082647532",
+      "size": 28900008
     }
   }
 }
