@@ -2,18 +2,25 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"time"
 )
 
 // writeFileAtomic replaces path in one step, so a crash or a concurrent reader
 // sees either the old content or the new one, never a truncated file.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	tmp := f.Name()
+	err = f.Chmod(perm)
+	if err == nil {
+		err = retainProfileFileOwner(f)
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
 	if err == nil {
 		err = f.Sync()
 	}

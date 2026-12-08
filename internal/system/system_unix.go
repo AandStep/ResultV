@@ -69,12 +69,17 @@ func restartAsAdminDarwin(exePath string, args []string) error {
 	// GUI. The launcher still creates an independent POSIX session.
 	parts := []string{
 		"/bin/launchctl", "asuser", strconv.Itoa(os.Getuid()),
+		"/usr/bin/env", "RESULTV_INVOKER_UID=" + strconv.Itoa(os.Getuid()),
 		shellQuote(exePath), "--launch-elevated-session",
 		ElevatedFromFlag + strconv.Itoa(os.Getpid()),
 	}
 	for _, a := range args {
 		parts = append(parts, shellQuote(a))
 	}
+	return runDarwinWithAdmin(parts)
+}
+
+func runDarwinWithAdmin(parts []string) error {
 	shellCmd := strings.Join(parts, " ")
 
 	appleEscaped := strings.ReplaceAll(shellCmd, `\`, `\\`)

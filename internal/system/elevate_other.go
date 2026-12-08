@@ -24,5 +24,3 @@ func restartAsAdminLinux(exePath string, args []string) error {
 }
 
 func RelaunchElevated(args []string) (bool, error) { return false, nil }
-
-func KeepInvokerOwnership() func() { return func() {} }
