@@ -18,3 +18,5 @@
 package main
 
 func launchElevatedSession(_ []string) (bool, error) { return false, nil }
+
+func startAsAdministrator(_ []string) (bool, error) { return false, nil }

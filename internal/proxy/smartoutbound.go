@@ -378,8 +378,9 @@ func (s *smartOutbound) NewConnection(ctx context.Context, conn net.Conn, metada
 		}
 		if len(opening) > 0 {
 			conn = bufio.NewCachedConn(conn, buf.As(opening))
+		} else {
+			choice = chooseDirect
 		}
-		choice = chooseDirect
 	}
 	if choice == chooseRace {
 		s.connectUnknownTCP(ctx, conn, metadata, onClose, webTLS)
@@ -583,8 +584,8 @@ func (s *smartOutbound) relaySmartOpening(ctx context.Context, conn net.Conn, me
 			}
 			return dialSmartDirect(dialCtx, s.proxy, N.NetworkTCP, copy)
 		})
-	if res.ViaProxy && directRecord.Source == verdict.SourceLearned && directRecord.Decision == verdict.Direct &&
-		ctx.Err() == nil && scope.Err() == nil {
+	learnedDirect := directRecord.Source == verdict.SourceLearned && directRecord.Decision == verdict.Direct
+	if res.ViaProxy && res.Err == nil && learnedDirect && ctx.Err() == nil && scope.Err() == nil {
 		host := smartHost(&metadata)
 		s.store.InvalidateDirectInScope(scope, host, metadata.Destination.Addr, directRecord)
 		s.recheckInScope(host, metadata, scope, true)
@@ -598,7 +599,9 @@ func (s *smartOutbound) relaySmartOpening(ctx context.Context, conn net.Conn, me
 		return
 	}
 
-	s.noteRaceInScope(metadata, res, scope)
+	if !learnedDirect {
+		s.noteRaceInScope(metadata, res, scope)
+	}
 	s.discoverWebAssets(metadata, res.ViaProxy)
 	if res.ViaProxy {
 		conn = s.attributeProxy(conn, metadata)

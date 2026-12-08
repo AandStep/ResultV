@@ -48,3 +48,19 @@ func launchElevatedSession(args []string) (bool, error) {
 	// original ResultV to exit using the forwarded --elevated-from argument.
 	return true, child.Process.Release()
 }
+
+// Request authorization before Wails opens the window or loads the profile.
+// The elevated child reuses the startup arguments and owns the GUI session.
+func startAsAdministrator(args []string) (bool, error) {
+	if system.IsAdmin() {
+		return false, nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if err := system.RestartAsAdmin(executable, args[1:]...); err != nil {
+		return false, err
+	}
+	return true, nil
+}

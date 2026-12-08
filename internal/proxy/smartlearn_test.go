@@ -219,7 +219,15 @@ func TestFirstHTTPSRequestRetriesWhenDirectClosesAfterClientHello(t *testing.T) 
 			if directAttempts.Load() != 1 || vpnAttempts.Load() != wantVPN {
 				t.Fatalf("attempts: got %d Direct, %d VPN; want 1 Direct, %d VPN", directAttempts.Load(), vpnAttempts.Load(), wantVPN)
 			}
-			if !path.healthy {
+			if path.healthy {
+				time.Sleep(30 * time.Millisecond)
+				if got := r.probes.Load(); got != 0 {
+					t.Fatalf("healthy learned Direct triggered %d background probes", got)
+				}
+				if rec, ok := s.store.Lookup(host); !ok || rec.Decision != verdict.Direct {
+					t.Fatalf("healthy learned Direct verdict changed: %+v (found=%v)", rec, ok)
+				}
+			} else {
 				if err := <-directClosed; err != nil {
 					t.Fatalf("Direct did not receive a full TLS record: %v", err)
 				}
@@ -231,6 +239,63 @@ func TestFirstHTTPSRequestRetriesWhenDirectClosesAfterClientHello(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestNonReplayableUnknownTLSStillFallsBackToVPN(t *testing.T) {
+	const host = "split-hello.example.com"
+	r := newLearnRig(t, verdict.Unknown)
+	s := r.s
+	s.logger = log.NewNOPFactory().NewLogger("smart-test")
+	s.connection = route.NewConnectionManager(s.logger)
+	s.now = testGate().now
+	s.direct = &failedDirectMember{}
+
+	vpnListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vpnListener.Close()
+	go func() {
+		conn, err := vpnListener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 64)
+		if _, err := conn.Read(buf); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte("vpn-ok"))
+	}()
+	var vpnAttempts atomic.Int32
+	s.proxy = &testTCPMember{dial: func(ctx context.Context) (net.Conn, error) {
+		vpnAttempts.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, "tcp", vpnListener.Addr().String())
+	}}
+
+	client, conn := net.Pipe()
+	defer client.Close()
+	defer conn.Close()
+	meta := udpMetadata(host, 443)
+	meta.Protocol = C.ProtocolTLS
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go s.NewConnection(ctx, conn, meta, nil)
+
+	// Fragmented ClientHello: recordSize=5, but handshake helloSize=20 (> 5-4),
+	// so readSmartClientHello marks it non-replayable.
+	fragment := []byte{22, 3, 1, 0, 5, 1, 0, 0, 20, 0}
+	if _, err := client.Write(fragment); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	reply := make([]byte, 6)
+	if _, err := io.ReadFull(client, reply); err != nil || string(reply) != "vpn-ok" {
+		t.Fatalf("reply = %q, err = %v (vpnAttempts=%d)", reply, err, vpnAttempts.Load())
+	}
+	if vpnAttempts.Load() != 1 {
+		t.Fatalf("vpnAttempts = %d, want 1", vpnAttempts.Load())
 	}
 }
 

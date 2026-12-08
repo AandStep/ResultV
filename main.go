@@ -42,6 +42,11 @@ func main() {
 		}
 		return
 	}
+	if started, err := startAsAdministrator(os.Args); err != nil {
+		log.Printf("start as administrator: %v", err)
+	} else if started {
+		return
+	}
 	system.WaitForElevationParent(os.Args)
 	releaseOwnership := system.KeepInvokerOwnership()
 	defer releaseOwnership()
