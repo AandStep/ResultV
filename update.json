@@ -1,24 +1,14 @@
 {
-  "version": "3.7.1",
+  "version": "3.7.2",
   "releaseTitle": {
-    "ru": "Исправления для macOS и «Умного» режима",
-    "en": "macOS and Smart mode fixes"
+    "ru": "Hotfix",
+    "en": "Hotfix"
   },
   "releaseNotes": [
     {
-      "type": "feature",
-      "ru": "Запустили собственную VPN-подписку ResultVPN. Её можно оформить в @result_vpn_bot и добавить через Telegram на странице «Подключить подписку ResultVPN» в приложении.",
-      "en": "We launched our own VPN subscription, ResultVPN. Get it from @result_vpn_bot and add it through Telegram on the “Connect a ResultVPN subscription” page in the app."
-    },
-    {
       "type": "fix",
-      "ru": "На macOS ResultV теперь запрашивает права администратора при запуске и сохраняет владельца файлов профиля и конфигурации. Исправлена ошибка, из-за которой конфигурации становились недоступны при запуске без прав администратора после работы с повышенными правами.",
-      "en": "On macOS, ResultV now requests administrator privileges on startup and preserves ownership of profile and configuration files. Fixed an issue where configurations became unavailable when launching without administrator privileges after an elevated session."
-    },
-    {
-      "type": "improve",
-      "ru": "В адаптивном «Умном» режиме убрали лишние фоновые проверки для уже изученных прямых маршрутов и сохранили переключение на VPN при фрагментированном TLS ClientHello.",
-      "en": "In Adaptive Smart mode, removed redundant background probes for already learned direct routes and preserved VPN fallback for fragmented TLS ClientHello packets."
+      "ru": "Исправлен сбой запуска на старых сборках Windows 10 (включая LTSB 1607).",
+      "en": "Fixed a startup crash on older Windows 10 builds (including LTSB 1607)."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",
