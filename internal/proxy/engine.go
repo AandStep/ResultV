@@ -474,7 +474,13 @@ type SBOutbound struct {
 	ServerPorts    []string         `json:"server_ports,omitempty"`
 	HopInterval    string           `json:"hop_interval,omitempty"`
 	HopIntervalMax string           `json:"hop_interval_max,omitempty"`
-	Obfs           *SBHysteria2Obfs `json:"obfs,omitempty"`
+	// IdleTimeout/KeepAlivePeriod tune Hysteria2's QUIC liveness detection
+	// (sing-box QUICOptions). Leaving them empty falls back to sing-quic's
+	// 30s/10s defaults, which outlast the tunnel kill-switch watchdog's 24s trip
+	// window when a UDP 4-tuple is silently blackholed.
+	IdleTimeout     string           `json:"idle_timeout,omitempty"`
+	KeepAlivePeriod string           `json:"keep_alive_period,omitempty"`
+	Obfs            *SBHysteria2Obfs `json:"obfs,omitempty"`
 	Multiplex      *SBMultiplex     `json:"multiplex,omitempty"`
 
 	TLS       *SBOutboundTLS       `json:"tls,omitempty"`

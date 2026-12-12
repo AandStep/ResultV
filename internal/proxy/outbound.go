@@ -295,7 +295,16 @@ func buildProxyOutbound(proxy ProxyConfig) SBOutbound {
 
 // hysteria2HandshakeTimeout replaces sing-quic's 15 s default: a flow the
 // network drops never answers, and every connection of the session waits on it.
-const hysteria2HandshakeTimeout = "3s"
+//
+// hysteria2IdleTimeout and hysteria2KeepAlivePeriod replace sing-quic's 30 s /
+// 10 s defaults so a silently blackholed UDP 4-tuple (ISP/DPI/NAT drop) is
+// detected and replaced with a fresh QUIC session within ~15 s — before the
+// tunnel kill-switch watchdog trips at 24 s (2 probes × 12 s).
+const (
+	hysteria2HandshakeTimeout = "3s"
+	hysteria2IdleTimeout      = "15s"
+	hysteria2KeepAlivePeriod  = "5s"
+)
 
 func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 	extra := parseExtra(proxy)
@@ -315,11 +324,13 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 				getStringField(extra, "userpass", ""),
 				proxy.Password,
 			),
-			UpMbps:         intFromExtra(extra, "up_mbps", "upMbps"),
-			DownMbps:       intFromExtra(extra, "down_mbps", "downMbps"),
-			ServerPorts:    hysteriaServerPortsFromExtra(extra),
-			HopInterval:    hopInterval,
-			HopIntervalMax: hopIntervalMax,
+			UpMbps:          intFromExtra(extra, "up_mbps", "upMbps"),
+			DownMbps:        intFromExtra(extra, "down_mbps", "downMbps"),
+			ServerPorts:     hysteriaServerPortsFromExtra(extra),
+			HopInterval:     hopInterval,
+			HopIntervalMax:  hopIntervalMax,
+			IdleTimeout:     hysteria2DurationFromExtra(extra, "idle_timeout", "idleTimeout", hysteria2IdleTimeout),
+			KeepAlivePeriod: hysteria2DurationFromExtra(extra, "keep_alive_period", "keepAlivePeriod", hysteria2KeepAlivePeriod),
 		}
 		if sni := getStringField(extra, "sni", getStringField(extra, "server_name", "")); sni != "" || getBoolField(extra, "insecure") {
 			out.TLS = &SBOutboundTLS{
@@ -604,6 +615,17 @@ func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, strin
 		return "", ""
 	}
 	return interval, maxInterval
+}
+
+func hysteria2DurationFromExtra(extra map[string]interface{}, snake, camel, fallback string) string {
+	raw := firstNonEmpty(
+		getStringField(extra, snake, ""),
+		getStringField(extra, camel, ""),
+	)
+	if normalized, dur := normalizeHopDuration(raw); dur > 0 {
+		return normalized
+	}
+	return fallback
 }
 
 func normalizeHopDuration(raw string) (string, time.Duration) {
