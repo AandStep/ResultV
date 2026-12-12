@@ -583,54 +583,6 @@ export namespace main {
 	        this.checked = source["checked"];
 	    }
 	}
-	export class TelegramConnectResult {
-	    importedUrl?: string;
-	    choices?: TelegramSubscriptionChoice[];
-
-	    static createFrom(source: any = {}) {
-	        return new TelegramConnectResult(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.importedUrl = source["importedUrl"];
-	        this.choices = source["choices"]?.map((choice: any) => TelegramSubscriptionChoice.createFrom(choice));
-	    }
-	}
-	export class TelegramImportResult {
-	    importedUrl?: string;
-	    failedIds?: string[];
-
-	    static createFrom(source: any = {}) {
-	        return new TelegramImportResult(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.importedUrl = source["importedUrl"];
-	        this.failedIds = source["failedIds"];
-	    }
-	}
-	export class TelegramSubscriptionChoice {
-	    id: string;
-	    name: string;
-	    expireUnix: number;
-	    active: boolean;
-	    added: boolean;
-
-	    static createFrom(source: any = {}) {
-	        return new TelegramSubscriptionChoice(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.id = source["id"];
-	        this.name = source["name"];
-	        this.expireUnix = source["expireUnix"];
-	        this.active = source["active"];
-	        this.added = source["added"];
-	    }
-	}
 	export class SubscriptionPreview {
 	    proxies: config.ProxyEntry[];
 	    routingLists: config.RoutingList[];
@@ -662,6 +614,72 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class TelegramSubscriptionChoice {
+	    id: string;
+	    name: string;
+	    expireUnix: number;
+	    active: boolean;
+	    added: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TelegramSubscriptionChoice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.expireUnix = source["expireUnix"];
+	        this.active = source["active"];
+	        this.added = source["added"];
+	    }
+	}
+	export class TelegramConnectResult {
+	    importedUrl?: string;
+	    choices?: TelegramSubscriptionChoice[];
+	
+	    static createFrom(source: any = {}) {
+	        return new TelegramConnectResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.importedUrl = source["importedUrl"];
+	        this.choices = this.convertValues(source["choices"], TelegramSubscriptionChoice);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class TelegramImportResult {
+	    importedUrl?: string;
+	    failedIds?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new TelegramImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.importedUrl = source["importedUrl"];
+	        this.failedIds = source["failedIds"];
+	    }
 	}
 
 }
