@@ -260,6 +260,7 @@ type AppSettings struct {
 	Mode                            string   `json:"mode"`
 	Language                        string   `json:"language"`
 	Theme                           string   `json:"theme"`
+	CompactServerList               bool     `json:"compactServerList,omitempty"`
 	LastSelectedProxyID             string   `json:"lastSelectedProxyId,omitempty"`
 	LocalPort                       int      `json:"localPort,omitempty"`
 	ListenLAN                       bool     `json:"listenLan,omitempty"`

@@ -595,3 +595,30 @@ func TestRoutingListSubscriptionProvenance(t *testing.T) {
 		t.Errorf("tombstones round-trip failed: %+v", back.RemovedRoutingListURLs)
 	}
 }
+
+func TestAppSettings_CompactServerListRoundTrip(t *testing.T) {
+	raw := []byte(`{"mode":"proxy","language":"ru","theme":"dark"}`)
+	var legacy AppSettings
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatalf("unmarshal legacy: %v", err)
+	}
+	if legacy.CompactServerList {
+		t.Fatal("legacy config without compactServerList must default to false")
+	}
+
+	on := AppSettings{Mode: "proxy", Language: "ru", Theme: "dark", CompactServerList: true}
+	blob, err := json.Marshal(on)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(blob), `"compactServerList":true`) {
+		t.Fatalf("expected compactServerList in JSON, got %s", blob)
+	}
+	var back AppSettings
+	if err := json.Unmarshal(blob, &back); err != nil {
+		t.Fatalf("unmarshal round-trip: %v", err)
+	}
+	if !back.CompactServerList {
+		t.Fatal("compactServerList round-trip failed: got false, want true")
+	}
+}

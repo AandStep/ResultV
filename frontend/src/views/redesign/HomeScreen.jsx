@@ -519,6 +519,7 @@ export default function HomeScreen() {
       powerDisabled={powerBusy}
       server={server}
       serverGroups={serverGroups}
+      compact={!!settings?.compactServerList}
       /* Серверов нет вовсе — вместо карточки приглашение их добавить. */
       empty={proxies.length === 0}
       onAddServer={() => setActiveTab("add")}

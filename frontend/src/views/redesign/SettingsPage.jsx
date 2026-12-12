@@ -157,8 +157,8 @@ export const SETTINGS_PAGE_TEXT = {
     },
     appearance: {
       title: "Оформление",
-      items: "• Язык интерфейса  • Тема оформления",
-      desc: "Язык и цветовая тема приложения.",
+      items: "• Язык интерфейса  • Тема оформления  • Компактный список",
+      desc: "Язык, цветовая тема и вид списка серверов.",
     },
     subscriptions: {
       title: "Подписки",
@@ -208,6 +208,10 @@ export const SETTINGS_PAGE_TEXT = {
     },
     language: { title: "Язык интерфейса", desc: "Язык подписей в приложении." },
     theme: { title: "Тема оформления", desc: "Светлое или тёмное оформление окна." },
+    compactServerList: {
+      title: "Компактный список серверов",
+      desc: "Отображать серверы в одну строку на главном экране и в списке серверов.",
+    },
     subAutoUpdate: {
       title: "Автоматическое обновление",
       desc: "Обновлять подписки по расписанию.",
@@ -409,6 +413,15 @@ export default function SettingsPage({
             value={values.theme || "dark"}
             onChange={set("theme")}
             aria-label={rows.theme.title}
+          />
+        </Row>
+        <Row
+          title={rows.compactServerList.title}
+          description={rows.compactServerList.desc}
+        >
+          <Tumbler
+            checked={!!values.compactServerList}
+            onChange={set("compactServerList")}
           />
         </Row>
       </>

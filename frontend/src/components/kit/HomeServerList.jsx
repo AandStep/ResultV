@@ -43,6 +43,7 @@ import "./HomeServerList.css";
  */
 export default function HomeServerList({
   open = false,
+  compact = false,
   header,
   status,
   emptyText,
@@ -60,6 +61,7 @@ export default function HomeServerList({
       className={`rv-home-server-list rv-border ${className}`}
       data-status={status}
       data-open={open}
+      data-compact={compact || undefined}
       {...rest}
     >
       <div className="rv-home-server-list__inner">

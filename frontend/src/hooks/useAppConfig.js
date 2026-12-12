@@ -31,6 +31,7 @@ const defaultSettings = {
     mode: "proxy",
     language: "ru",
     theme: "dark",
+    compactServerList: false,
     localPort: 0,
     listenLan: false,
     dnsServers: [],

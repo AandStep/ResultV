@@ -251,3 +251,19 @@ body.rv-grabbing * {
     transition-duration: 0ms;
   }
 }
+
+/* --- Компактный режим ---------------------------------------------------- */
+
+.rv-servers-page[data-compact="true"] .rv-servers-page__body {
+  gap: 14px;
+}
+
+.rv-servers-page[data-compact="true"] .rv-servers-page__search {
+  height: 52px;
+  padding: var(--rv-space-12) var(--rv-space-18);
+  border-radius: 18px;
+}
+
+.rv-servers-page[data-compact="true"] .rv-servers-page__group {
+  border-radius: 18px;
+}
