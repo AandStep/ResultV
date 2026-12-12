@@ -52,13 +52,13 @@ export default function BuyPage({
             <div className="rv-buy-page__actions">
               <Button
                 variant="green"
-                className="rv-buy-page__icon-btn"
-                title={text.connect}
-                aria-label={text.connect}
+                className="rv-buy-page__connect"
                 disabled={canCancel}
-                icon={<Icon name="tg" color="currentColor" />}
+                icon={<Icon name="connection" color="currentColor" />}
                 onClick={onConnectTelegram}
-              />
+              >
+                {text.connect}
+              </Button>
               <Button
                 className="rv-buy-page__purchase"
                 icon={<Icon name="tg" color="var(--rv-white-a50)" />}

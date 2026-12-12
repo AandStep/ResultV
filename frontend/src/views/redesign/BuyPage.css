@@ -130,17 +130,10 @@
 }
 
 .rv-buy-page__actions > .rv-btn {
-  height: 75px;
-}
-
-.rv-btn.rv-buy-page__icon-btn {
-  flex-shrink: 0;
-  padding: 0 25px;
-}
-
-.rv-btn.rv-buy-page__purchase {
   flex: 1;
   min-width: 0;
+  height: 75px;
+  padding: 0 var(--rv-space-24);
 }
 
 .rv-btn.rv-buy-page__subscription-url {
