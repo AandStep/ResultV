@@ -10,14 +10,31 @@ import (
 )
 
 type quicError struct {
-	err error
+	err   error
+	isEOF bool
 }
 
 func WrapError(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &quicError{err: err}
+	var streamErr *quic.StreamError
+	if errors.As(err, &streamErr) && streamErr.ErrorCode == 0 {
+		return &quicError{err: err, isEOF: !streamErr.Remote}
+	}
+	var transportErr *quic.TransportError
+	if errors.As(err, &transportErr) && transportErr.ErrorCode == quic.NoError {
+		return &quicError{err: err}
+	}
+	var appErr *quic.ApplicationError
+	if errors.As(err, &appErr) && appErr.Remote && appErr.ErrorCode == 0 {
+		return &quicError{err: err}
+	}
+	var h3Err *http3.Error
+	if errors.As(err, &h3Err) && (h3Err.ErrorCode == http3.ErrCodeNoError || h3Err.ErrorCode == http3.ErrCodeRequestCanceled) {
+		return &quicError{err: err}
+	}
+	return err
 }
 
 func (e *quicError) Error() string {
@@ -29,32 +46,11 @@ func (e *quicError) Unwrap() error {
 }
 
 func (e *quicError) Is(target error) bool {
-	if errors.Is(e.err, target) {
-		return true
-	}
 	switch target {
 	case net.ErrClosed:
-		var streamErr *quic.StreamError
-		if errors.As(e.err, &streamErr) {
-			return !streamErr.Remote && streamErr.ErrorCode == 0
-		}
-		var transportErr *quic.TransportError
-		if errors.As(e.err, &transportErr) {
-			return transportErr.ErrorCode == quic.NoError
-		}
-		var appErr *quic.ApplicationError
-		if errors.As(e.err, &appErr) {
-			return appErr.Remote && appErr.ErrorCode == 0
-		}
-		var h3Err *http3.Error
-		if errors.As(e.err, &h3Err) {
-			return h3Err.ErrorCode == http3.ErrCodeNoError || h3Err.ErrorCode == http3.ErrCodeRequestCanceled
-		}
+		return true
 	case io.EOF:
-		var streamErr *quic.StreamError
-		if errors.As(e.err, &streamErr) {
-			return !streamErr.Remote && streamErr.ErrorCode == 0
-		}
+		return e.isEOF
 	}
 	return false
 }

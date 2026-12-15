@@ -128,7 +128,12 @@ func (s *socks5ExitSwitch) Start(stage adapter.StartStage, scope *adapter.Scope)
 	return s.selector.Start(stage, scope)
 }
 
-func (s *socks5ExitSwitch) Now() string { return s.selector.Now() }
+func (s *socks5ExitSwitch) Now() string {
+	if selected := s.selector.Selected(""); selected != nil {
+		return selected.Tag()
+	}
+	return ""
+}
 
 func (s *socks5ExitSwitch) Network() []string {
 	networks := s.selector.Network()

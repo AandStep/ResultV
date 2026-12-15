@@ -59,8 +59,11 @@ type smartOutboundOptions struct {
 	ProxyResolver string   `json:"proxy_resolver,omitempty"`
 }
 
+// Do not implement adapter.OutboundGroup here: sing-box 1.14.9's
+// route.resolveOutbound unwraps OutboundGroup via Selected(network) before
+// dispatching NewConnection/NewPacketConnection, which would bypass smart
+// routing entirely.
 var (
-	_ adapter.OutboundGroup           = (*smartOutbound)(nil)
 	_ adapter.ConnectionHandler       = (*smartOutbound)(nil)
 	_ adapter.PacketConnectionHandler = (*smartOutbound)(nil)
 	_ adapter.Lifecycle               = (*smartOutbound)(nil)
@@ -443,9 +446,12 @@ func (s *smartOutbound) decideWebTLS(ctx context.Context, metadata adapter.Inbou
 }
 
 func dialSmartDirect(ctx context.Context, outbound N.Dialer, network string, metadata adapter.InboundContext) (net.Conn, error) {
-	if len(metadata.DestinationAddresses) > 0 || metadata.Destination.IsIP() {
-		return dialer.DialSerialNetwork(ctx, outbound, network, metadata.Destination, metadata.DestinationAddresses,
-			metadata.NetworkStrategy, metadata.NetworkType, metadata.FallbackNetworkType, metadata.FallbackDelay)
+	if parallelDialer, isParallel := outbound.(dialer.ParallelNetworkDialer); isParallel {
+		return parallelDialer.DialParallelNetwork(ctx, network, metadata.Destination, metadata.DestinationAddresses,
+			metadata.NetworkStrategy, metadata.FallbackDelay)
+	}
+	if len(metadata.DestinationAddresses) > 0 {
+		return N.DialSerial(ctx, outbound, network, metadata.Destination, metadata.DestinationAddresses)
 	}
 	return outbound.DialContext(ctx, network, metadata.Destination)
 }

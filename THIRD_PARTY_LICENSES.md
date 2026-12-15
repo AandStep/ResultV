@@ -19,7 +19,7 @@ The vendored copy has been modified by ResultV. Original package comment:
 
 ## shtorm-7/wireguard-go
 
-- **Source**: https://github.com/shtorm-7/wireguard-go v0.0.8-extended-1.6.2
+- **Source**: https://github.com/shtorm-7/wireguard-go v0.0.8-extended-1.6.3
 - **Location**: `third_party/wireguard-go/` (wired in via `replace` in `go.mod`)
 - **License**: MIT (see `third_party/wireguard-go/LICENSE`)
 
@@ -29,6 +29,20 @@ rebind restarts handshakes still awaiting an answer (`device/device.go`).
 `device/rebind_handshake_test.go` covers both. `device/padding_test.go` was
 dropped and `device/endpoint_resolver_test.go` adjusted because they do not
 compile against the fork.
+
+---
+
+## SagerNet/sing-quic
+
+- **Source**: https://github.com/SagerNet/sing-quic v0.7.2-0.20261207120018-a512d1004402
+- **Location**: `third_party/sing-quic/` (wired in via `replace` in `go.mod`)
+- **License**: MIT (see `third_party/sing-quic/LICENSE`)
+
+The vendored copy has been modified by ResultV for Hysteria2 stability and UDP
+streaming: synchronous datagram dispatch (`hysteria2/client_packet.go`),
+increased UDP receive channel and MTU (`hysteria2/packet.go`), and single-retry
+stale-session dial handling (`hysteria2/client.go`, covered by
+`hysteria2/client_dial_retry_test.go`).
 
 ---
 

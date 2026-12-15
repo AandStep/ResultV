@@ -138,7 +138,7 @@ func TestFirstHTTPSRequestRetriesWhenDirectClosesAfterClientHello(t *testing.T) 
 			r := newLearnRig(t, verdict.Proxy)
 			s := r.s
 			s.logger = log.NewNOPFactory().NewLogger("smart-test")
-			s.connection = route.NewConnectionManager(s.logger)
+			s.connection = route.NewConnectionManager(t.Context(), s.logger)
 			s.now = testGate().now
 			if path.learned {
 				s.store.Learn(host, verdict.Direct)
@@ -247,7 +247,7 @@ func TestNonReplayableUnknownTLSStillFallsBackToVPN(t *testing.T) {
 	r := newLearnRig(t, verdict.Unknown)
 	s := r.s
 	s.logger = log.NewNOPFactory().NewLogger("smart-test")
-	s.connection = route.NewConnectionManager(s.logger)
+	s.connection = route.NewConnectionManager(t.Context(), s.logger)
 	s.now = testGate().now
 	s.direct = &failedDirectMember{}
 
