@@ -74,6 +74,7 @@ export namespace config {
 	    mode: string;
 	    language: string;
 	    theme: string;
+	    compactServerList?: boolean;
 	    lastSelectedProxyId?: string;
 	    localPort?: number;
 	    listenLan?: boolean;
@@ -111,6 +112,7 @@ export namespace config {
 	        this.mode = source["mode"];
 	        this.language = source["language"];
 	        this.theme = source["theme"];
+	        this.compactServerList = source["compactServerList"];
 	        this.lastSelectedProxyId = source["lastSelectedProxyId"];
 	        this.localPort = source["localPort"];
 	        this.listenLan = source["listenLan"];

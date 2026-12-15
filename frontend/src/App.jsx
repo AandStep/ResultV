@@ -39,6 +39,7 @@ import UpdaterModal from "./components/ui/UpdaterModal";
 import ChangelogModal from "./components/ui/ChangelogModal";
 import ProtocolWarningModal from "./components/ui/ProtocolWarningModal";
 import { adminRestartDialog } from "./utils/adminDialog";
+import { hideLeftoverNotice, isLeftoverNoticeHidden } from "./utils/leftoverNotice";
 import AppDialogModal from "./components/ui/AppDialogModal";
 import DeepLinkImportModal from "./components/ui/DeepLinkImportModal";
 import { socks5ReasonText } from "./views/redesign/Socks5ExitSettings";
@@ -161,11 +162,14 @@ const AppContent = () => {
                 });
                 return;
             }
+            if (isLeftoverNoticeHidden()) return;
             showAlertDialog({
                 title: t("leftovers.title"),
                 message: `${t("leftovers.lead")}\n\n${bullets}\n\n${t("leftovers.tail")}`,
                 variant: "warning",
                 confirmText: t("common.ok"),
+                secondaryText: t("leftovers.dontShowAgain"),
+                onSecondaryAction: () => hideLeftoverNotice(),
             });
         };
         showLeftoverRef.current = showNotice;

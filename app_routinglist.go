@@ -136,9 +136,17 @@ func (a *App) fetchRoutingListPayload(listURL string, allowInsecure bool) ([]byt
 	if !isHTTP && !isHTTPS {
 		return nil, fmt.Errorf("unsupported URL scheme")
 	}
+	transport := &http.Transport{
+		DialContext:           safeImageDialer().DialContext,
+		ForceAttemptHTTP2:     true,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: routingListAttemptTimeout,
+		DisableKeepAlives:     true,
+	}
+	defer transport.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   routingListAttemptTimeout,
-		Transport: &http.Transport{DialContext: safeImageDialer().DialContext},
+		Transport: transport,
 	}
 	var lastErr error
 	for attempt := 1; attempt <= routingListFetchAttempts; attempt++ {

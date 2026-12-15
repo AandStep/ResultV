@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { countryNameToCode } from "./countryName.js";
+
 const naiveEntryFromProxyUrl = (proxyURL, meta) => {
     try {
         const u = new URL(proxyURL);
@@ -888,6 +890,13 @@ export const flagEmojiCountry = (name) => {
     const letter = (ch) => String.fromCharCode(ch.codePointAt(0) - 0x1f1e6 + 97);
     return letter(m[1]) + letter(m[2]);
 };
+
+/*
+ * Страна из имени узла: сначала ведущий эмодзи-флаг («🇳🇱 ...»), затем
+ * название страны («Нидерланды (Hysteria)», «Germany #1»).
+ */
+export const countryFromProxyName = (name) =>
+    flagEmojiCountry(name) || countryNameToCode(name);
 
 
 export const formatProxyDisplayName = (name, countryCode) => {

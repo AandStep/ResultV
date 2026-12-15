@@ -269,7 +269,7 @@ func VirtualInterfaceName(name string) bool {
 	n := strings.ToLower(name)
 	for _, marker := range []string{
 		"tun", "tap", "wintun", "tailscale", "wireguard", "nordlynx",
-		"zerotier", "sing-tun",
+		"zerotier", "sing-tun", "radmin", "hamachi",
 	} {
 		if strings.Contains(n, marker) {
 			return true

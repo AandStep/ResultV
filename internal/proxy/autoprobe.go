@@ -457,11 +457,11 @@ func probeTransport(e config.ProxyEntry, dialHost string) (rtt int64, ok bool, s
 	lan := autoProbeBindsToLAN() && !isLoopbackProbeHost(dialHost)
 	switch strings.ToUpper(strings.TrimSpace(e.Type)) {
 	case "HYSTERIA2":
-		sni := autoProbeHysteria2SNI(e)
+		hy2Opts := hysteria2QUICOptionsForEntry(e)
 		if lan {
-			rtt, ok, reason, stage = pingHysteria2StrictLANProbe(dialHost, e.Port, sni)
+			rtt, ok, reason, stage = pingHysteria2StrictLANProbe(dialHost, e.Port, hy2Opts)
 		} else {
-			rtt, ok, reason, stage = pingHysteria2StrictProbe(dialHost, e.Port, sni)
+			rtt, ok, reason, stage = pingHysteria2StrictProbe(dialHost, e.Port, hy2Opts)
 		}
 		return rtt, ok, stage, reason
 	case "WIREGUARD", "AMNEZIAWG":
@@ -614,15 +614,7 @@ func autoProbeTLSParams(e config.ProxyEntry) (sni string, alpn []string, wantTLS
 // doc), and probing with no SNI over a hostname's presence there is a lie
 // about what the real outbound sends.
 func autoProbeHysteria2SNI(e config.ProxyEntry) string {
-	extra := map[string]interface{}{}
-	if len(e.Extra) > 0 {
-		_ = json.Unmarshal(e.Extra, &extra)
-	}
-	sni := getStringField(extra, "sni", getStringField(extra, "server_name", ""))
-	if sni == "" {
-		sni = strings.TrimSpace(e.IP)
-	}
-	return sni
+	return hysteria2QUICOptionsForEntry(e).SNI
 }
 
 // medianAndJitter reduces repeated-sample latencies to one figure each. The

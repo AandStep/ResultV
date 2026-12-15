@@ -70,7 +70,7 @@ func TestProbeTransport_UsesLANBindForHysteria2AndWireGuard(t *testing.T) {
 	}()
 
 	pickLANBindIPv4 = func() (net.IP, error) { return net.IPv4(192, 168, 1, 5), nil }
-	pingHysteria2StrictProbe = func(_ string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		t.Error("HYSTERIA2: ожидали LAN-bind пробу")
 		return 0, false, "", ""
 	}
@@ -78,7 +78,7 @@ func TestProbeTransport_UsesLANBindForHysteria2AndWireGuard(t *testing.T) {
 		t.Error("WIREGUARD: ожидали LAN-bind пробу")
 		return 0, false, ""
 	}
-	pingHysteria2StrictLANProbe = func(_ string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictLANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 11, true, "", "quic_handshake_lan_bind"
 	}
 	pingWireGuardLANProbe = func(_ string, _ int, _ time.Duration) (int64, bool, string) { return 22, true, "" }
@@ -171,18 +171,18 @@ func TestProbeTransport_UsesStrictHysteria2Probes(t *testing.T) {
 		pingHysteria2Probe, pingHysteria2LANProbe = oldLoose, oldLooseLAN
 	}()
 
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		t.Error("в отборе не должна использоваться проба с TCP-fallback")
 		return 0, false, "", ""
 	}
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		t.Error("в отборе не должна использоваться LAN-проба с TCP-fallback")
 		return 0, false, "", ""
 	}
-	pingHysteria2StrictProbe = func(_ string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 100, true, "", "quic_handshake"
 	}
-	pingHysteria2StrictLANProbe = func(_ string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictLANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 200, true, "", "quic_handshake_lan_bind"
 	}
 
@@ -211,19 +211,31 @@ func TestProbeTransport_HYSTERIA2DialsResolvedLiteralWithOriginalHostnameSNI(t *
 	}()
 	autoProbeBindsToLAN = func() bool { return false }
 
-	var gotHost, gotSNI string
-	pingHysteria2StrictProbe = func(host string, _ int, sni string) (int64, bool, string, string) {
-		gotHost, gotSNI = host, sni
+	var gotHost string
+	var gotOpts Hysteria2QUICOptions
+	pingHysteria2StrictProbe = func(host string, _ int, opts Hysteria2QUICOptions) (int64, bool, string, string) {
+		gotHost, gotOpts = host, opts
 		return 10, true, "", "quic_handshake"
 	}
 
-	node := config.ProxyEntry{IP: "hy2.example.test", Port: 443, Type: "HYSTERIA2"}
+	node := config.ProxyEntry{
+		IP:    "hy2.example.test",
+		Port:  443,
+		Type:  "HYSTERIA2",
+		Extra: []byte(`{"obfs_type":"salamander","obfs_password":"mask-pass","alpn":"h3"}`),
+	}
 	probeTransport(node, "203.0.113.9")
 
 	if gotHost != "203.0.113.9" {
 		t.Fatalf("ожидали дозвон по резолвнутому литералу, получили %q", gotHost)
 	}
-	if gotSNI != "hy2.example.test" {
-		t.Fatalf("SNI должен остаться исходным именем узла, получили %q", gotSNI)
+	if gotOpts.SNI != "hy2.example.test" {
+		t.Fatalf("SNI должен остаться исходным именем узла, получили %q", gotOpts.SNI)
+	}
+	if gotOpts.ObfsType != "salamander" || gotOpts.ObfsPassword != "mask-pass" {
+		t.Fatalf("ожидали проброс salamander, получили %+v", gotOpts)
+	}
+	if len(gotOpts.ALPN) != 1 || gotOpts.ALPN[0] != "h3" {
+		t.Fatalf("ожидали alpn=[h3], получили %+v", gotOpts.ALPN)
 	}
 }

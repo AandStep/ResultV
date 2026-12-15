@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isRoutingDeepLink, mergeImportedProxies, mergeSubscriptionRefreshCountries, parseProxies } from "./proxyParser.js";
+import { countryFromProxyName, isRoutingDeepLink, mergeImportedProxies, mergeSubscriptionRefreshCountries, parseProxies } from "./proxyParser.js";
 
 test("routing links are recognized from the queue and from pasted URLs", () => {
     assert.equal(isRoutingDeepLink({ kind: "routing", payload: "resultv://routing/onadd/abc" }), true);
@@ -95,4 +95,40 @@ test("skips SOCKS5 URLs with invalid credentials or ports", () => {
         "socks5://192.0.2.10:65536",
         "socks5://192.0.2.10:",
     ].join("\n")), []);
+});
+
+test("detects country codes from leading flag emoji and falls back to country names", () => {
+    // Leading flag emoji wins over text
+    assert.equal(countryFromProxyName("🇩🇪 Нидерланды (Hysteria)"), "de");
+
+    // Russian & English country names without flag emojis (e.g. RU relay subscriptions)
+    assert.equal(countryFromProxyName("Нидерланды (Hysteria)"), "nl");
+    assert.equal(countryFromProxyName("Германия (Hysteria)"), "de");
+    assert.equal(countryFromProxyName("Финляндия (Hysteria)"), "fi");
+    assert.equal(countryFromProxyName("Швеция (Hysteria)"), "se");
+    assert.equal(countryFromProxyName("Австрия (Hysteria)"), "at");
+    assert.equal(countryFromProxyName("США (Hysteria)"), "us");
+    assert.equal(countryFromProxyName("Япония (Hysteria)"), "jp");
+    assert.equal(countryFromProxyName("Польша-1"), "pl");
+    assert.equal(countryFromProxyName("United States - New York"), "us");
+    assert.equal(countryFromProxyName("United Kingdom (London)"), "gb");
+    assert.equal(countryFromProxyName("South Korea #2"), "kr");
+    assert.equal(countryFromProxyName("North Korea"), "kp");
+    assert.equal(countryFromProxyName("Соединённые Штаты"), "us");
+    assert.equal(countryFromProxyName("Türkiye Istanbul"), "tr");
+    assert.equal(countryFromProxyName("No. 1 Germany"), "de");
+
+    // Prepositions/relay qualifiers do not hijack the country
+    assert.equal(countryFromProxyName("Для России — Германия"), "de");
+    assert.equal(countryFromProxyName("Для РФ — Нидерланды"), "nl");
+    assert.equal(countryFromProxyName("Нидерланды (через РФ)"), "nl");
+    assert.equal(countryFromProxyName("Via Russia - Finland"), "fi");
+    assert.equal(countryFromProxyName("For Russia | Fast"), "");
+    assert.equal(countryFromProxyName("Обход белых списков РФ"), "");
+
+    // Non-country names stay empty so GeoIP takes over
+    assert.equal(countryFromProxyName("Hysteria2"), "");
+    assert.equal(countryFromProxyName("impVPN Auto"), "");
+    assert.equal(countryFromProxyName("Белые списки"), "");
+    assert.equal(countryFromProxyName("192.0.2.1:443"), "");
 });

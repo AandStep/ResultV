@@ -2739,9 +2739,9 @@ func PingProxy(ip string, port int) (latencyMs int64, reachable bool, reason str
 	return elapsed.Milliseconds(), true, ""
 }
 
-func PingHysteria2QUIC(ip string, port int) (latencyMs int64, reachable bool, reason, checkType string) {
+func PingHysteria2QUIC(ip string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
 
-	latency, ok, r := quicHandshakeProbe(ip, port, "")
+	latency, ok, r := quicHandshakeProbe(ip, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake"
 	}

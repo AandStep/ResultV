@@ -33,7 +33,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"resultproxy-wails/internal/config"
 	"resultproxy-wails/internal/proxy"
@@ -63,8 +65,79 @@ func (a *App) geoCachePath(kind, url string) string {
 	return filepath.Join(a.geoDataDir(), name)
 }
 
+// hasCachedGeoFile reports whether the exact URL's geo database is already
+// present in the local cache.
+func (a *App) hasCachedGeoFile(kind, url string) bool {
+	if url == "" {
+		return true
+	}
+	st, err := os.Stat(a.geoCachePath(kind, url))
+	return err == nil && st.Size() > 0
+}
+
+// routingProfileNeedsNetwork reports whether compiling p would have to reach
+// the network (uncached geo database or remote routing list).
+func (a *App) routingProfileNeedsNetwork(p config.RoutingProfile) bool {
+	for _, action := range []string{"direct", "proxy", "block"} {
+		if len(p.ListURLs[action]) > 0 {
+			return true
+		}
+	}
+	needSite, needIP := profileNeedsGeo(p)
+	if needSite && !a.hasCachedGeoFile(geoKindSite, p.GeoSiteURL) {
+		return true
+	}
+	if needIP && !a.hasCachedGeoFile(geoKindIP, p.GeoIPURL) {
+		return true
+	}
+	return false
+}
+
+// latestCachedGeoFile returns the newest valid locally cached geo database of
+// the given kind, used as a fallback when a fresh download fails (for example
+// when a provider's CDN is temporarily unreachable without VPN).
+func (a *App) latestCachedGeoFile(kind string) []byte {
+	entries, err := os.ReadDir(a.geoDataDir())
+	if err != nil {
+		return nil
+	}
+	prefix := kind + "-"
+	type candidate struct {
+		path    string
+		modTime int64
+	}
+	var cands []candidate
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".dat") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() == 0 {
+			continue
+		}
+		cands = append(cands, candidate{
+			path:    filepath.Join(a.geoDataDir(), name),
+			modTime: info.ModTime().UnixNano(),
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].modTime > cands[j].modTime })
+	for _, c := range cands {
+		blob, err := os.ReadFile(c.path)
+		if err == nil && len(blob) > 0 && validateGeoBlob(kind, blob) == nil {
+			return blob
+		}
+	}
+	return nil
+}
+
 // ensureGeoFile returns the cached bytes, fetching them first if the cache is
-// cold. force re-fetches even when a cache exists.
+// cold. force re-fetches even when a cache exists. When a non-forced download
+// fails, falls back to the newest valid cached database of the same kind so
+// routing stays usable offline or when the upstream CDN is throttled.
 func (a *App) ensureGeoFile(kind, url string, force bool) ([]byte, error) {
 	if url == "" {
 		return nil, nil
@@ -77,6 +150,14 @@ func (a *App) ensureGeoFile(kind, url string, force bool) ([]byte, error) {
 	}
 	blob, err := a.fetchRoutingListPayload(url, false)
 	if err != nil {
+		if !force {
+			if fallback := a.latestCachedGeoFile(kind); len(fallback) > 0 {
+				if a.log != nil {
+					a.log.Warning(fmt.Sprintf("Не удалось скачать %s (%v) — используется предыдущий локальный кэш", kind, err))
+				}
+				return fallback, nil
+			}
+		}
 		return nil, fmt.Errorf("не удалось скачать %s: %w", kind, err)
 	}
 	// Refuse to cache something that is not a geo database. Without this, a
@@ -142,18 +223,41 @@ func writeFileAtomic(path string, blob []byte) error {
 
 // loadGeoDatabases fetches and parses whatever databases the profile references.
 // A profile with no geo tokens needs neither file and gets empty databases —
-// its plain domains and CIDRs still resolve.
+// its plain domains and CIDRs still resolve. When both databases are needed,
+// they are fetched concurrently to halve cold-start latency.
 func (a *App) loadGeoDatabases(p config.RoutingProfile, force bool) (proxy.GeoDatabases, error) {
 	var db proxy.GeoDatabases
 	needSite, needIP := profileNeedsGeo(p)
 
-	if needSite {
-		blob, err := a.ensureGeoFile(geoKindSite, p.GeoSiteURL, force)
-		if err != nil {
-			return db, err
+	var siteBlob, ipBlob []byte
+	var siteErr, ipErr error
+	if needSite && needIP {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			siteBlob, siteErr = a.ensureGeoFile(geoKindSite, p.GeoSiteURL, force)
+		}()
+		go func() {
+			defer wg.Done()
+			ipBlob, ipErr = a.ensureGeoFile(geoKindIP, p.GeoIPURL, force)
+		}()
+		wg.Wait()
+	} else {
+		if needSite {
+			siteBlob, siteErr = a.ensureGeoFile(geoKindSite, p.GeoSiteURL, force)
 		}
-		if len(blob) > 0 {
-			sites, dropped, perr := proxy.ParseGeoSiteDat(blob)
+		if needIP {
+			ipBlob, ipErr = a.ensureGeoFile(geoKindIP, p.GeoIPURL, force)
+		}
+	}
+
+	if needSite {
+		if siteErr != nil {
+			return db, siteErr
+		}
+		if len(siteBlob) > 0 {
+			sites, dropped, perr := proxy.ParseGeoSiteDat(siteBlob)
 			if perr != nil {
 				return db, perr
 			}
@@ -162,12 +266,11 @@ func (a *App) loadGeoDatabases(p config.RoutingProfile, force bool) (proxy.GeoDa
 		}
 	}
 	if needIP {
-		blob, err := a.ensureGeoFile(geoKindIP, p.GeoIPURL, force)
-		if err != nil {
-			return db, err
+		if ipErr != nil {
+			return db, ipErr
 		}
-		if len(blob) > 0 {
-			ips, inverted, perr := proxy.ParseGeoIPDat(blob)
+		if len(ipBlob) > 0 {
+			ips, inverted, perr := proxy.ParseGeoIPDat(ipBlob)
 			if perr != nil {
 				return db, perr
 			}

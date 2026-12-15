@@ -381,48 +381,16 @@
   opacity: 1;
 }
 
-/* Тонкая левая метка состояния у подключённой или подключающейся строки. */
-.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    background var(--rv-transition),
-    opacity var(--rv-transition);
-}
-
 .rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]):is([data-active="true"], [data-accent="success"]) {
   background:
     linear-gradient(90deg, var(--rv-main-a10) 0%, transparent 45%),
     var(--server-row-highlight, var(--rv-dark-grey));
 }
 
-.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]):is([data-active="true"], [data-accent="success"])::before {
-  background: var(--rv-main-color);
-  opacity: 1;
-}
-
 .rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])[data-accent="warning"] {
   background:
     linear-gradient(90deg, var(--rv-warning-a08) 0%, transparent 45%),
     var(--server-row-highlight, var(--rv-dark-grey));
-}
-
-.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])[data-accent="warning"]::before {
-  background: var(--rv-warning);
-  opacity: 1;
-}
-
-.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])[data-accent="error"]::before {
-  background: var(--rv-errors);
-  opacity: 1;
 }
 
 .rv-server-item[data-compact="true"] .rv-server-item__main {

@@ -801,7 +801,8 @@
     "itemFirewall": "Firewall rules (Kill Switch)",
     "elevTitle": "Leftovers from the previous session detected",
     "elevLead": "The app exited uncleanly last time (for example, via Task Manager) and left system settings behind:",
-    "elevTail": "Administrator rights are required to clean them up. Restart the app as administrator — cleanup will run automatically."
+    "elevTail": "Administrator rights are required to clean them up. Restart the app as administrator — cleanup will run automatically.",
+    "dontShowAgain": "Don't show again"
   },
   "configNotice": {
     "restoredTitle": "Settings restored from a backup",

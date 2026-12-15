@@ -127,7 +127,7 @@ func (a *App) PreviewTelegramSubscription(id string) ([]string, error) {
 			}
 		}
 	} else if sub.Active {
-		preview, err := a.fetchSubscriptionFromURL(sub.URL, false)
+		preview, err := a.fetchSubscriptionFromURLWithOptions(sub.URL, false, true)
 		if err != nil {
 			return nil, errTelegramImportFailed
 		}

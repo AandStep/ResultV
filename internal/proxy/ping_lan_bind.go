@@ -271,8 +271,8 @@ func PingWireGuardLANBind(host string, port int, budget time.Duration) (latencyM
 	return PingProxyUDPLANBind(host, port, udpWait)
 }
 
-func PingHysteria2QUICLANBind(host string, port int) (latencyMs int64, reachable bool, reason, checkType string) {
-	latency, ok, r := quicHandshakeLANProbe(host, port, "")
+func PingHysteria2QUICLANBind(host string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
+	latency, ok, r := quicHandshakeLANProbe(host, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake_lan_bind"
 	}
@@ -289,9 +289,9 @@ func PingHysteria2QUICLANBind(host string, port int) (latencyMs int64, reachable
 
 // PingHysteria2QUICStrictLANBind is PingHysteria2QUICStrict sent from the
 // physical adapter. See PingHysteria2QUICStrict for why there is no TCP
-// fallback and how sni is used.
-func PingHysteria2QUICStrictLANBind(host string, port int, sni string) (latencyMs int64, reachable bool, reason, checkType string) {
-	latency, ok, r := quicHandshakeLANProbe(host, port, sni)
+// fallback and how opts is used.
+func PingHysteria2QUICStrictLANBind(host string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
+	latency, ok, r := quicHandshakeLANProbe(host, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake_lan_bind"
 	}

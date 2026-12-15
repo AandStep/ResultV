@@ -199,10 +199,54 @@ func (a *App) syncSubscriptionRoutingProfile(
 	if err != nil {
 		return err
 	}
+	if a.routingProfileNeedsNetwork(saved) {
+		a.compileSubscriptionRoutingProfileAsync(saved, sub.Name, activate)
+		a.syncRoutingListSpecs()
+		return nil
+	}
 	if _, cerr := a.compileRoutingProfile(saved, false); cerr != nil {
 		a.log.Warning(fmt.Sprintf("Маршрутизация подписки %q сохранена, но правила не собраны: %v", sub.Name, cerr))
 	}
 	return a.applySubscriptionRouting(activate)
+}
+
+// compileSubscriptionRoutingProfileAsync compiles a subscription profile that
+// needs remote geo databases or linked lists in the background so importing or
+// refreshing a subscription never stalls the UI waiting on slow/throttled CDNs.
+func (a *App) compileSubscriptionRoutingProfileAsync(saved config.RoutingProfile, subName string, activate bool) {
+	a.routingCompileMu.Lock()
+	if a.routingCompileGen == nil {
+		a.routingCompileGen = make(map[string]uint64)
+	}
+	a.routingCompileGen[saved.ID]++
+	gen := a.routingCompileGen[saved.ID]
+	a.routingCompileMu.Unlock()
+
+	a.routingCompileWG.Add(1)
+	go func() {
+		defer a.routingCompileWG.Done()
+		if a.ctx != nil && a.ctx.Err() != nil {
+			return
+		}
+		if _, cerr := a.compileRoutingProfile(saved, false); cerr != nil {
+			if a.log != nil {
+				a.log.Warning(fmt.Sprintf("Маршрутизация подписки %q сохранена, но правила не собраны: %v", subName, cerr))
+			}
+			return
+		}
+		if a.ctx != nil && a.ctx.Err() != nil {
+			return
+		}
+		a.routingCompileMu.Lock()
+		stale := a.routingCompileGen[saved.ID] != gen
+		a.routingCompileMu.Unlock()
+		if stale {
+			return
+		}
+		if aerr := a.applySubscriptionRouting(activate); aerr != nil && a.log != nil {
+			a.log.Warning(fmt.Sprintf("Маршрутизация подписки %q собрана, но не применена: %v", subName, aerr))
+		}
+	}()
 }
 
 // applyHeaderProfile takes the provider's published profile as the base: its

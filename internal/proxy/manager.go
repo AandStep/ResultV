@@ -1529,12 +1529,12 @@ func probeOrCancel(ctx context.Context, attempt func() (bool, string)) (ok bool,
 // variant: the tunnel is already up by then, and an unbound probe measures
 // sing-tun's local stack instead of the server, turning a genuinely failed
 // connect into a misleading "proxy outbound misconfigured" verdict.
-func hysteria2LivenessProbe(mode ProxyMode, ip string, port int) (bool, string) {
+func hysteria2LivenessProbe(mode ProxyMode, ip string, port int, opts Hysteria2QUICOptions) (bool, string) {
 	if mode == ProxyModeTunnel {
-		_, ok, reason, _ := pingHysteria2LANProbe(ip, port)
+		_, ok, reason, _ := pingHysteria2LANProbe(ip, port, opts)
 		return ok, reason
 	}
-	_, ok, reason, _ := pingHysteria2Probe(ip, port)
+	_, ok, reason, _ := pingHysteria2Probe(ip, port, opts)
 	return ok, reason
 }
 
@@ -1566,6 +1566,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 			return "post_start_probe_failed", r
 		}
 	case "hysteria2":
+		hy2Opts := hysteria2QUICOptionsFromExtra(ex, ip)
 		if mode == ProxyModeProxy {
 			proxyAddr := fmt.Sprintf("127.0.0.1:%d", localPort)
 			ok, cancelled, r := pollProbe(ctx, connectProbeDeadlineProxy, connectProbeInterval, func() (bool, string) {
@@ -1575,7 +1576,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 				return "cancelled", "connect cancelled"
 			}
 			if !ok {
-				quicOK, quicR, done := probeOrCancel(ctx, func() (bool, string) { return hysteria2LivenessProbe(mode, ip, port) })
+				quicOK, quicR, done := probeOrCancel(ctx, func() (bool, string) { return hysteria2LivenessProbe(mode, ip, port, hy2Opts) })
 				if !done {
 					return "cancelled", "connect cancelled"
 				}
@@ -1599,7 +1600,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 				return "cancelled", "connect cancelled"
 			}
 			if !ok {
-				quicOK, quicR, done := probeOrCancel(ctx, func() (bool, string) { return hysteria2LivenessProbe(mode, ip, port) })
+				quicOK, quicR, done := probeOrCancel(ctx, func() (bool, string) { return hysteria2LivenessProbe(mode, ip, port, hy2Opts) })
 				if !done {
 					return "cancelled", "connect cancelled"
 				}
@@ -2007,6 +2008,12 @@ func (m *Manager) Disconnect() error {
 	// concurrently the cost is max(), not sum().
 	m.mu.Lock()
 	wasConnected := m.connected
+	// Stop the watchdog BEFORE tearing down the engine: engine.Stop() closes the
+	// local probe listener first while sysProxy/sysDNS teardown is still running
+	// inside wg.Wait(), so leaving the watchdog armed until after wg.Wait() lets
+	// an in-flight or newly ticked probe hit the closed port and log
+	// "[KILL SWITCH] Проба не прошла (1/2): connection_refused".
+	m.stopHealthWatchdogLocked()
 	m.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -2037,8 +2044,6 @@ func (m *Manager) Disconnect() error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	m.stopHealthWatchdogLocked()
 
 	if m.connected {
 		m.log.Info("[PROXY] Отключение...")
@@ -2549,7 +2554,7 @@ func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, 
 			return m.pingWireGuardAuto(ip, port, proxyType, node, opts, timeout)
 		}
 		return m.withDeadline(timeout, "", func() PingResultDTO {
-			return m.pingDirect(ip, port, proxyType, time.Now().Add(timeout))
+			return m.pingDirect(ip, port, proxyType, node, time.Now().Add(timeout))
 		})
 	case config.PingTypeICMP:
 		return m.withDeadline(timeout, "icmp", func() PingResultDTO {
@@ -2557,7 +2562,7 @@ func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, 
 		})
 	default:
 		return m.withDeadline(timeout, "", func() PingResultDTO {
-			return m.pingDirect(ip, port, proxyType, time.Now().Add(timeout))
+			return m.pingDirect(ip, port, proxyType, node, time.Now().Add(timeout))
 		})
 	}
 }
@@ -2856,13 +2861,13 @@ func (m *Manager) pingWireGuardAuto(ip string, port int, proxyType string, node 
 // while its session is still coming up: ICMP, else "did not refuse".
 func (m *Manager) pingWireGuardLiveness(ip string, port int, proxyType string, budget time.Duration) PingResultDTO {
 	return m.withDeadline(budget, "", func() PingResultDTO {
-		return m.pingDirect(ip, port, proxyType, time.Now().Add(budget))
+		return m.pingDirect(ip, port, proxyType, ProxyConfig{}, time.Now().Add(budget))
 	})
 }
 
 // pingDirect is the original probe table: a measurement to the node's own
 // address, with the probe picked by protocol. It is what PingTypeAuto runs.
-func (m *Manager) pingDirect(ip string, port int, proxyType string, deadline time.Time) PingResultDTO {
+func (m *Manager) pingDirect(ip string, port int, proxyType string, node ProxyConfig, deadline time.Time) PingResultDTO {
 	m.mu.Lock()
 	mode := m.mode
 	connected := m.connected
@@ -2889,7 +2894,8 @@ func (m *Manager) pingDirect(ip string, port int, proxyType string, deadline tim
 
 	if connected && mode == ProxyModeTunnel {
 		if isHysteria2 {
-			latency, reachable, reason, checkType = pingHysteria2LANProbe(dialHost, port)
+			hy2Opts := hysteria2QUICOptionsForNode(node, ip)
+			latency, reachable, reason, checkType = pingHysteria2LANProbe(dialHost, port, hy2Opts)
 		} else if isWireGuard {
 			latency, reachable, reason = pingWireGuardLANProbe(dialHost, port, time.Until(deadline))
 			checkType = "udp_lan_bind"
@@ -2898,7 +2904,8 @@ func (m *Manager) pingDirect(ip string, port int, proxyType string, deadline tim
 			checkType = "tcp_lan_bind"
 		}
 	} else if isHysteria2 {
-		latency, reachable, reason, checkType = pingHysteria2Probe(dialHost, port)
+		hy2Opts := hysteria2QUICOptionsForNode(node, ip)
+		latency, reachable, reason, checkType = pingHysteria2Probe(dialHost, port, hy2Opts)
 	} else if isWireGuard {
 		latency, reachable, reason = pingWireGuardProbe(dialHost, port, time.Until(deadline))
 		checkType = "udp"
@@ -3004,6 +3011,11 @@ func (m *Manager) logWatchdogTick(ks bool, format string, args ...any) {
 	m.log.Info(msg)
 }
 
+var (
+	watchdogProxyInterval  = 10 * time.Second
+	watchdogTunnelInterval = 5 * time.Second
+)
+
 func (m *Manager) runHealthWatchdog(ctx context.Context, gen uint64, proxy ProxyConfig, mode ProxyMode) {
 	// Both modes now probe the data path (see probeHealthy): proxy mode through
 	// the local listener, tunnel mode through the TUN default route. Direct
@@ -3014,10 +3026,10 @@ func (m *Manager) runHealthWatchdog(ctx context.Context, gen uint64, proxy Proxy
 	// Proxy mode gets a slower cadence and one extra strike because it has no
 	// admin-enforced firewall, so false positives are pure noise. Tunnel mode
 	// keeps tighter thresholds since the firewall actually blocks traffic there.
-	interval := 10 * time.Second
+	interval := watchdogProxyInterval
 	failuresBeforeDead := 3
 	if mode == ProxyModeTunnel {
-		interval = 5 * time.Second
+		interval = watchdogTunnelInterval
 		failuresBeforeDead = 2
 	}
 	ticker := time.NewTicker(interval)
@@ -3218,7 +3230,8 @@ func (m *Manager) probeProxyAlive(proxy ProxyConfig, mode ProxyMode) (bool, stri
 	if mode == ProxyModeTunnel {
 		switch pt {
 		case "HYSTERIA2":
-			_, reachable, reason, _ := pingHysteria2LANProbe(proxy.IP, proxy.Port)
+			hy2Opts := hysteria2QUICOptionsForNode(proxy, proxy.IP)
+			_, reachable, reason, _ := pingHysteria2LANProbe(proxy.IP, proxy.Port, hy2Opts)
 			return reachable, reason
 		case "WIREGUARD", "AMNEZIAWG":
 			_, reachable, reason := pingWireGuardLANProbe(proxy.IP, proxy.Port, wireGuardProbeDefaultBudget)
@@ -3231,7 +3244,8 @@ func (m *Manager) probeProxyAlive(proxy ProxyConfig, mode ProxyMode) (bool, stri
 
 	switch pt {
 	case "HYSTERIA2":
-		_, reachable, reason, _ := pingHysteria2Probe(proxy.IP, proxy.Port)
+		hy2Opts := hysteria2QUICOptionsForNode(proxy, proxy.IP)
+		_, reachable, reason, _ := pingHysteria2Probe(proxy.IP, proxy.Port, hy2Opts)
 		return reachable, reason
 	case "WIREGUARD", "AMNEZIAWG":
 		_, reachable, reason := pingWireGuardProbe(proxy.IP, proxy.Port, wireGuardProbeDefaultBudget)

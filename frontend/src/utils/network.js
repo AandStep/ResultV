@@ -16,7 +16,7 @@
  */
 
 import wailsAPI from "./wailsAPI";
-import { flagEmojiCountry } from "./proxyParser";
+import { countryFromProxyName } from "./proxyParser";
 
 
 export const detectCountry = async (ip, { fresh = false } = {}) => {
@@ -53,15 +53,15 @@ const isNode = (p) => p.ip && !["AUTO", "SECTION"].includes(String(p.type || "")
  * Возвращает host → страна только для удачных ответов: при сбое у узла
  * остаётся прежний флаг, а не «unknown».
  *
- * Флаг в имени узла главнее API: GeoIP видит только адрес входа, а за
- * ретранслятором выход в другой стране. Поэтому API спрашиваем лишь для узлов
- * без флага.
+ * Страна из имени узла (эмодзи-флаг или название страны) главнее API:
+ * GeoIP видит только адрес входа, а за ретранслятором выход в другой стране.
+ * Поэтому API спрашиваем лишь для узлов без подсказки в имени.
  */
 export const redetectCountries = async (proxies, { fresh = false } = {}) => {
     const hosts = [
         ...new Set(
             proxies
-                .filter((p) => isNode(p) && !flagEmojiCountry(p.name))
+                .filter((p) => isNode(p) && !countryFromProxyName(p.name))
                 .map((p) => p.ip),
         ),
     ];
@@ -82,7 +82,7 @@ export const applyCountries = (proxies, found) => {
     let changed = false;
     const next = proxies.map((p) => {
         if (!isNode(p)) return p;
-        const code = flagEmojiCountry(p.name) || found.get(p.ip);
+        const code = countryFromProxyName(p.name) || found.get(p.ip);
         if (!code || code === p.country) return p;
         changed = true;
         return { ...p, country: code };

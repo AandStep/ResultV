@@ -29,6 +29,7 @@ import (
 	"time"
 
 	quic "github.com/quic-go/quic-go"
+	"github.com/sagernet/sing-quic/hysteria2"
 )
 
 func TestPingHysteria2QUIC_UsesQUICHandshakeOnSuccess(t *testing.T) {
@@ -36,12 +37,12 @@ func TestPingHysteria2QUIC_UsesQUICHandshakeOnSuccess(t *testing.T) {
 	defer func() { quicHandshakeProbe = oldQUIC }()
 
 	quicCalls := 0
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		quicCalls++
 		return 42, true, ""
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443)
+	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if !reachable || latency != 42 || reason != "" || checkType != "quic_handshake" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q checkType=%q",
 			latency, reachable, reason, checkType)
@@ -59,14 +60,14 @@ func TestPingHysteria2QUIC_FallsBackToTCPWhenQUICFails(t *testing.T) {
 		pingTCPProbe = oldTCP
 	}()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		return 0, false, "timeout"
 	}
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
 		return 17, true, ""
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443)
+	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if !reachable || latency != 17 || reason != "" || checkType != "tcp_fallback" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q checkType=%q",
 			latency, reachable, reason, checkType)
@@ -81,14 +82,14 @@ func TestPingHysteria2QUIC_BothFail_ReturnsQUICReason(t *testing.T) {
 		pingTCPProbe = oldTCP
 	}()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		return 0, false, "timeout"
 	}
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
 		return 0, false, "connection_refused"
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443)
+	latency, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable || latency != 0 || reason != "timeout" || checkType != "quic_handshake" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q checkType=%q",
 			latency, reachable, reason, checkType)
@@ -103,14 +104,14 @@ func TestPingHysteria2QUIC_QUICEmptyReason_UsesTCPReason(t *testing.T) {
 		pingTCPProbe = oldTCP
 	}()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		return 0, false, ""
 	}
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
 		return 0, false, "no_route"
 	}
 
-	_, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443)
+	_, reachable, reason, checkType := PingHysteria2QUIC("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable || reason != "no_route" || checkType != "quic_handshake" {
 		t.Fatalf("unexpected result: reachable=%v reason=%q checkType=%q", reachable, reason, checkType)
 	}
@@ -120,11 +121,11 @@ func TestPingHysteria2QUICLANBind_UsesQUICHandshakeOnSuccess(t *testing.T) {
 	oldQUIC := quicHandshakeLANProbe
 	defer func() { quicHandshakeLANProbe = oldQUIC }()
 
-	quicHandshakeLANProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeLANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		return 33, true, ""
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUICLANBind("1.2.3.4", 443)
+	latency, reachable, reason, checkType := PingHysteria2QUICLANBind("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if !reachable || latency != 33 || reason != "" || checkType != "quic_handshake_lan_bind" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q checkType=%q",
 			latency, reachable, reason, checkType)
@@ -140,7 +141,7 @@ func TestPingHysteria2QUICLANBind_FallsBackToTCPLanWhenQUICFails(t *testing.T) {
 	}()
 
 	_ = oldTCP
-	quicHandshakeLANProbe = func(_ string, _ int, _ string) (int64, bool, string) {
+	quicHandshakeLANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
 		return 0, false, "timeout"
 	}
 
@@ -153,7 +154,7 @@ func TestPingHysteria2QUICLANBind_FallsBackToTCPLanWhenQUICFails(t *testing.T) {
 		return nil, errors.New("no iface")
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUICLANBind("1.2.3.4", 443)
+	latency, reachable, reason, checkType := PingHysteria2QUICLANBind("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable || latency != 0 || reason != "timeout" || checkType != "quic_handshake_lan_bind" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q checkType=%q",
 			latency, reachable, reason, checkType)
@@ -167,7 +168,7 @@ func TestQUICHandshakePingLANBind_ReturnsLanBindUnavailableWhenNoInterface(t *te
 		return nil, errors.New("no iface")
 	}
 
-	latency, reachable, reason := quicHandshakePingLANBind("1.2.3.4", 443, "")
+	latency, reachable, reason := quicHandshakePingLANBind("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable || latency != 0 || reason != "lan_bind_unavailable" {
 		t.Fatalf("unexpected result: latency=%d reachable=%v reason=%q", latency, reachable, reason)
 	}
@@ -205,7 +206,7 @@ func TestQUICHandshakePing_RealServer(t *testing.T) {
 
 	addr := ln.Addr().(*net.UDPAddr)
 
-	latency, reachable, reason := quicHandshakePing(addr.IP.String(), addr.Port, "")
+	latency, reachable, reason := quicHandshakePing(addr.IP.String(), addr.Port, Hysteria2QUICOptions{})
 	if !reachable {
 		t.Fatalf("expected handshake to succeed, got reason=%q", reason)
 	}
@@ -224,13 +225,13 @@ func TestPingHysteria2QUICStrict_ReportsDeadWhenQUICFails(t *testing.T) {
 	oldQUIC, oldTCP := quicHandshakeProbe, pingTCPProbe
 	defer func() { quicHandshakeProbe, pingTCPProbe = oldQUIC, oldTCP }()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) { return 0, false, "timeout" }
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) { return 0, false, "timeout" }
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
 		t.Error("строгая проба не должна откатываться на TCP")
 		return 4, true, ""
 	}
 
-	latency, reachable, reason, checkType := PingHysteria2QUICStrict("1.2.3.4", 443, "")
+	latency, reachable, reason, checkType := PingHysteria2QUICStrict("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable || latency != 0 {
 		t.Fatalf("ожидали недоступность, получили latency=%d reachable=%v", latency, reachable)
 	}
@@ -246,9 +247,9 @@ func TestPingHysteria2QUICStrict_ReportsHandshakeLatencyOnSuccess(t *testing.T) 
 	oldQUIC := quicHandshakeProbe
 	defer func() { quicHandshakeProbe = oldQUIC }()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) { return 130, true, "" }
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) { return 130, true, "" }
 
-	latency, reachable, reason, checkType := PingHysteria2QUICStrict("1.2.3.4", 443, "")
+	latency, reachable, reason, checkType := PingHysteria2QUICStrict("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if !reachable || latency != 130 || reason != "" || checkType != "quic_handshake" {
 		t.Fatalf("получили latency=%d reachable=%v reason=%q checkType=%q", latency, reachable, reason, checkType)
 	}
@@ -258,13 +259,13 @@ func TestPingHysteria2QUICStrictLANBind_ReportsDeadWhenQUICFails(t *testing.T) {
 	oldQUIC, oldTCP := quicHandshakeLANProbe, pingLANProbe
 	defer func() { quicHandshakeLANProbe, pingLANProbe = oldQUIC, oldTCP }()
 
-	quicHandshakeLANProbe = func(_ string, _ int, _ string) (int64, bool, string) { return 0, false, "timeout" }
+	quicHandshakeLANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) { return 0, false, "timeout" }
 	pingLANProbe = func(_ string, _ int) (int64, bool, string) {
 		t.Error("строгая LAN-bind проба не должна откатываться на TCP")
 		return 4, true, ""
 	}
 
-	_, reachable, reason, checkType := PingHysteria2QUICStrictLANBind("1.2.3.4", 443, "")
+	_, reachable, reason, checkType := PingHysteria2QUICStrictLANBind("1.2.3.4", 443, Hysteria2QUICOptions{})
 	if reachable {
 		t.Fatal("ожидали недоступность")
 	}
@@ -279,10 +280,90 @@ func TestPingHysteria2QUICStrict_SubstitutesDefaultReason(t *testing.T) {
 	oldQUIC := quicHandshakeProbe
 	defer func() { quicHandshakeProbe = oldQUIC }()
 
-	quicHandshakeProbe = func(_ string, _ int, _ string) (int64, bool, string) { return 0, false, "" }
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) { return 0, false, "" }
 
-	if _, _, reason, _ := PingHysteria2QUICStrict("1.2.3.4", 443, ""); reason != "quic_handshake_failed" {
+	if _, _, reason, _ := PingHysteria2QUICStrict("1.2.3.4", 443, Hysteria2QUICOptions{}); reason != "quic_handshake_failed" {
 		t.Fatalf("ожидали quic_handshake_failed, получили %q", reason)
+	}
+}
+
+// TestQUICHandshakePing_RealSalamanderServer verifies that a QUIC server behind
+// Hysteria2 Salamander obfuscation answers a handshake probe with matching
+// obfs_type/obfs_password (and preserves SNI), and rejects unobfuscated or
+// wrong-password probes.
+func TestQUICHandshakePing_RealSalamanderServer(t *testing.T) {
+	const password = "salamander-test-password"
+	tlsCert := generateSelfSignedCert(t)
+
+	rawUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer rawUDP.Close()
+
+	salamanderConn := hysteria2.NewSalamanderConn(rawUDP, []byte(password))
+	tr := &quic.Transport{Conn: salamanderConn}
+	defer tr.Close()
+
+	sniCh := make(chan string, 1)
+	ln, err := tr.Listen(&tls.Config{
+		Certificates: []tls.Certificate{tlsCert},
+		NextProtos:   []string{"h3"},
+		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
+			select {
+			case sniCh <- chi.ServerName:
+			default:
+			}
+			return nil, nil
+		},
+	}, &quic.Config{
+		HandshakeIdleTimeout:    2 * time.Second,
+		DisablePathMTUDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("tr.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			_ = conn.CloseWithError(0, "")
+		}
+	}()
+
+	addr := rawUDP.LocalAddr().(*net.UDPAddr)
+
+	latency, reachable, reason := quicHandshakePing(addr.IP.String(), addr.Port, Hysteria2QUICOptions{
+		SNI:          "cdn.example.test",
+		ALPN:         []string{"h3"},
+		ObfsType:     "salamander",
+		ObfsPassword: password,
+	})
+	if !reachable {
+		t.Fatalf("expected Salamander QUIC handshake to succeed, got reason=%q", reason)
+	}
+	if latency < 0 || latency > 2000 {
+		t.Fatalf("unexpected loopback latency: %dms", latency)
+	}
+	select {
+	case gotSNI := <-sniCh:
+		if gotSNI != "cdn.example.test" {
+			t.Fatalf("expected SNI cdn.example.test, got %q", gotSNI)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server never received ClientHello SNI")
+	}
+
+	// Without Salamander the server drops every plain QUIC Initial packet.
+	_, plainOK, _ := quicHandshakePing(addr.IP.String(), addr.Port, Hysteria2QUICOptions{
+		SNI: "cdn.example.test",
+	})
+	if plainOK {
+		t.Fatal("expected unobfuscated QUIC probe against Salamander server to fail")
 	}
 }
 

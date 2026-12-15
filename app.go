@@ -161,6 +161,10 @@ type App struct {
 	updateMu     sync.Mutex
 	updateCancel context.CancelFunc
 
+	routingCompileMu  sync.Mutex
+	routingCompileGen map[string]uint64
+	routingCompileWG  sync.WaitGroup
+
 	// dataDirOverride, when non-empty, replaces getUserDataPath() as the
 	// routing-list cache directory. Production leaves it empty (so caches land
 	// in system.UserDataDir(), exactly where the engine's buildRoute stats
@@ -2249,6 +2253,7 @@ func inlineSmallImageFromURL(client *http.Client, imageURL string, referer strin
 	// would just dangle in the OS FD table until GC eventually finalised it.
 	transport := &http.Transport{
 		DialContext:           safeImageDialer().DialContext,
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 6 * time.Second,
 		DisableKeepAlives:     true,
@@ -2499,6 +2504,10 @@ type subscriptionFetch struct {
 }
 
 func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subscriptionFetch, error) {
+	return a.fetchSubscriptionFromURLWithOptions(subURL, allowInsecure, false)
+}
+
+func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure bool, skipIcon bool) (subscriptionFetch, error) {
 	if resolved, err := resolveEncryptedSubscriptionURL(subURL); err != nil {
 		return subscriptionFetch{}, err
 	} else if resolved != "" {
@@ -2565,7 +2574,9 @@ func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subsc
 
 		out.ProfileTitle = parseSubscriptionHeaderText(resp.Header.Get("Profile-Title"))
 		out.Upload, out.Download, out.Total, out.ExpireUnix = parseSubscriptionUserInfoHeader(resp.Header.Get("Subscription-Userinfo"))
-		out.IconURL = resolveSubscriptionIcon(client, subURL, resp.Header)
+		if !skipIcon {
+			out.IconURL = resolveSubscriptionIcon(client, subURL, resp.Header)
+		}
 		out.SupportURL = subscriptionSupportURL(subURL, resp.Header)
 		routingListsHeader := resp.Header.Get("Routing-Lists")
 		if prof, off, rerr := proxy.ParseRoutingHeader(resp.Header.Get("Routing")); rerr != nil {
@@ -2582,7 +2593,7 @@ func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subsc
 		out.RoutingLists = proxy.ExtractSubscriptionRoutingLists(routingListsHeader, bodyStr)
 		out.Embedded = proxy.ExtractEmbeddedRoutingLists(bodyStr)
 
-		if out.IconURL == "" && strings.Contains(bodyStr, "<link") {
+		if !skipIcon && out.IconURL == "" && strings.Contains(bodyStr, "<link") {
 			if fromBody := pickIconFromSubscriptionHTML(client, subURL, bodyStr); fromBody != "" {
 				out.IconURL = fromBody
 			}
@@ -2725,7 +2736,7 @@ func (a *App) fetchSubscriptionFromURL(subURL string, allowInsecure bool) (subsc
 // ErrInsecureSubscription. The frontend should call this with false first
 // and re-call with true only after surfacing the warning to the user.
 func (a *App) FetchSubscription(subURL string, allowInsecure bool) (SubscriptionPreview, error) {
-	res, err := a.fetchSubscriptionFromURL(subURL, allowInsecure)
+	res, err := a.fetchSubscriptionFromURLWithOptions(subURL, allowInsecure, true)
 	return SubscriptionPreview{Proxies: res.Entries, RoutingLists: subscriptionRoutingDeclarations(res)}, err
 }
 
@@ -2744,12 +2755,12 @@ func (a *App) ParseSubscriptionText(text string) (SubscriptionPreview, error) {
 	text = strings.TrimSpace(text)
 	lower := strings.ToLower(text)
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		res, ferr := a.fetchSubscriptionFromURL(text, false)
+		res, ferr := a.fetchSubscriptionFromURLWithOptions(text, false, true)
 		return SubscriptionPreview{Proxies: res.Entries, RoutingLists: subscriptionRoutingDeclarations(res)}, ferr
 	}
 	if proxy.IsEncryptedSubscription(text) {
 		if resolved, err := resolveEncryptedSubscriptionURL(text); err == nil && resolved != "" {
-			res, ferr := a.fetchSubscriptionFromURL(resolved, false)
+			res, ferr := a.fetchSubscriptionFromURLWithOptions(resolved, false, true)
 			return SubscriptionPreview{Proxies: res.Entries, RoutingLists: subscriptionRoutingDeclarations(res)}, ferr
 		}
 	}
@@ -2786,7 +2797,11 @@ func (a *App) RefreshSubscription(subID string) ([]config.ProxyEntry, error) {
 	// they accepted plaintext at AddSubscription time, refresh keeps using
 	// http; if not, an http URL refresh will fail with ErrInsecureSubscription
 	// and the UI must re-prompt before retrying.
-	res, err := a.fetchSubscriptionFromURL(sub.URL, sub.AllowInsecure)
+	// Skip re-downloading the subscription icon when we already have an inlined
+	// data URL stored: avoids an extra network roundtrip (and potential timeout)
+	// on every refresh.
+	skipIcon := strings.HasPrefix(strings.TrimSpace(sub.IconURL), "data:image/")
+	res, err := a.fetchSubscriptionFromURLWithOptions(sub.URL, sub.AllowInsecure, skipIcon)
 	if err != nil {
 		return nil, fmt.Errorf("refreshing subscription %s: %w", sub.Name, err)
 	}

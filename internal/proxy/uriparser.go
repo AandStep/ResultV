@@ -1962,68 +1962,6 @@ func truncate(s string, n int) string {
 	return s[:n] + "..."
 }
 
-const riMin, riMax = '\U0001F1E6', '\U0001F1FF'
-
-func countryFromLeadingFlagEmoji(displayName string) string {
-	displayName = strings.TrimSpace(displayName)
-	if displayName == "" {
-		return ""
-	}
-	r, w := utf8.DecodeRuneInString(displayName)
-	if r == utf8.RuneError || w == 0 {
-		return ""
-	}
-	r2, w2 := utf8.DecodeRuneInString(displayName[w:])
-	if r2 == utf8.RuneError || w2 == 0 {
-		return ""
-	}
-	if r >= riMin && r <= riMax && r2 >= riMin && r2 <= riMax {
-		c1 := byte(r - riMin + 'a')
-		c2 := byte(r2 - riMin + 'a')
-		if c1 >= 'a' && c1 <= 'z' && c2 >= 'a' && c2 <= 'z' {
-			return string([]byte{c1, c2})
-		}
-	}
-	return ""
-}
-
-
-func countryHintFromHostname(hostname string) string {
-	hostname = strings.ToLower(strings.TrimSpace(hostname))
-	if hostname == "" || strings.HasPrefix(hostname, "[") {
-		return ""
-	}
-	dot := strings.IndexByte(hostname, '.')
-	if dot <= 0 {
-		return ""
-	}
-	first := hostname[:dot]
-	if len(first) == 2 && first[0] >= 'a' && first[0] <= 'z' && first[1] >= 'a' && first[1] <= 'z' {
-		return first
-	}
-	if len(first) >= 3 && first[0] >= 'a' && first[0] <= 'z' && first[1] >= 'a' && first[1] <= 'z' {
-		suffix := first[2:]
-		allNum := true
-		for i := 0; i < len(suffix); i++ {
-			if suffix[i] < '0' || suffix[i] > '9' {
-				allNum = false
-				break
-			}
-		}
-		if allNum {
-			return first[:2]
-		}
-	}
-	return ""
-}
-
-func countryFromNameAndHost(displayName, hostname string) string {
-	if c := countryFromLeadingFlagEmoji(displayName); c != "" {
-		return c
-	}
-	return countryHintFromHostname(hostname)
-}
-
 // StripLeadingFlagEmoji splits "🇷🇺 impVPN Auto" into ("🇷🇺", "impVPN Auto").
 // Returns ("", s) when the string does not start with a regional-indicator pair.
 func StripLeadingFlagEmoji(s string) (emoji, rest string) {
