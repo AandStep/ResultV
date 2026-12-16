@@ -240,6 +240,9 @@ func validateProtocolRequiredFields(proxyCfg ProxyConfig) error {
 		if strings.TrimSpace(getStringField(extra, "password", strings.TrimSpace(proxyCfg.Password))) == "" {
 			return fmt.Errorf("hysteria2 requires password")
 		}
+		if proxyCfg.Port <= 0 && len(hysteriaServerPortsFromExtra(extra)) == 0 {
+			return fmt.Errorf("hysteria2 requires port or server_ports")
+		}
 	case "NAIVEPROXY", "NAIVE":
 		if strings.TrimSpace(proxyCfg.IP) == "" || proxyCfg.Port <= 0 {
 			return fmt.Errorf("naiveproxy requires host and port")

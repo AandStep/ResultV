@@ -557,89 +557,7 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 			Extra:    extraJSON,
 		}, host != "" && port > 0
 	case "hysteria", "hysteria2", "hy2":
-		host := asString(settings["address"])
-		port := asInt(settings["port"])
-
-		var auth string
-		var upMbps, downMbps int
-		if hySettings, ok := asMap(stream["hysteriaSettings"]); ok {
-			auth = asString(hySettings["auth"])
-			upMbps = firstPositiveMbps(hySettings, "up_mbps", "upMbps", "up")
-			downMbps = firstPositiveMbps(hySettings, "down_mbps", "downMbps", "down")
-			if bw, ok := asMap(hySettings["bandwidth"]); ok {
-				if upMbps == 0 {
-					upMbps = firstPositiveMbps(bw, "up_mbps", "upMbps", "up")
-				}
-				if downMbps == 0 {
-					downMbps = firstPositiveMbps(bw, "down_mbps", "downMbps", "down")
-				}
-			}
-		}
-		if upMbps == 0 {
-			upMbps = firstPositiveMbps(settings, "up_mbps", "upMbps", "up")
-		}
-		if downMbps == 0 {
-			downMbps = firstPositiveMbps(settings, "down_mbps", "downMbps", "down")
-		}
-
-		if name == "" {
-			name = "HYSTERIA2"
-		}
-
-		extra := map[string]interface{}{}
-		extra["password"] = auth
-		if upMbps > 0 {
-			extra["up_mbps"] = upMbps
-		}
-		if downMbps > 0 {
-			extra["down_mbps"] = downMbps
-		}
-
-		finalMask, ok := asMap(stream["finalmask"])
-		if !ok {
-			finalMask, _ = asMap(stream["finalMask"])
-		}
-		// Standard Hysteria2 Salamander maps to the core's own UDP
-		// obfuscator. A mask chain or Gecko packet sizing is a different
-		// configuration and cannot be represented by this mapping.
-		if masks, ok := asSlice(finalMask["udp"]); ok && len(masks) == 1 {
-			mask, _ := asMap(masks[0])
-			settings, _ := asMap(mask["settings"])
-			if password := asString(settings["password"]); mask["type"] == "salamander" &&
-				password != "" && asString(settings["packetSize"]) == "" {
-				extra["obfs_type"] = "salamander"
-				extra["obfs_password"] = password
-			}
-		}
-		quicParams, _ := asMap(finalMask["quicParams"])
-		udpHop, _ := asMap(quicParams["udpHop"])
-		if ports := asString(udpHop["ports"]); ports != "" {
-			extra["mport"] = ports
-			extra["hop_interval"] = asString(udpHop["interval"])
-		}
-
-		if tls, ok := asMap(stream["tlsSettings"]); ok {
-			if sni := asString(tls["serverName"]); sni != "" {
-				extra["sni"] = sni
-			}
-			if fp := asString(tls["fingerprint"]); fp != "" {
-				extra["fp"] = fp
-			}
-			if alpn, ok := asSlice(tls["alpn"]); ok && len(alpn) > 0 {
-				extra["alpn"] = asString(alpn[0])
-			}
-		}
-
-		extraJSON, _ := json.Marshal(extra)
-		return config.ProxyEntry{
-			IP:       host,
-			Port:     port,
-			Type:     "HYSTERIA2",
-			Name:     name,
-			Password: auth,
-			Country:  countryFromNameAndHost(name, host),
-			Extra:    extraJSON,
-		}, host != "" && port > 0
+		return parseJSONHysteria2Outbound(outbound, settings, stream, name)
 	case "wireguard", "amneziawg":
 		return parseJSONWireGuardOutbound(outbound, settings, name, protocol)
 	case "naive":
@@ -1579,33 +1497,390 @@ func parseNaiveURI(uri string) (config.ProxyEntry, error) {
 	}, nil
 }
 
+func normalizeHysteria2ObfsType(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "none", "off", "disabled":
+		return ""
+	default:
+		return v
+	}
+}
+
+func firstValidHysteriaPort(spec string) int {
+	for _, part := range strings.Split(spec, ",") {
+		lo, _, ok := parsePortRangeSpec(part)
+		if ok && lo > 0 {
+			return lo
+		}
+	}
+	return 0
+}
+
+func splitHysteria2AuthorityPortSpec(normalized string) (rewrittenURI, authorityMport string) {
+	const prefix = "hy2://"
+	if !strings.HasPrefix(normalized, prefix) {
+		return normalized, ""
+	}
+	rest := normalized[len(prefix):]
+	end := strings.IndexAny(rest, "/?#")
+	authPart := rest
+	tail := ""
+	if end >= 0 {
+		authPart = rest[:end]
+		tail = rest[end:]
+	}
+	at := strings.LastIndexByte(authPart, '@')
+	userinfo := ""
+	hostport := authPart
+	if at >= 0 {
+		userinfo = authPart[:at+1]
+		hostport = authPart[at+1:]
+	}
+
+	var hostPart, portSpec string
+	if strings.HasPrefix(hostport, "[") {
+		closeIdx := strings.IndexByte(hostport, ']')
+		if closeIdx < 0 {
+			return normalized, ""
+		}
+		hostPart = hostport[:closeIdx+1]
+		after := hostport[closeIdx+1:]
+		if strings.HasPrefix(after, ":") {
+			portSpec = after[1:]
+		}
+	} else if colon := strings.IndexByte(hostport, ':'); colon >= 0 {
+		hostPart = hostport[:colon]
+		portSpec = hostport[colon+1:]
+	} else {
+		return normalized, ""
+	}
+
+	if !strings.ContainsAny(portSpec, "-,") {
+		return normalized, ""
+	}
+	firstPort := firstValidHysteriaPort(portSpec)
+	if firstPort <= 0 {
+		return normalized, ""
+	}
+	return prefix + userinfo + hostPart + ":" + strconv.Itoa(firstPort) + tail, portSpec
+}
+
+func joinJSONStringList(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	arr, ok := asSlice(v)
+	if !ok || len(arr) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, item := range arr {
+		if s := asString(item); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseJSONBoolField(v interface{}) (bool, bool) {
+	switch t := v.(type) {
+	case bool:
+		return t, true
+	case string:
+		if strings.TrimSpace(t) == "" {
+			return false, false
+		}
+		return parseBoolFlexible(t), true
+	case float64:
+		return t != 0, true
+	case int:
+		return t != 0, true
+	}
+	return false, false
+}
+
+func parseJSONHysteria2Outbound(outbound, settings, stream map[string]interface{}, name string) (config.ProxyEntry, bool) {
+	if name == "" {
+		name = "HYSTERIA2"
+	}
+
+	// sing-box-style Hysteria2 outbound
+	if host := asString(outbound["server"]); host != "" {
+		port := asInt(outbound["server_port"])
+		auth := asString(outbound["password"])
+		extra := map[string]interface{}{
+			"password": auth,
+		}
+		if upMbps := firstPositiveMbps(outbound, "up_mbps", "upMbps", "up"); upMbps > 0 {
+			extra["up_mbps"] = upMbps
+		}
+		if downMbps := firstPositiveMbps(outbound, "down_mbps", "downMbps", "down"); downMbps > 0 {
+			extra["down_mbps"] = downMbps
+		}
+		var serverPortsSpec string
+		if rawPorts, ok := outbound["server_ports"]; ok && rawPorts != nil {
+			switch p := rawPorts.(type) {
+			case []interface{}:
+				var specs []string
+				for _, item := range p {
+					if s := asString(item); s != "" {
+						specs = append(specs, s)
+					}
+				}
+				if len(specs) > 0 {
+					extra["server_ports"] = p
+					serverPortsSpec = strings.Join(specs, ",")
+				}
+			case string:
+				if strings.TrimSpace(p) != "" {
+					extra["mport"] = strings.TrimSpace(p)
+					serverPortsSpec = strings.TrimSpace(p)
+				}
+			}
+		}
+		if hop := firstNonEmpty(asString(outbound["hop_interval"]), asString(outbound["hopInterval"])); hop != "" {
+			extra["hop_interval"] = hop
+		}
+		if hopMax := firstNonEmpty(asString(outbound["hop_interval_max"]), asString(outbound["hopIntervalMax"])); hopMax != "" {
+			extra["hop_interval_max"] = hopMax
+		}
+		if idle := firstNonEmpty(asString(outbound["idle_timeout"]), asString(outbound["idleTimeout"])); idle != "" {
+			extra["idle_timeout"] = idle
+		}
+		if ka := firstNonEmpty(asString(outbound["keep_alive_period"]), asString(outbound["keepAlivePeriod"])); ka != "" {
+			extra["keep_alive_period"] = ka
+		}
+		if obfs, ok := asMap(outbound["obfs"]); ok {
+			obfsType := normalizeHysteria2ObfsType(asString(obfs["type"]))
+			obfsPass := asString(obfs["password"])
+			if (obfsType == "salamander" || obfsType == "gecko") && obfsPass != "" {
+				extra["obfs_type"] = obfsType
+				extra["obfs_password"] = obfsPass
+				if obfsType == "gecko" {
+					if minSz := asInt(obfs["min_packet_size"]); minSz > 0 {
+						extra["gecko_min_packet_size"] = minSz
+					}
+					if maxSz := asInt(obfs["max_packet_size"]); maxSz > 0 {
+						extra["gecko_max_packet_size"] = maxSz
+					}
+				}
+			}
+		}
+		if tlsObj, ok := asMap(outbound["tls"]); ok {
+			if sni := firstNonEmpty(asString(tlsObj["server_name"]), asString(tlsObj["serverName"]), asString(tlsObj["sni"])); sni != "" {
+				extra["sni"] = sni
+			}
+			if ins, ok := parseJSONBoolField(tlsObj["insecure"]); ok && ins {
+				extra["insecure"] = true
+			}
+			if alpn := joinJSONStringList(tlsObj["alpn"]); alpn != "" {
+				extra["alpn"] = alpn
+			}
+			if pin := firstNonEmpty(asString(tlsObj["pinnedPeerCertSha256"]), asString(tlsObj["pinSHA256"]), asString(tlsObj["pin_sha256"])); pin != "" {
+				extra["pinnedPeerCertSha256"] = pin
+			}
+			if rawPubKeys, ok := tlsObj["certificate_public_key_sha256"]; ok && rawPubKeys != nil {
+				extra["certificate_public_key_sha256"] = rawPubKeys
+			}
+		}
+		if port <= 0 {
+			if fp := firstValidHysteriaPort(serverPortsSpec); fp > 0 {
+				port = fp
+			} else {
+				port = 443
+			}
+		}
+		extraJSON, _ := json.Marshal(extra)
+		return config.ProxyEntry{
+			IP:       host,
+			Port:     port,
+			Type:     "HYSTERIA2",
+			Name:     name,
+			Password: auth,
+			Country:  countryFromNameAndHost(name, host),
+			Extra:    extraJSON,
+		}, host != "" && port > 0
+	}
+
+	// Xray-style Hysteria2 outbound
+	host := asString(settings["address"])
+	port := asInt(settings["port"])
+
+	var auth string
+	var upMbps, downMbps int
+	if hySettings, ok := asMap(stream["hysteriaSettings"]); ok {
+		auth = asString(hySettings["auth"])
+		upMbps = firstPositiveMbps(hySettings, "up_mbps", "upMbps", "up")
+		downMbps = firstPositiveMbps(hySettings, "down_mbps", "downMbps", "down")
+		if bw, ok := asMap(hySettings["bandwidth"]); ok {
+			if upMbps == 0 {
+				upMbps = firstPositiveMbps(bw, "up_mbps", "upMbps", "up")
+			}
+			if downMbps == 0 {
+				downMbps = firstPositiveMbps(bw, "down_mbps", "downMbps", "down")
+			}
+		}
+	}
+	if auth == "" {
+		auth = firstNonEmpty(asString(settings["auth"]), asString(settings["password"]))
+	}
+	if upMbps == 0 {
+		upMbps = firstPositiveMbps(settings, "up_mbps", "upMbps", "up")
+	}
+	if downMbps == 0 {
+		downMbps = firstPositiveMbps(settings, "down_mbps", "downMbps", "down")
+	}
+
+	extra := map[string]interface{}{}
+	extra["password"] = auth
+	if upMbps > 0 {
+		extra["up_mbps"] = upMbps
+	}
+	if downMbps > 0 {
+		extra["down_mbps"] = downMbps
+	}
+
+	finalMask, ok := asMap(stream["finalmask"])
+	if !ok {
+		finalMask, _ = asMap(stream["finalMask"])
+	}
+	if masks, ok := asSlice(finalMask["udp"]); ok && len(masks) == 1 {
+		mask, _ := asMap(masks[0])
+		maskSettings, _ := asMap(mask["settings"])
+		maskType := normalizeHysteria2ObfsType(asString(mask["type"]))
+		password := asString(maskSettings["password"])
+		if maskType == "salamander" && password != "" && asString(maskSettings["packetSize"]) == "" {
+			extra["obfs_type"] = "salamander"
+			extra["obfs_password"] = password
+		} else if maskType == "gecko" && password != "" {
+			extra["obfs_type"] = "gecko"
+			extra["obfs_password"] = password
+			if minSz := asInt(maskSettings["minPacketSize"]); minSz > 0 {
+				extra["gecko_min_packet_size"] = minSz
+			} else if minSz := asInt(maskSettings["min_packet_size"]); minSz > 0 {
+				extra["gecko_min_packet_size"] = minSz
+			}
+			if maxSz := asInt(maskSettings["maxPacketSize"]); maxSz > 0 {
+				extra["gecko_max_packet_size"] = maxSz
+			} else if maxSz := asInt(maskSettings["max_packet_size"]); maxSz > 0 {
+				extra["gecko_max_packet_size"] = maxSz
+			}
+		}
+	}
+	quicParams, _ := asMap(finalMask["quicParams"])
+	udpHop, _ := asMap(quicParams["udpHop"])
+	if ports := asString(udpHop["ports"]); ports != "" {
+		extra["mport"] = ports
+		extra["hop_interval"] = asString(udpHop["interval"])
+		if port <= 0 {
+			if fp := firstValidHysteriaPort(ports); fp > 0 {
+				port = fp
+			}
+		}
+	}
+
+	if tls, ok := asMap(stream["tlsSettings"]); ok {
+		if sni := asString(tls["serverName"]); sni != "" {
+			extra["sni"] = sni
+		}
+		if fp := asString(tls["fingerprint"]); fp != "" {
+			extra["fp"] = fp
+		}
+		if alpn := joinJSONStringList(tls["alpn"]); alpn != "" {
+			extra["alpn"] = alpn
+		}
+		if pin := firstNonEmpty(asString(tls["pinnedPeerCertSha256"]), asString(tls["pinSHA256"]), asString(tls["pin_sha256"])); pin != "" {
+			extra["pinnedPeerCertSha256"] = pin
+		}
+		if ins, ok := parseJSONBoolField(tls["allowInsecure"]); ok {
+			extra["insecure"] = ins
+		} else if ins, ok := parseJSONBoolField(tls["insecure"]); ok {
+			extra["insecure"] = ins
+		}
+	}
+
+	extraJSON, _ := json.Marshal(extra)
+	return config.ProxyEntry{
+		IP:       host,
+		Port:     port,
+		Type:     "HYSTERIA2",
+		Name:     name,
+		Password: auth,
+		Country:  countryFromNameAndHost(name, host),
+		Extra:    extraJSON,
+	}, host != "" && port > 0
+}
+
 func parseHysteria2URI(uri string) (config.ProxyEntry, error) {
 	normalized := uri
 	if strings.HasPrefix(normalized, "hysteria2://") {
 		normalized = strings.Replace(normalized, "hysteria2://", "hy2://", 1)
 	}
-	u, err := url.Parse(strings.Replace(normalized, "hy2://", "http://", 1))
+	rewritten, authorityMport := splitHysteria2AuthorityPortSpec(normalized)
+	u, err := url.Parse(strings.Replace(rewritten, "hy2://", "http://", 1))
 	if err != nil {
 		return config.ProxyEntry{}, fmt.Errorf("parsing Hysteria2 URI: %w", err)
 	}
 
 	port, _ := strconv.Atoi(u.Port())
+	if port <= 0 {
+		port = 443
+	}
 	name := "Hysteria2"
 	if u.Fragment != "" {
-		name, _ = url.PathUnescape(u.Fragment)
+		if unescaped, err := url.PathUnescape(u.Fragment); err == nil {
+			name = unescaped
+		} else {
+			name = u.Fragment
+		}
+	}
+
+	auth := ""
+	if u.User != nil {
+		auth = u.User.Username()
+		if pass, hasPass := u.User.Password(); hasPass {
+			auth = auth + ":" + pass
+		}
 	}
 
 	params := u.Query()
-	insecure := parseBoolFlexible(params.Get("insecure"))
+	insecure := parseBoolFlexible(firstNonEmpty(
+		params.Get("insecure"),
+		params.Get("allowInsecure"),
+		params.Get("allow_insecure"),
+	))
+	obfsType := normalizeHysteria2ObfsType(params.Get("obfs"))
+	obfsPassword := firstNonEmpty(
+		params.Get("obfs-password"),
+		params.Get("obfs_password"),
+		params.Get("obfsPassword"),
+	)
+	if obfsType == "" {
+		obfsPassword = ""
+	}
 	extra := map[string]interface{}{
-		"password":      u.User.Username(),
-		"sni":           params.Get("sni"),
+		"password": auth,
+		"sni": firstNonEmpty(
+			params.Get("sni"),
+			params.Get("peer"),
+			params.Get("serverName"),
+			params.Get("server_name"),
+		),
 		"alpn":          params.Get("alpn"),
 		"insecure":      insecure,
-		"obfs_type":     params.Get("obfs"),
-		"obfs_password": params.Get("obfs-password"),
-		"mport":         firstNonEmpty(params.Get("mport"), params.Get("ports")),
-		"hop_interval":  firstNonEmpty(params.Get("hop-interval"), params.Get("hopInterval")),
+		"obfs_type":     obfsType,
+		"obfs_password": obfsPassword,
+		"mport":         firstNonEmpty(params.Get("mport"), params.Get("ports"), authorityMport),
+		"hop_interval":  firstNonEmpty(params.Get("hop-interval"), params.Get("hop_interval"), params.Get("hopInterval")),
+	}
+	if pin := firstNonEmpty(
+		params.Get("pinSHA256"),
+		params.Get("pinsha256"),
+		params.Get("pin_sha256"),
+		params.Get("pinnedPeerCertSha256"),
+	); pin != "" {
+		extra["pinnedPeerCertSha256"] = pin
 	}
 	if upMbps := parseHysteriaMbps(firstNonEmpty(params.Get("upmbps"), params.Get("up_mbps"), params.Get("up"))); upMbps > 0 {
 		extra["up_mbps"] = upMbps
@@ -1617,12 +1892,13 @@ func parseHysteria2URI(uri string) (config.ProxyEntry, error) {
 	extraJSON, _ := json.Marshal(extra)
 	host := u.Hostname()
 	return config.ProxyEntry{
-		IP:      host,
-		Port:    port,
-		Type:    "HYSTERIA2",
-		Name:    name,
-		Country: countryFromNameAndHost(name, host),
-		Extra:   extraJSON,
+		IP:       host,
+		Port:     port,
+		Type:     "HYSTERIA2",
+		Name:     name,
+		Password: auth,
+		Country:  countryFromNameAndHost(name, host),
+		Extra:    extraJSON,
 	}, nil
 }
 

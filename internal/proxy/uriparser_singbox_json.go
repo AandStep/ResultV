@@ -36,7 +36,7 @@ import "strings"
 // The returned map is a copy — the caller's object is left alone.
 func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) map[string]interface{} {
 	switch protocol {
-	case "vless", "vmess", "trojan", "shadowsocks", "ss", "hysteria", "hysteria2", "hy2":
+	case "vless", "vmess", "trojan", "shadowsocks", "ss":
 	default:
 		return outbound
 	}
@@ -83,9 +83,6 @@ func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) 
 			"password": asString(outbound["password"]),
 			"method":   asString(outbound["method"]),
 		}}
-	default: // hysteria family
-		settings["address"] = host
-		settings["port"] = port
 	}
 
 	out := make(map[string]interface{}, len(outbound)+2)
@@ -183,15 +180,6 @@ func singBoxStreamSettings(protocol string, outbound map[string]interface{}) map
 			} else {
 				stream["security"] = "tls"
 			}
-		}
-	}
-
-	switch protocol {
-	case "hysteria", "hysteria2", "hy2":
-		// The xray branch reads the auth string out of hysteriaSettings;
-		// sing-box calls it `password` and keeps it at the root.
-		if pw := asString(outbound["password"]); pw != "" {
-			stream["hysteriaSettings"] = map[string]interface{}{"auth": pw}
 		}
 	}
 

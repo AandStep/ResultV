@@ -113,3 +113,61 @@ func TestBuildProxyOutboundHysteria2_ShortHandshakeTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildProxyOutboundHysteria2_ObfsSanitizationAndHopClamp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		extra    map[string]interface{}
+		wantObfs bool
+		wantType string
+		wantHop  string
+		wantMax  string
+	}{
+		{
+			name:     "obfs=none dropped",
+			extra:    map[string]interface{}{"password": "pw", "obfs_type": "none", "obfs_password": "ignored"},
+			wantObfs: false,
+		},
+		{
+			name:     "obfs without password dropped so core does not abort",
+			extra:    map[string]interface{}{"password": "pw", "obfs_type": "salamander"},
+			wantObfs: false,
+		},
+		{
+			name:     "mixed-case Salamander normalized",
+			extra:    map[string]interface{}{"password": "pw", "obfs_type": "Salamander", "obfs_password": "ok"},
+			wantObfs: true,
+			wantType: "salamander",
+		},
+		{
+			name:     "sub-5s single hop clamped to 5s",
+			extra:    map[string]interface{}{"password": "pw", "hop_interval": "2s"},
+			wantObfs: false,
+			wantHop:  "5s",
+		},
+		{
+			name:     "sub-5s range both ends clamped to 5s",
+			extra:    map[string]interface{}{"password": "pw", "hop_interval": "2-4"},
+			wantObfs: false,
+			wantHop:  "5s",
+			wantMax:  "5s",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extraRaw, _ := json.Marshal(tc.extra)
+			cfg := ProxyConfig{IP: "hy.example.com", Port: 443, Type: "HYSTERIA2", Extra: extraRaw}
+			out := buildProxyOutbound(cfg)
+			if tc.wantObfs {
+				if out.Obfs == nil || out.Obfs.Type != tc.wantType {
+					t.Fatalf("Obfs = %+v, want type %q", out.Obfs, tc.wantType)
+				}
+			} else if out.Obfs != nil {
+				t.Fatalf("expected nil Obfs, got %+v", out.Obfs)
+			}
+			if out.HopInterval != tc.wantHop || out.HopIntervalMax != tc.wantMax {
+				t.Fatalf("HopInterval/Max = %q/%q, want %q/%q", out.HopInterval, out.HopIntervalMax, tc.wantHop, tc.wantMax)
+			}
+			assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: cfg, Mode: ProxyModeTunnel}))
+		})
+	}
+}
