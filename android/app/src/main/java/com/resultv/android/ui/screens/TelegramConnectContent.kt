@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -48,23 +47,20 @@ internal fun TelegramConnectContent(telegram: TelegramConnectViewModel, state: T
     } else {
         val language = LocalConfiguration.current.locales[0].language
         val browser = LocalUriHandler.current
-        val icon = painterResource(R.drawable.ic_telegram)
-        // The desktop BuyPage pairs the icon-only green sign-in button with the bot action.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.nest3)) {
             RvKitButton(
                 label = stringResource(R.string.telegram_sign_in),
                 onClick = { telegram.start(language) },
-                modifier = Modifier.width(52.dp),
+                modifier = Modifier.fillMaxWidth(),
                 variant = RvButtonVariant.Green,
                 enabled = !state.connecting,
-                icon = icon,
-                iconOnly = true,
+                icon = painterResource(R.drawable.ic_connection),
             )
             RvKitButton(
                 label = stringResource(R.string.telegram_buy),
                 onClick = { runCatching { browser.openUri(TELEGRAM_BOT_URL) } },
-                modifier = Modifier.weight(1f),
-                icon = icon,
+                modifier = Modifier.fillMaxWidth(),
+                icon = painterResource(R.drawable.ic_telegram),
                 iconTint = RvColor.whiteA50,
             )
         }

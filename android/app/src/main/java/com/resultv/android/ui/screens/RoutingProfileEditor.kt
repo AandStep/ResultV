@@ -388,14 +388,15 @@ private fun GeoRow(label: String, value: String, onChange: (String) -> Unit) {
             textStyle = MonoText.copy(color = RvColor.whiteA80),
             cursorBrush = SolidColor(RvColor.whiteA50),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth().height(40.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
             decorationBox = { inner ->
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
                         .clip(shape)
                         .background(RvColor.DarkGrey)
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (value.isEmpty()) Text("https://example.com", style = MonoText, color = RvColor.whiteA20)

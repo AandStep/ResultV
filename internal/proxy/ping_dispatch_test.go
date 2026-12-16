@@ -132,7 +132,7 @@ func TestPingNodeAutoKeepsProtocolProbes(t *testing.T) {
 	origTCP, origH2 := pingTCPProbe, pingHysteria2Probe
 	defer func() { pingTCPProbe, pingHysteria2Probe = origTCP, origH2 }()
 	pingTCPProbe = func(string, int) (int64, bool, string) { return 11, true, "" }
-	pingHysteria2Probe = func(string, int) (int64, bool, string, string) { return 22, true, "", "quic" }
+	pingHysteria2Probe = func(string, int, Hysteria2QUICOptions) (int64, bool, string, string) { return 22, true, "", "quic" }
 
 	if ms, _, _, checkType := PingNode(pingDispatchEntry(t, "VLESS"), PingOptions{}, true); ms != 11 || checkType != "tcp" {
 		t.Errorf("VLESS: %d, %q", ms, checkType)

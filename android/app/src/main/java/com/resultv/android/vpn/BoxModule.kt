@@ -63,6 +63,15 @@ object BoxModule {
      */
     @Volatile var filterProxyRunning: Boolean = false
 
+    /**
+     * True while an in-place [reload] is swapping the sing-box instance, and
+     * [lastReloadCompletedAtMs] marks when it finished. [KillSwitchWatchdog]
+     * reads both so the empty urlTest history emitted right after a reload is
+     * never misclassified as a dead server.
+     */
+    @Volatile var reloadInFlight: Boolean = false
+    @Volatile var lastReloadCompletedAtMs: Long = 0L
+
     // One warning per session: protect() is called per-socket and a broken
     // state would otherwise flood the user log.
     @Volatile var protectWarned: Boolean = false
@@ -110,6 +119,8 @@ object BoxModule {
         ensureSetup(service)
 
         protectWarned = false
+        reloadInFlight = false
+        lastReloadCompletedAtMs = 0L
 
         // Log the config SIZE only. With the Smart blocklist the config reaches
         // several MB; dumping it to logcat in ~3.5 KB chunks fired hundreds of
@@ -195,7 +206,13 @@ object BoxModule {
         
         Log.i(TAG, "reload config: ${configJson.length} chars")
 
-        server.startOrReloadService(configJson, OverrideOptions())
+        reloadInFlight = true
+        try {
+            server.startOrReloadService(configJson, OverrideOptions())
+        } finally {
+            reloadInFlight = false
+            lastReloadCompletedAtMs = System.currentTimeMillis()
+        }
         checkConfiguredExit(configJson)
         Log.i(TAG, "BoxModule reloaded")
         AppLog.info(R.string.log_engine_reloaded, source = EngineLog.ENGINE)
@@ -491,7 +508,7 @@ private class BoxPlatform(private val service: ResultVpnService) : PlatformInter
         )
     }
 
-    override fun useProcFS(): Boolean = false
+    override fun underAppStore(): Boolean = false
     override fun localDNSTransport(): LocalDNSTransport? = null
 
     /**

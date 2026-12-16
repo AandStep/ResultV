@@ -2,8 +2,8 @@
 <resources>
     <string name="telegram_title">Вход через Telegram</string>
     <string name="telegram_card_description">Импорт подписок ResultV</string>
-    <string name="telegram_description">Если подписка уже есть, нажмите зелёную иконку Telegram, чтобы добавить её. Подписку можно купить в нашем Telegram-боте.</string>
-    <string name="telegram_sign_in">Подключить подписку через Telegram</string>
+    <string name="telegram_description">Если вы уже купили подписку в ТГ-боте @result_vpn_bot, нажмите кнопку “Добавить из телеграм”, чтобы добавить подписку. Если у вас еще нет подписки, вы можете приобрести ее в нашем ТГ-боте по кнопке “Купить в телеграм”.</string>
+    <string name="telegram_sign_in">Добавить из телеграм</string>
     <string name="telegram_buy">Купить в телеграм</string>
     <string name="telegram_waiting">Продолжите подключение на сайте.</string>
     <string name="telegram_cancel_login">Отменить вход</string>

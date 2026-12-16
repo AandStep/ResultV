@@ -3,12 +3,8 @@ package com.resultv.android.ui.components
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,24 +89,13 @@ fun ProfileSortMenu(
                 modifier = Modifier.size(20.dp),
             )
         }
-        DropdownMenu(
+        val options = ProfileSortMode.entries.map { it to stringResource(it.labelRes) }
+        RvSortPopup(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-        ) {
-            ProfileSortMode.entries.forEach { entry ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(entry.labelRes),
-                            color = if (entry == mode) RvColor.successText else MaterialTheme.colorScheme.onBackground,
-                        )
-                    },
-                    onClick = {
-                        onModeChange(entry)
-                        expanded = false
-                    },
-                )
-            }
-        }
+            options = options,
+            selected = mode,
+            onSelect = onModeChange,
+        )
     }
 }

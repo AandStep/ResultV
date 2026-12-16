@@ -220,3 +220,35 @@ func TestCompileRoutingProfileExpandsGeoFromCache(t *testing.T) {
 		t.Error("правило поймало то, чего в категории нет")
 	}
 }
+
+func TestCompileRoutingProfileFallsBackToLatestCachedGeoFile(t *testing.T) {
+	dir := t.TempDir()
+	cachedURL := "https://old-cdn.example/geosite-old.dat"
+	cachePath := GeoCachePath(dir, geoKindSite, cachedURL)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blob := geoSiteListMsg(
+		geoSiteMsg("WHITELIST", geoDomainMsg(geoDomainDomain, "fallback.example", true)),
+	)
+	if err := os.WriteFile(cachePath, blob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Point to an unreachable loopback address (blocked by safeRoutingDialer) so
+	// fresh download fails immediately and ensureGeoFile must fall back to the
+	// newest valid cached geosite database.
+	p := config.RoutingProfile{
+		ID:         "geofallback",
+		Name:       "Geo Fallback",
+		ProxySites: []string{"geosite:whitelist"},
+		GeoSiteURL: "https://127.0.0.1/geosite-new.dat",
+	}
+	rep, err := CompileRoutingProfile(context.Background(), p, dir, false)
+	if err != nil {
+		t.Fatalf("CompileRoutingProfile fallback failed: %v", err)
+	}
+	if rep.Counts["proxy"] != 1 {
+		t.Fatalf("proxy count = %d, want 1 (unresolved=%v)", rep.Counts["proxy"], rep.Unresolved)
+	}
+}

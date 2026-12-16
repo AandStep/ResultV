@@ -98,7 +98,7 @@
     <string name="settings_group_network">Сеть</string>
     <string name="settings_group_network_desc">DNS, IPv6 и локальная сеть</string>
     <string name="settings_group_appearance">Оформление</string>
-    <string name="settings_group_appearance_desc">Язык и цветовая тема приложения</string>
+    <string name="settings_group_appearance_desc">Язык, тема и вид списка серверов</string>
 
     <string name="settings_dns_private_warning">Не работает? Отключите частный DNS в настройках сети Android.</string>
     <string name="settings_group_ping">Пинг</string>
@@ -123,6 +123,8 @@
     <string name="settings_appearance_language_title">Язык интерфейса</string>
     <string name="settings_appearance_theme_title">Тема оформления</string>
     <string name="settings_appearance_theme_desc">Светлое или тёмное оформление</string>
+    <string name="settings_appearance_compact_title">Компактный список серверов</string>
+    <string name="settings_appearance_compact_desc">Уменьшенные строки серверов на главной и в списке</string>
     <string name="settings_theme_dark">Тёмная</string>
     <string name="settings_theme_light">Светлая</string>
     <string name="settings_theme_system">Как в системе</string>
@@ -336,7 +338,7 @@
     <string name="settings_group_logs_items">• События подключения и приложения</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>
     <string name="settings_privacy_policy_items">• Какие данные покидают устройство и куда</string>
-    <string name="settings_group_appearance_items">• Язык интерфейса  • Тема оформления</string>
+    <string name="settings_group_appearance_items">• Язык интерфейса  • Тема  • Компактный список</string>
     <string name="settings_appearance_language_desc">Язык подписей в приложении</string>
     <string name="settings_label_interface">Интерфейс</string>
     <string name="settings_label_update">Обновление</string>

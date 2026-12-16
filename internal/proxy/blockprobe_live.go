@@ -52,7 +52,7 @@ type probeObserver struct {
 func probeHost(ctx context.Context, host string, gate *probeGate, observer *probeObserver) verdict.Decision {
 	url := "https://" + host + "/"
 	return compareHTTPSProbe(ctx, host, gate, func(ctx context.Context, viaNode bool) probeOutcome {
-		return probeFetch(ctx, url, viaNode)
+		return probeFetch(ctx, url, viaNode, nil)
 	}, observer)
 }
 

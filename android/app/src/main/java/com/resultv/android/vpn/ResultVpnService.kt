@@ -189,6 +189,9 @@ class ResultVpnService : VpnService() {
         // ad-block SRS cache on the always-on path too (MainActivity, which
         // normally inits it, never ran).
         AdBlockRepository.init(app)
+        // Прогреваем индексы браузерного блокировщика заранее, чтобы при
+        // подключении MITM-прокси поднимался сразу, без повторного reload.
+        browserAdBlock.prewarmAsync()
         // Refresh underlying IPv6 reachability so reload/always-on configs pick
         // the effective IPv6 flag (see NetworkProbe / BuildOptionsBuilder).
         NetworkProbe.init(app)
@@ -280,11 +283,13 @@ class ResultVpnService : VpnService() {
     ) {
         if (VpnState.status.value !is VpnStatus.Connecting) return
         val t0 = System.currentTimeMillis()
+        var preAttachedBrowserAdBlock = false
         try {
             check(!config.isNullOrEmpty()) { getString(R.string.log_build_failed) }
-            // openTun during start() must see filterProxyRunning=false
-            // (browser ad-block attaches after, off the critical path).
-            BoxModule.filterProxyRunning = false
+            // Если CA уже доверен и фильтры прогреты, поднимаем MITM-прокси
+            // до старта движка (~5 мс) — тогда openTun() сразу выставит
+            // setHttpProxy и не придётся перезагружать sing-box второй раз.
+            preAttachedBrowserAdBlock = browserAdBlock.tryStartPreConnect()
             // Реле адаптивного Smart поднимается ДО движка: конфиг уже
             // содержит аутбаунд, который в него смотрит, и первый же
             // незнакомый хост пошёл бы в никуда.
@@ -298,7 +303,7 @@ class ResultVpnService : VpnService() {
             // Real end-to-end success — the strongest signal the node ranking
             // gets, and the one that outweighs any amount of probe latency.
             AutoSelection.recordOutcome(ok = true)
-            Log.i(TAG, "connect timing: BoxModule.start=${connectedAt - t0}ms")
+            Log.i(TAG, "connect timing: BoxModule.start=${connectedAt - t0}ms (preAttachedAdBlock=$preAttachedBrowserAdBlock)")
             val connected = VpnStatus.Connected(connectedAt)
             VpnState.set(connected)
             if (!isReload) {
@@ -317,11 +322,19 @@ class ResultVpnService : VpnService() {
             TrafficWatcher.start()
             // Structured per-host [CONN] lines (domain -> ip:port).
             ConnectionWatcher.start()
-            // Attach browser ad-block now that the tunnel is up.
-            browserAdBlock.attach()
+            // Attach browser ad-block (or verify already-attached proxy off-worker).
+            if (preAttachedBrowserAdBlock) {
+                browserAdBlock.verifyPreConnected()
+            } else {
+                browserAdBlock.attach()
+            }
             // Fallback: connected before the lists finished warming.
             if (!listsReady) scheduleListReadyReload()
         } catch (t: Throwable) {
+            if (preAttachedBrowserAdBlock) {
+                BoxModule.filterProxyRunning = false
+                runCatching { mobile.Mobile.stopFilterProxy() }
+            }
             Log.e(TAG, "VPN startup failed", t)
             val msg = t.message ?: t.javaClass.simpleName
             AutoSelection.recordOutcome(ok = false, reason = "connect_failed")

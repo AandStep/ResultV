@@ -207,3 +207,58 @@ func TestDefaultPublicSourceTemplatesRU(t *testing.T) {
 		t.Errorf("non-ru countries keep citizenlab only, got %v", got)
 	}
 }
+
+func TestFetchBlockedDomains_RejectsTinyPartialMultiSourceResult(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/big.lst", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+	})
+	mux.HandleFunc("/small.lst", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("discord.com\nyoutube.com\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	orig := os.Getenv("RESULTPROXY_BLOCKED_LIST_SOURCES")
+	_ = os.Setenv("RESULTPROXY_BLOCKED_LIST_SOURCES", srv.URL+"/big.lst,"+srv.URL+"/small.lst")
+	defer func() { _ = os.Setenv("RESULTPROXY_BLOCKED_LIST_SOURCES", orig) }()
+
+	p := &HTTPBlockedListProvider{Client: srv.Client()}
+	domains, err := p.FetchBlockedDomains(context.Background(), "ru")
+	if err == nil {
+		t.Fatalf("expected error on tiny partial multi-source result, got %d domains", len(domains))
+	}
+}
+
+func TestFetchBlockedDomains_AllowsPartialWhenPrimaryListIsLarge(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/big.lst", func(w http.ResponseWriter, r *http.Request) {
+		var b strings.Builder
+		for i := 0; i < 1200; i++ {
+			b.WriteString("site")
+			b.WriteString(string(rune('a' + (i % 26))))
+			b.WriteString(string(rune('a' + ((i / 26) % 26))))
+			b.WriteString(string(rune('a' + ((i / 676) % 26))))
+			b.WriteString(".example\n")
+		}
+		_, _ = w.Write([]byte(b.String()))
+	})
+	mux.HandleFunc("/small.lst", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	orig := os.Getenv("RESULTPROXY_BLOCKED_LIST_SOURCES")
+	_ = os.Setenv("RESULTPROXY_BLOCKED_LIST_SOURCES", srv.URL+"/big.lst,"+srv.URL+"/small.lst")
+	defer func() { _ = os.Setenv("RESULTPROXY_BLOCKED_LIST_SOURCES", orig) }()
+
+	p := &HTTPBlockedListProvider{Client: srv.Client()}
+	domains, err := p.FetchBlockedDomains(context.Background(), "ru")
+	if err != nil {
+		t.Fatalf("expected large primary list to succeed despite secondary 404, got err: %v", err)
+	}
+	if len(domains) < 1000 {
+		t.Fatalf("expected >= 1000 domains, got %d", len(domains))
+	}
+}

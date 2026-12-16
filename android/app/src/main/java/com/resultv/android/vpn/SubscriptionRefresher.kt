@@ -170,7 +170,9 @@ object SubscriptionRefresher {
         val displayName = response.optString("title").ifBlank { sub.name }
         // activate=false: фоновое обновление профиль обновляет, но активным не
         // делает — иначе оно перебивало бы выбор, сделанный с тех пор.
-        SubscriptionRouting.accept(
+        // Запускаем асинхронно, чтобы обновление списка серверов и старт пинга
+        // не ждали скачивания и компиляции geo-баз.
+        SubscriptionRouting.acceptAsync(
             routingJson = response.optString("routing"),
             subId = sub.id,
             subName = displayName,

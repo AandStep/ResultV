@@ -58,7 +58,7 @@ func TestProbeDirectDial_DialsGivenAddressAsIs(t *testing.T) {
 // classifyProbe вердикт, под которым нет измерения.
 func TestProbeFetch_NoInbound_RefusesNodeHalf(t *testing.T) {
 	setProbeInboundPort(0)
-	out := probeFetch(context.Background(), "https://example.com/", true)
+	out := probeFetch(context.Background(), "https://example.com/", true, nil)
 	if out.Err == nil {
 		t.Fatalf("ожидался отказ без инбаунда, получено %+v", out)
 	}

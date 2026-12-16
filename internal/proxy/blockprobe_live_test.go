@@ -28,7 +28,9 @@ import (
 func withStubbedProbeFetch(t *testing.T, fn func(ctx context.Context, url string, viaNode bool) probeOutcome) {
 	t.Helper()
 	prev := probeFetch
-	probeFetch = fn
+	probeFetch = func(ctx context.Context, url string, viaNode bool, _ probeDialContext) probeOutcome {
+		return fn(ctx, url, viaNode)
+	}
 	t.Cleanup(func() { probeFetch = prev })
 }
 

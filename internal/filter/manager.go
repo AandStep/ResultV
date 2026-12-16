@@ -298,28 +298,12 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 	if err != nil {
 		return err
 	}
-	// Reuse the cached engine when the filter files are unchanged so a repeat
-	// StartMITM (every connect) skips the multi-second list parse.
-	engine, err := m.cachedEngine(paths)
+	// Reuse cached indices when the filter files are unchanged, and on a cold
+	// start build all three (network engine, scriptlet index, cosmetic index)
+	// in parallel across cores instead of scanning ~19MB sequentially three times.
+	engine, scriptletIndex, cosmeticIndex, err := m.ensureIndices(paths)
 	if err != nil {
 		return err
-	}
-	// Reuse the cached scriptlet index for the same reason — see
-	// cachedScriptletIndex. Unlike the engine (load-bearing), a scriptlet index
-	// build failure degrades gracefully: we log it and continue with a nil index
-	// (scriptlets disabled). The proxy is still functional and serves traffic
-	// without the best-effort scriptlet injection enhancement.
-	scriptletIndex, err := m.cachedScriptletIndex(paths)
-	if err != nil {
-		log.Error("failed to build scriptlet index, scriptlets disabled: %v", err)
-		scriptletIndex = nil
-	}
-	// Same graceful-degradation contract as the scriptlet index: a build
-	// failure disables the subdomain/ExtCSS supplement but keeps the proxy up.
-	cosmeticIndex, err := m.cachedCosmeticIndex(paths)
-	if err != nil {
-		log.Error("failed to build cosmetic index, subdomain/ExtCSS cosmetics disabled: %v", err)
-		cosmeticIndex = nil
 	}
 	srv, err := mitm.NewServer(mitm.Config{
 		ListenPort:     listenPort,
@@ -348,6 +332,92 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 	m.mitm = srv
 	m.mu.Unlock()
 	return nil
+}
+
+// ensureIndices builds or returns cached (engine, scriptletIndex, cosmeticIndex)
+// concurrently. Only engine failure is fatal; scriptlet and cosmetic index errors
+// degrade gracefully to nil.
+func (m *Manager) ensureIndices(paths map[rules.ListID]string) (
+	*urlfilter.Engine,
+	*filterproxy.ScriptletIndex,
+	*filterproxy.CosmeticIndex,
+	error,
+) {
+	var (
+		engine         *urlfilter.Engine
+		engineErr      error
+		scriptletIndex *filterproxy.ScriptletIndex
+		scriptletErr   error
+		cosmeticIndex  *filterproxy.CosmeticIndex
+		cosmeticErr    error
+		wg             sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		engine, engineErr = m.cachedEngine(paths)
+	}()
+	go func() {
+		defer wg.Done()
+		scriptletIndex, scriptletErr = m.cachedScriptletIndex(paths)
+	}()
+	go func() {
+		defer wg.Done()
+		cosmeticIndex, cosmeticErr = m.cachedCosmeticIndex(paths)
+	}()
+	wg.Wait()
+
+	if engineErr != nil {
+		return nil, nil, nil, engineErr
+	}
+	if scriptletErr != nil {
+		log.Error("failed to build scriptlet index, scriptlets disabled: %v", scriptletErr)
+		scriptletIndex = nil
+	}
+	if cosmeticErr != nil {
+		log.Error("failed to build cosmetic index, subdomain/ExtCSS cosmetics disabled: %v", cosmeticErr)
+		cosmeticIndex = nil
+	}
+	return engine, scriptletIndex, cosmeticIndex, nil
+}
+
+// Prewarm builds and caches the urlfilter engine and cosmetic/scriptlet indices
+// in the background so the first StartMITM call after app launch binds the local
+// proxy in milliseconds instead of parsing ~19MB of text lists on the connect path.
+func (m *Manager) Prewarm() error {
+	paths, err := m.mitmFilterPaths()
+	if err != nil {
+		return err
+	}
+	_, _, _, err = m.ensureIndices(paths)
+	return err
+}
+
+// IsEngineWarm reports whether the engine and auxiliary indices are already cached
+// for the current on-disk filter files. Cheap (stat-only) so the Android connect
+// path can decide whether StartMITM will complete instantaneously.
+func (m *Manager) IsEngineWarm() bool {
+	paths, err := m.mitmFilterPaths()
+	if err != nil {
+		return false
+	}
+	key := engineCacheKey(paths)
+	m.engineMu.Lock()
+	engOK := m.engine != nil && m.engineKey == key
+	m.engineMu.Unlock()
+	if !engOK {
+		return false
+	}
+	m.scriptletIndexMu.Lock()
+	scrOK := m.scriptletIndex != nil && m.scriptletIndexKey == key
+	m.scriptletIndexMu.Unlock()
+	if !scrOK {
+		return false
+	}
+	m.cosmeticIndexMu.Lock()
+	cosOK := m.cosmeticIndex != nil && m.cosmeticIndexKey == key
+	m.cosmeticIndexMu.Unlock()
+	return cosOK
 }
 
 // cachedEngine returns a urlfilter engine for the given filter files, reusing

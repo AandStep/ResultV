@@ -107,23 +107,34 @@ func TestProbeAutoNodes_CancelledContextLeavesZeroValueSlotsWithEmptyKey(t *test
 }
 
 func TestProbeAutoNodes_UsesHysteria2ProbeForHysteria2(t *testing.T) {
-	oldTCP, oldHY := pingTCPProbe, pingHysteria2Probe
-	defer func() { pingTCPProbe, pingHysteria2Probe = oldTCP, oldHY }()
+	oldTCP, oldHY := pingTCPProbe, pingHysteria2StrictProbe
+	defer func() { pingTCPProbe, pingHysteria2StrictProbe = oldTCP, oldHY }()
 
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
 		t.Error("для HYSTERIA2 должна использоваться QUIC-проба, а не TCP")
 		return 0, false, ""
 	}
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	var gotOpts Hysteria2QUICOptions
+	pingHysteria2StrictProbe = func(_ string, _ int, opts Hysteria2QUICOptions) (int64, bool, string, string) {
+		gotOpts = opts
 		return 25, true, "", "quic_handshake"
 	}
 
 	got := ProbeAutoNodes(context.Background(),
-		[]config.ProxyEntry{{ID: "h", IP: "1.1.1.1", Port: 443, Type: "HYSTERIA2"}},
+		[]config.ProxyEntry{{
+			ID:    "h",
+			IP:    "1.1.1.1",
+			Port:  443,
+			Type:  "HYSTERIA2",
+			Extra: json.RawMessage(`{"sni":"cdn.example.com","obfs_type":"salamander","obfs_password":"secret"}`),
+		}},
 		DepthFast)
 
 	if len(got) != 1 || got[0].RTTms != 25 || got[0].Stage != "quic_handshake" {
 		t.Fatalf("ожидали 25ms через quic_handshake, получили %+v", got)
+	}
+	if gotOpts.SNI != "cdn.example.com" || gotOpts.ObfsType != "salamander" || gotOpts.ObfsPassword != "secret" {
+		t.Fatalf("ожидали SNI и Salamander obfs в Hysteria2 probe, получили %+v", gotOpts)
 	}
 }
 

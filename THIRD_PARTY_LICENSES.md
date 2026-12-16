@@ -7,7 +7,7 @@ licensed under GPL-3.0 — see [LICENSE](LICENSE).
 
 ## shtorm-7/wireguard-go
 
-- **Source**: https://github.com/shtorm-7/wireguard-go v0.0.6-extended-1.6.1
+- **Source**: https://github.com/shtorm-7/wireguard-go v0.0.8-extended-1.6.3
 - **Location**: `third_party/wireguard-go/` (wired in via `replace` in `go.mod`)
 - **License**: MIT (see `third_party/wireguard-go/LICENSE`)
 
@@ -19,6 +19,20 @@ buffer. The core sets the AmneziaWG 3.1 switches when it creates the device.
 The vendored copy also resolves peer endpoints in the initial handshake and
 refreshes them after a network rebind. `device/endpoint_resolver_test.go`
 covers both paths.
+
+---
+
+## SagerNet/sing-quic
+
+- **Source**: https://github.com/SagerNet/sing-quic v0.7.2-0.20261207120018-a512d1004402
+- **Location**: `third_party/sing-quic/` (wired in via `replace` in `go.mod`)
+- **License**: MIT (see `third_party/sing-quic/LICENSE`)
+
+The vendored copy has been modified by ResultV for Hysteria2 stability and UDP
+streaming: synchronous datagram dispatch (`hysteria2/client_packet.go`),
+increased UDP receive channel and MTU (`hysteria2/packet.go`), and single-retry
+stale-session dial handling (`hysteria2/client.go`, covered by
+`hysteria2/client_dial_retry_test.go`).
 
 ---
 

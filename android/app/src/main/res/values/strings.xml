@@ -103,7 +103,7 @@
     <string name="settings_group_network">Network</string>
     <string name="settings_group_network_desc">DNS, IPv6 and the local network</string>
     <string name="settings_group_appearance">Appearance</string>
-    <string name="settings_group_appearance_desc">App language and color theme</string>
+    <string name="settings_group_appearance_desc">Language, theme, and server list layout</string>
 
     <string name="settings_dns_private_warning">Not working? Turn off Private DNS in Android settings.</string>
     <string name="settings_group_ping">Ping</string>
@@ -128,6 +128,8 @@
     <string name="settings_appearance_language_title">Interface language</string>
     <string name="settings_appearance_theme_title">Theme</string>
     <string name="settings_appearance_theme_desc">Light or dark appearance</string>
+    <string name="settings_appearance_compact_title">Compact server list</string>
+    <string name="settings_appearance_compact_desc">Smaller server rows on home and servers list</string>
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_theme_system">System</string>
@@ -374,7 +376,7 @@
     <string name="settings_group_logs_items">• Connection and app events</string>
     <string name="settings_privacy_policy">Privacy policy</string>
     <string name="settings_privacy_policy_items">• What leaves the device and where</string>
-    <string name="settings_group_appearance_items">• Interface language  • Theme</string>
+    <string name="settings_group_appearance_items">• Interface language  • Theme  • Compact list</string>
     <string name="settings_appearance_language_desc">Language of the app\'s labels</string>
     <string name="settings_label_interface">Interface</string>
     <string name="settings_label_update">Refresh</string>

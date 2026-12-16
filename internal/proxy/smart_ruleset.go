@@ -111,19 +111,7 @@ func CompileSmartSRS(domains []string, path string) error {
 // `local` rule_set. On a failed validation the file is deleted (best effort) so
 // the next refresh writes a clean copy instead of the engine refusing to start.
 func localSmartSRSUsable(path string) bool {
-	st, err := os.Stat(path)
-	if err != nil || st.Size() < minSmartSRSBytes {
-		return false
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	if err := validateSRS(data); err != nil {
-		_ = os.Remove(path) // self-heal
-		return false
-	}
-	return true
+	return validateSRSFile(path, minSmartSRSBytes)
 }
 
 // buildSmartRuleSet returns the sing-box rule_set definition for the Smart

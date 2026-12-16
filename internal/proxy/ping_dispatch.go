@@ -133,7 +133,7 @@ func pingByProtocol(entry config.ProxyEntry, keyedWGAllowed bool) (int64, bool, 
 		ms, ok, reason := pingWireGuardProbe(entry.IP, entry.Port)
 		return ms, ok, reason, "wg_liveness"
 	case "HYSTERIA2":
-		return pingHysteria2Probe(entry.IP, entry.Port)
+		return pingHysteria2Probe(entry.IP, entry.Port, hysteria2QUICOptionsForEntry(entry))
 	default:
 		ms, ok, reason := pingTCPProbe(entry.IP, entry.Port)
 		return ms, ok, reason, "tcp"

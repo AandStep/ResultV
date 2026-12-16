@@ -1,32 +1,34 @@
 package com.resultv.android.ui.screens
 
 import android.util.Base64
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
@@ -37,17 +39,33 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.sp
 import com.resultv.android.R
+import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.SegoeUi
+import com.resultv.android.theme.rvBorder
 import com.resultv.android.ui.components.ClearFocusOnImeHide
+import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvButtonVariant
+import com.resultv.android.ui.components.RvKitButton
+import com.resultv.android.ui.components.RvSelectMenu
 import com.resultv.android.ui.components.SheetSystemBars
 import com.resultv.android.vpn.Profile
 import com.resultv.android.vpn.ProfileRepository
@@ -61,7 +79,13 @@ import org.json.JSONObject
 import java.net.URLDecoder
 import java.net.URLEncoder
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val EditorHeaderTitle = TextStyle(fontFamily = SegoeUi, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
+private val EditorHeaderSub = TextStyle(fontFamily = SegoeUi, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+private val EditorSectionStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold)
+private val EditorLabelStyle = TextStyle(fontFamily = SegoeUi, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+private val EditorFieldStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 16.8.sp, fontWeight = FontWeight.SemiBold)
+private val EditorMonoStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+
 @Composable
 private fun FieldRow(
     field: Field,
@@ -70,10 +94,10 @@ private fun FieldRow(
 ) {
     field.sectionRes?.let {
         Text(
-            stringResource(it),
-            style = MaterialTheme.typography.labelMedium,
-            color = RvColor.description,
-            modifier = Modifier.padding(top = RvSpace.nest2),
+            text = stringResource(it),
+            style = EditorSectionStyle,
+            color = RvColor.whiteA50,
+            modifier = Modifier.padding(top = RvSpace.nest3),
         )
     }
     val label = stringResource(field.labelRes)
@@ -82,36 +106,82 @@ private fun FieldRow(
         field.placeholderLiteral != null -> field.placeholderLiteral
         else -> null
     }
+    val boxShape = RoundedCornerShape(16.dp)
     when (field.kind) {
         FieldKind.Text, FieldKind.Number, FieldKind.Password -> {
-            OutlinedTextField(
-                value = value,
-                onValueChange = onValue,
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                label = {
-                    Text(if (field.required) "$label *" else label)
-                },
-                placeholder = placeholder?.let { { Text(it) } },
-                singleLine = true,
-                visualTransformation = if (field.kind == FieldKind.Password)
-                    PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-                keyboardOptions = when (field.kind) {
-                    FieldKind.Number -> KeyboardOptions(keyboardType = KeyboardType.Number)
-                    FieldKind.Password -> KeyboardOptions(keyboardType = KeyboardType.Password)
-                    else -> KeyboardOptions.Default
-                },
-            )
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (field.required) "$label *" else label,
+                    style = EditorLabelStyle,
+                    color = RvColor.description,
+                )
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValue,
+                    singleLine = true,
+                    textStyle = EditorFieldStyle.copy(color = RvColor.White),
+                    cursorBrush = SolidColor(RvColor.whiteA50),
+                    visualTransformation = if (field.kind == FieldKind.Password) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    keyboardOptions = when (field.kind) {
+                        FieldKind.Number -> KeyboardOptions(keyboardType = KeyboardType.Number)
+                        FieldKind.Password -> KeyboardOptions(keyboardType = KeyboardType.Password)
+                        else -> KeyboardOptions.Default
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    decorationBox = { inner ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clip(boxShape)
+                                .background(RvColor.DarkGrey)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (value.isEmpty() && placeholder != null) {
+                                Text(
+                                    text = placeholder,
+                                    style = EditorFieldStyle,
+                                    color = RvColor.whiteA20,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
         }
         FieldKind.Toggle -> {
+            val checked = awgSwitchOn(value)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(boxShape)
+                    .background(RvColor.DarkGrey)
+                    .toggleable(value = checked, role = Role.Switch) {
+                        onValue(if (it) "on" else "off")
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
             ) {
-                Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                Switch(
-                    checked = awgSwitchOn(value),
-                    onCheckedChange = { onValue(if (it) "on" else "off") },
+                Text(
+                    text = label,
+                    style = EditorFieldStyle,
+                    color = RvColor.White,
+                    modifier = Modifier.weight(1f),
                 )
+                RvSwitch(checked = checked)
             }
         }
         FieldKind.Choice -> {
@@ -125,7 +195,6 @@ private fun FieldRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChoiceField(
     label: String,
@@ -134,25 +203,48 @@ private fun ChoiceField(
     onValue: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = RvColor.description)
-        Spacer(Modifier.height(RvSpace.xs))
-        Box {
-            AssistChip(
-                onClick = { expanded = true },
-                label = { Text(value.ifBlank { "—" }) },
-                colors = AssistChipDefaults.assistChipColors(containerColor = RvColor.LightGray),
+    val none = stringResource(R.string.manual_choice_none)
+    val boxShape = RoundedCornerShape(16.dp)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(boxShape)
+                .background(RvColor.DarkGrey)
+                .clickable(role = Role.DropdownList) { expanded = true }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+        ) {
+            Text(
+                text = label,
+                style = EditorLabelStyle,
+                color = RvColor.description,
+                modifier = Modifier.weight(1f),
             )
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                options.forEach { opt ->
-                    val none = stringResource(R.string.manual_choice_none)
-                    DropdownMenuItem(
-                        text = { Text(opt.ifBlank { none }) },
-                        onClick = { onValue(opt); expanded = false },
-                    )
-                }
-            }
+            Text(
+                text = value.ifBlank { none },
+                style = RvButtonLabel,
+                fontWeight = FontWeight.Bold,
+                color = RvColor.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_menu_arrow),
+                contentDescription = null,
+                tint = RvColor.whiteA50,
+                modifier = Modifier.size(18.dp).rotate(180f),
+            )
         }
+        RvSelectMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            options = options.map { it to it.ifBlank { none } },
+            selected = value,
+            onSelect = onValue,
+        )
     }
 }
 
@@ -610,8 +702,10 @@ internal fun ProfileFullEditSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
         sheetState = sheetState,
-        containerColor = RvColor.Grey,
+        containerColor = RvColor.Black,
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = RvColor.whiteA20) },
     ) {
         SheetSystemBars()
         ClearFocusOnImeHide()
@@ -619,55 +713,139 @@ internal fun ProfileFullEditSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = RvSpace.xs),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = spec?.title ?: stringResource(R.string.proxies_edit_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(bottom = 2.dp),
-            )
-
-            fields.forEach { f ->
-                FieldRow(
-                    field = f,
-                    value = values[f.key].orEmpty(),
-                    onValue = { values[f.key] = it; error = null },
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(RvCategory.Blue.tile),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        tint = RvCategory.Blue.glyph,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = spec?.title ?: stringResource(R.string.proxies_edit_title),
+                        style = EditorHeaderTitle,
+                        color = RvColor.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = profile.name,
+                        style = EditorHeaderSub,
+                        color = RvColor.description,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(RvColor.Grey)
+                        .clickable(role = Role.Button, onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                        tint = RvColor.whiteA50,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
 
-            if (rawEdit) {
-                OutlinedTextField(
-                    value = raw,
-                    onValueChange = { raw = it; error = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = {
-                        Text(stringResource(if (isEntry) R.string.proxies_edit_config else R.string.proxies_edit_link))
-                    },
-                    minLines = 4,
-                    maxLines = 12,
-                )
+            val cardShape = RoundedCornerShape(20.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(RvColor.Grey)
+                    .rvBorder(cardShape)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+            ) {
+                fields.forEach { f ->
+                    FieldRow(
+                        field = f,
+                        value = values[f.key].orEmpty(),
+                        onValue = { values[f.key] = it; error = null },
+                    )
+                }
+
+                if (rawEdit) {
+                    val rawShape = RoundedCornerShape(16.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(if (isEntry) R.string.proxies_edit_config else R.string.proxies_edit_link),
+                            style = EditorLabelStyle,
+                            color = RvColor.description,
+                        )
+                        BasicTextField(
+                            value = raw,
+                            onValueChange = { raw = it; error = null },
+                            textStyle = EditorMonoStyle.copy(color = RvColor.White),
+                            cursorBrush = SolidColor(RvColor.whiteA50),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp)
+                                        .clip(rawShape)
+                                        .background(RvColor.DarkGrey)
+                                        .padding(14.dp),
+                                ) {
+                                    inner()
+                                }
+                            },
+                        )
+                    }
+                }
             }
 
             error?.let {
                 Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    text = it,
+                    style = EditorLabelStyle,
+                    color = RvColor.Errors,
                 )
             }
 
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
-                modifier = Modifier.padding(bottom = RvSpace.nest2),
             ) {
-                FilledTonalButton(onClick = submit) {
-                    Icon(Icons.Outlined.Check, contentDescription = null)
-                    Spacer(Modifier.width(RvSpace.nest3))
-                    Text(stringResource(R.string.action_save))
-                }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+                RvKitButton(
+                    label = stringResource(R.string.action_cancel),
+                    onClick = onDismiss,
+                    variant = RvButtonVariant.Default,
+                    modifier = Modifier.weight(1f),
+                )
+                RvKitButton(
+                    label = stringResource(R.string.action_save),
+                    onClick = submit,
+                    variant = RvButtonVariant.Green,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

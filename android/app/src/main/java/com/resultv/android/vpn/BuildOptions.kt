@@ -144,15 +144,21 @@ internal object BuildOptionsBuilder {
      */
     private fun currentSubscriptionFetchOptionsJson(preview: Boolean): String {
         val s = SettingsRepository.state.value
+        val osVersion = Build.VERSION.RELEASE.orEmpty()
+        val defaultUa = if (osVersion.isNotBlank()) {
+            "ResultV/${com.resultv.android.BuildConfig.VERSION_NAME}/Android/$osVersion"
+        } else {
+            "ResultV/${com.resultv.android.BuildConfig.VERSION_NAME}/Android"
+        }
         return JSONObject().apply {
-            put("userAgent", s.subscriptionUserAgent)
+            put("userAgent", s.subscriptionUserAgent.ifBlank { defaultUa })
             put("sendHwid", s.subscriptionSendHwid)
             put("preview", preview)
             // Stable across reinstalls — keeps the panel from registering a
             // duplicate device (and eating a HWID slot) on every install.
             put("hwid", SettingsRepository.deviceHwidSource())
             put("deviceOs", "Android")
-            put("osVersion", Build.VERSION.RELEASE.orEmpty())
+            put("osVersion", osVersion)
             put("model", listOf(Build.MANUFACTURER, Build.MODEL)
                 .filter { !it.isNullOrBlank() }
                 .joinToString(" ")

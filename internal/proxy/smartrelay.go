@@ -89,13 +89,14 @@ type SmartRelayOptions struct {
 // SmartRelay — loopback-прокси, в который маршрутные правила отправляют всё,
 // о чём вердикта ещё нет.
 type SmartRelay struct {
-	opts     SmartRelayOptions
-	listener net.Listener
-	store    *verdict.Store
-	health   *directHealth
-	probes   *probeGate
-	ctx      context.Context
-	cancel   context.CancelFunc
+	opts      SmartRelayOptions
+	listener  net.Listener
+	store     *verdict.Store
+	health    *directHealth
+	probes    *probeGate
+	webAssets *smartWebAssets
+	ctx       context.Context
+	cancel    context.CancelFunc
 
 	// probe вынесен полем, чтобы тест мог ответить без сети.
 	probe func(ctx context.Context, host string, gate *probeGate, observer *probeObserver) verdict.Decision
@@ -151,16 +152,17 @@ func StartSmartRelay(opts SmartRelayOptions) (*SmartRelay, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &SmartRelay{
-		opts:     opts,
-		listener: ln,
-		store:    store,
-		health:   newDirectHealth(nil),
-		probes:   newProbeGate(nil),
-		ctx:      ctx,
-		cancel:   cancel,
-		probe:    probeHost,
-		dirty:    make(chan struct{}, 1),
-		closed:   make(chan struct{}),
+		opts:      opts,
+		listener:  ln,
+		store:     store,
+		health:    newDirectHealth(nil),
+		probes:    newProbeGate(nil),
+		webAssets: newSmartWebAssets(ctx, store),
+		ctx:       ctx,
+		cancel:    cancel,
+		probe:     probeHost,
+		dirty:     make(chan struct{}, 1),
+		closed:    make(chan struct{}),
 	}
 	setProbeInboundPort(opts.TunnelPort)
 
@@ -309,6 +311,22 @@ func (r *SmartRelay) serve(client net.Conn) {
 	scope := r.store.ProbeScope()
 	rec, known := lookupSmart(r.store, host, addr)
 	choice := choiceFrom(rec, known)
+	if namedHTTPS && (choice == chooseRace || (rec.Source == verdict.SourceLearned && choice == chooseDirect)) {
+		if asset := r.lookupWebAsset(host); asset != nil {
+			assetCtx, cancelAsset := context.WithTimeout(r.ctx, probeRouteTimeout)
+			selected := r.selectWebAssetRoute(assetCtx, asset, host, tunnelPort)
+			cancelAsset()
+			if selected == chooseProxy {
+				r.pipeVia(client, reader, target, tunnelPort)
+				return
+			}
+			if selected == chooseDirect && choice == chooseRace {
+				r.discoverWebAssets(host, false, tunnelPort)
+				r.pipeVia(client, reader, target, smartRelayDirect)
+				return
+			}
+		}
+	}
 	if choice == chooseDirect && rec.Source == verdict.SourceLearned && namedHTTPS {
 		opening, replayable := readSmartClientHello(bufferedConn{Conn: client, r: reader})
 		if replayable {
@@ -324,6 +342,9 @@ func (r *SmartRelay) serve(client net.Conn) {
 	}
 	switch choice {
 	case chooseProxy:
+		if namedHTTPS {
+			r.discoverWebAssets(host, true, tunnelPort)
+		}
 		r.pipeVia(client, reader, target, tunnelPort)
 	case chooseDirect:
 		r.pipeVia(client, reader, target, smartRelayDirect)
@@ -383,18 +404,18 @@ func (r *SmartRelay) connectUnknownTCP(client net.Conn, buffered *bufio.Reader, 
 	}
 
 	if namedHTTPS && replayable && r.health.healthy() {
-		if probe := r.recheckInScope(host, scope, false); probe != nil {
-			waitCtx, cancel := context.WithTimeout(r.ctx, probeRouteTimeout)
-			route := probe.await(waitCtx)
-			cancel()
-			switch route {
-			case chooseDirect:
-				r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, smartRelayDirect)
-				return
-			case chooseProxy:
-				r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, tunnelPort)
-				return
-			}
+		waitCtx, cancel := context.WithTimeout(r.ctx, probeRouteTimeout)
+		route := r.decideUnknownHTTPS(waitCtx, host, tunnelPort, scope)
+		cancel()
+		switch route {
+		case chooseDirect:
+			r.discoverWebAssets(host, false, tunnelPort)
+			r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, smartRelayDirect)
+			return
+		case chooseProxy:
+			r.discoverWebAssets(host, true, tunnelPort)
+			r.pipeVia(client, io.MultiReader(bytes.NewReader(opening), buffered), target, tunnelPort)
+			return
 		}
 	}
 
@@ -426,6 +447,9 @@ func (r *SmartRelay) relaySmartOpening(client net.Conn, buffered *bufio.Reader, 
 		} else {
 			r.learnInScope(scope, host, addr, res.ViaProxy)
 		}
+	}
+	if namedHTTPS {
+		r.discoverWebAssets(host, res.ViaProxy, tunnelPort)
 	}
 
 	// У переданного молчащего узла первых байт сервера нет — писать нечего.
@@ -528,6 +552,92 @@ func (r *SmartRelay) recheckInScope(host string, scope context.Context, backgrou
 func (r *SmartRelay) dialDirect(ctx context.Context, target string) (net.Conn, error) {
 	d := net.Dialer{Timeout: smartDirectTimeout}
 	return d.DialContext(ctx, "tcp", target)
+}
+
+func (r *SmartRelay) dialDirectContext() probeDialContext {
+	return func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return r.dialDirect(ctx, addr)
+	}
+}
+
+func (r *SmartRelay) dialTunnelContext(tunnelPort int) probeDialContext {
+	if tunnelPort == 0 {
+		return nil
+	}
+	return func(ctx context.Context, _, addr string) (net.Conn, error) {
+		return r.dialTunnel(ctx, addr, tunnelPort)
+	}
+}
+
+func (r *SmartRelay) lookupWebAsset(host string) *webAsset {
+	if r.webAssets == nil {
+		return nil
+	}
+	return r.webAssets.lookup(host)
+}
+
+func (r *SmartRelay) selectWebAssetRoute(ctx context.Context, asset *webAsset, host string, tunnelPort int) smartChoice {
+	if asset == nil || r.webAssets == nil {
+		return chooseRace
+	}
+	return asset.forTarget(host).selectRoute(ctx, r.webAssets.ctx, host, r.probes, r.dialDirectContext(), r.dialTunnelContext(tunnelPort))
+}
+
+func (r *SmartRelay) discoverWebAssets(host string, viaVPN bool, tunnelPort int) {
+	if r.webAssets == nil || host == "" {
+		return
+	}
+	var dial probeDialContext
+	if viaVPN {
+		dial = r.dialTunnelContext(tunnelPort)
+	} else {
+		dial = r.dialDirectContext()
+	}
+	r.webAssets.discover(host, viaVPN, dial, probeBackground)
+}
+
+func (r *SmartRelay) decideUnknownHTTPS(ctx context.Context, host string, tunnelPort int, scope context.Context) smartChoice {
+	asset := r.lookupWebAsset(host)
+	var probe *smartRelayProbe
+	if asset == nil {
+		probe = r.recheckInScope(host, scope, false)
+	}
+	if asset == nil && r.webAssets != nil && r.webAssets.hasPending() {
+		if probe == nil {
+			asset = r.webAssets.wait(ctx, host)
+		} else {
+			waitCtx, cancelWait := context.WithCancel(ctx)
+			assetCh := make(chan *webAsset, 1)
+			go func() {
+				assetCh <- r.webAssets.wait(waitCtx, host)
+			}()
+			select {
+			case asset = <-assetCh:
+				cancelWait()
+			case <-probe.ready:
+				cancelWait()
+				<-assetCh
+				return probe.await(ctx)
+			case <-probe.scope.Done():
+				cancelWait()
+				<-assetCh
+				return chooseRace
+			case <-ctx.Done():
+				cancelWait()
+				<-assetCh
+				return probe.await(ctx)
+			}
+		}
+	}
+	if asset != nil {
+		if choice := r.selectWebAssetRoute(ctx, asset, host, tunnelPort); choice != chooseRace {
+			return choice
+		}
+	}
+	if probe == nil {
+		return chooseRace
+	}
+	return probe.await(ctx)
 }
 
 // dialTunnel ходит SOCKS5 в loopback-инбаунд движка — тем же способом, которым

@@ -25,6 +25,10 @@ private const val TAG = "ResultV/KillSwitch"
 private const val GROUP_TAG = "ks-test"
 private const val PROXY_TAG = "proxy"
 private const val TICK_MS = 5_000L
+// In-place BoxModule.reload() recreates sing-box with an empty urlTest history,
+// so SubscribeGroups immediately pushes urlTestDelay=0 before the new instance's
+// first probe (~300–1200ms) completes. Ignore 0 during this grace window.
+private const val RELOAD_GRACE_MS = 6_000L
 
 /**
  * Monitors proxy health from inside the engine and engages/disengages the
@@ -46,6 +50,7 @@ class KillSwitchWatchdog(
 
     @Volatile private var lastDelayMs: Int = -1
     private var lastTrafficTotal = 0L
+    private var lastReloadSeenAtMs = 0L
 
     // Latches the "deferred by traffic" warning to once per veto episode so a
     // sustained "probe down but traffic flowing" condition doesn't spam the
@@ -58,11 +63,17 @@ class KillSwitchWatchdog(
         if (client != null) return
         if (!scope.isActive) scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         deferredWarned = false
+        lastDelayMs = -1
+        lastReloadSeenAtMs = BoxModule.lastReloadCompletedAtMs
         val opts = CommandClientOptions().apply {
             statusInterval = 1_000_000_000L // 1s, ns (Go time.Duration)
             addCommand(Libbox.CommandGroup)
         }
-        val c = CommandClient(GroupHandler { delay -> lastDelayMs = delay }, opts)
+        val c = CommandClient(GroupHandler { delay ->
+            if (!BoxModule.reloadInFlight || delay > 0) {
+                lastDelayMs = delay
+            }
+        }, opts)
         try {
             c.connect()
             client = c
@@ -76,6 +87,9 @@ class KillSwitchWatchdog(
             return
         }
         tickJob = scope.launch {
+            // Trigger an initial probe immediately so the first tick 5s later
+            // evaluates a completed probe rather than racing an async one.
+            requestProbe()
             while (isActive) {
                 delay(TICK_MS)
                 tick()
@@ -84,17 +98,37 @@ class KillSwitchWatchdog(
         Log.i(TAG, "watchdog started")
     }
 
-    private fun tick() {
-        // Ask the engine to (re)probe the proxy this interval.
+    private fun requestProbe() {
         try {
             client?.urlTest(GROUP_TAG)
         } catch (t: Throwable) {
             Log.w(TAG, "urlTest threw", t)
         }
+    }
+
+    private fun tick() {
         val snap = TrafficStats.snapshot.value
         val total = snap.downloadBytes + snap.uploadBytes
         val delta = (total - lastTrafficTotal).coerceAtLeast(0)
         lastTrafficTotal = total
+
+        if (BoxModule.reloadInFlight) {
+            lastDelayMs = -1
+            return
+        }
+        val reloadDoneAt = BoxModule.lastReloadCompletedAtMs
+        if (reloadDoneAt != lastReloadSeenAtMs) {
+            lastReloadSeenAtMs = reloadDoneAt
+            if (lastDelayMs <= 0) {
+                lastDelayMs = -1
+                requestProbe()
+                return
+            }
+        }
+        if (lastDelayMs <= 0 && reloadDoneAt > 0L && (System.currentTimeMillis() - reloadDoneAt) < RELOAD_GRACE_MS) {
+            requestProbe()
+            return
+        }
 
         val tick = decider.onTick(lastDelayMs, delta)
         if (tick.failCount == 0) deferredWarned = false
@@ -130,13 +164,9 @@ class KillSwitchWatchdog(
                 }
             }
         }
-        // Do NOT reset lastDelayMs here. The group command pushes ~every second
-        // (server ticks on statusInterval plus urlTestUpdate), and on a real
-        // outage sing-box DELETES the failed member's urltest history so the
-        // pushed proxy delay drops to 0 on its own. Resetting to -1 each tick
-        // would instead manufacture failures whenever a push simply hadn't
-        // landed in a given 5 s window — the original false-engage bug. A dead
-        // stream is handled by GroupHandler.disconnected → onDelay(0).
+        // Kick off the next probe AFTER evaluating the previous interval's result
+        // so the probe has the full TICK_MS window to complete and push its delay.
+        requestProbe()
     }
 
     fun stop() {

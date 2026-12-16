@@ -72,8 +72,11 @@ func safeRoutingDialer() *net.Dialer {
 // it never grants itself one.
 func FetchRoutingPayload(ctx context.Context, rawURL string, allowInsecure bool) ([]byte, error) {
 	client := &http.Client{
-		Timeout:   routingFetchAttemptTimeout,
-		Transport: &http.Transport{DialContext: safeRoutingDialer().DialContext},
+		Timeout: routingFetchAttemptTimeout,
+		Transport: &http.Transport{
+			DialContext:       safeRoutingDialer().DialContext,
+			ForceAttemptHTTP2: true,
+		},
 	}
 	return fetchRoutingPayloadVia(ctx, client, rawURL, allowInsecure)
 }

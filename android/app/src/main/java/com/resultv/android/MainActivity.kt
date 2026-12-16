@@ -195,6 +195,7 @@ class MainActivity : ComponentActivity() {
         if (com.resultv.android.vpn.SettingsRepository.state.value.adblock) {
             com.resultv.android.vpn.AdBlockRepository.ensureLoadedAsync()
         }
+        com.resultv.android.vpn.BrowserAdBlockAttachment.prewarmIfEnabled(applicationContext, lifecycleScope)
         // Load + log the Smart routing lists at startup, unconditionally, like
         // the desktop's initSmartBlockedDomains (app.go): it surfaces "[SMART]
         // Источник списков …" at launch regardless of routing mode, and the

@@ -270,7 +270,7 @@ func Ping(ip string, port int, proxyType string) (string, error) {
 	)
 	switch ptUpper {
 	case "HYSTERIA2":
-		latency, reachable, reason, checkType = proxy.PingHysteria2QUIC(ip, port)
+		latency, reachable, reason, checkType = proxy.PingHysteria2QUIC(ip, port, proxy.Hysteria2QUICOptions{})
 	case "WIREGUARD", "AMNEZIAWG":
 		latency, reachable, reason = proxy.PingWireGuard(ip, port)
 		checkType = "udp"

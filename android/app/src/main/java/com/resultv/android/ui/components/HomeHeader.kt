@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -97,7 +98,7 @@ fun HomeHeader(
             .padding(start = HeaderLook.page, end = HeaderLook.page, top = HeaderLook.page - 5.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(HeaderLook.touch),
+            modifier = Modifier.fillMaxWidth().heightIn(min = HeaderLook.touch),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Логотип и версия приложения через 8 (Figma 6955:5010).
@@ -238,16 +239,17 @@ private fun UptimeChipBody(connectedAt: Long) {
             tint = RvColor.whiteA50,
             modifier = Modifier.size(14.dp),
         )
+        @Suppress("DEPRECATION")
         Text(
             text = formatUptime(elapsedSec),
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
             fontSize = 12.sp,
             lineHeight = 13.2.sp,
             fontWeight = FontWeight.SemiBold,
-            // Коробка строки держит место под выносные вниз, а у цифр их нет:
-            // по центру коробки они смотрятся ниже значка часов. Подъём снят
-            // замером на телефоне — центр цифр совпадает с центром плашки.
-            modifier = Modifier.offset(y = (-1.8).dp),
+            maxLines = 1,
+            softWrap = false,
             color = RvColor.description,
         )
     }

@@ -10,9 +10,27 @@ package proxy
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"sync"
 
 	"github.com/sagernet/sing-box/common/srs"
 )
+
+type validatedSRSKey struct {
+	size    int64
+	modTime int64
+}
+
+// srsValidationCache memoises successful validateSRSFile checks by
+// (path -> size + modTime). Building one engine config checks the ad-block and
+// smart SRS files multiple times (buildDNS, buildRoute, available tags,
+// readiness check); inflating and parsing multi-MB binary rule-sets repeatedly
+// added ~2 seconds to every connect/reload on mobile CPUs. Any file rewrite
+// changes size or mtime and re-validates automatically.
+var srsValidationCache struct {
+	mu      sync.RWMutex
+	entries map[string]validatedSRSKey
+}
 
 // validateSRS parses data with sing-box's own rule-set reader — the exact code
 // path the engine uses at load time. A nil return therefore guarantees sing-box
@@ -29,4 +47,48 @@ func validateSRS(data []byte) error {
 		return fmt.Errorf("invalid SRS: %w", err)
 	}
 	return nil
+}
+
+// validateSRSFile reports whether the on-disk SRS at path is at least minBytes
+// and passes validateSRS. Valid files are cached by (size, modTime) so repeat
+// config builds stat instead of re-inflating the binary trie. Corrupt files
+// are removed (best effort) so the caller falls back cleanly.
+func validateSRSFile(path string, minBytes int64) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < minBytes {
+		evictSRSValidationCache(path)
+		return false
+	}
+	key := validatedSRSKey{size: st.Size(), modTime: st.ModTime().UnixNano()}
+	srsValidationCache.mu.RLock()
+	cached, ok := srsValidationCache.entries[path]
+	srsValidationCache.mu.RUnlock()
+	if ok && cached == key {
+		return true
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		evictSRSValidationCache(path)
+		return false
+	}
+	if err := validateSRS(data); err != nil {
+		evictSRSValidationCache(path)
+		_ = os.Remove(path) // self-heal: drop the corrupt copy
+		return false
+	}
+
+	srsValidationCache.mu.Lock()
+	if srsValidationCache.entries == nil {
+		srsValidationCache.entries = make(map[string]validatedSRSKey)
+	}
+	srsValidationCache.entries[path] = key
+	srsValidationCache.mu.Unlock()
+	return true
+}
+
+func evictSRSValidationCache(path string) {
+	srsValidationCache.mu.Lock()
+	delete(srsValidationCache.entries, path)
+	srsValidationCache.mu.Unlock()
 }

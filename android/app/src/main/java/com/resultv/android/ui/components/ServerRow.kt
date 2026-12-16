@@ -15,7 +15,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.FlowRowOverflow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,12 +32,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.resultv.android.theme.SegoeUi
 import androidx.compose.ui.unit.sp
@@ -79,7 +84,7 @@ internal fun protocolBadgeColors(colors: RvPalette, first: Boolean, accent: Home
  * набраны латиницей в верхнем регистре и без неё слипаются.
  */
 @Composable
-fun ProtocolBadge(text: String, first: Boolean, accent: HomeLook) {
+fun ProtocolBadge(text: String, first: Boolean, accent: HomeLook, compact: Boolean = false) {
     // Бейдж — часть плитки флага по волне: обе меняют цвет с одной и той же
     // задержкой WaveStep.Card, иначе подсветка карточки распадалась бы на
     // два разновременных пятна.
@@ -96,7 +101,62 @@ fun ProtocolBadge(text: String, first: Boolean, accent: HomeLook) {
     // На белой карточке и светлой группе нейтральные заливки совпадают с фоном.
     val outline = if (accent == HomeLook.Idle) palette.chipOutline else Color.Transparent
 
+    if (compact) {
+        Text(
+            text = text,
+            style = CompactBadgeStyle,
+            color = if (first) fg else fg.copy(alpha = 0.72f),
+            maxLines = 1,
+        )
+        return
+    }
     RvBadgeSurface(text, bg, fg, outline)
+}
+
+/**
+ * Компактная строка протоколов без капсул: цвет текста отражает состояние
+ * подключения, между протоколами стоят маленькие точки-разделители.
+ */
+@Composable
+internal fun CompactProtocolLine(badges: List<String>, accent: HomeLook, header: Boolean = false) {
+    val waveEnabled = rememberWaveEnabled()
+    val delay = if (waveEnabled) {
+        waveDelayMillis(WaveStep.Card, connected = accent == HomeLook.Success)
+    } else 0
+    val spec = tween<Color>(RvMotion.durationMillis, delay, RvMotion.easing)
+    val palette = RvColor
+    val primaryColor by animateColorAsState(
+        targetValue = protocolBadgeColors(palette, first = true, accent = accent).text,
+        animationSpec = spec,
+        label = "compactProtoFg",
+    )
+    val secondaryColor = primaryColor.copy(alpha = 0.72f)
+    val dotColor = if (accent == HomeLook.Idle) palette.whiteA20 else primaryColor.copy(alpha = 0.45f)
+    val labelStyle = if (header) CompactHeaderBadgeStyle else CompactBadgeStyle
+    val dotStyle = if (header) CompactHeaderDotStyle else CompactDotStyle
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (header) 5.dp else 4.dp),
+    ) {
+        badges.forEachIndexed { i, label ->
+            if (i > 0) {
+                Text(
+                    text = "•",
+                    style = dotStyle,
+                    color = dotColor,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                text = label,
+                style = labelStyle,
+                color = if (i == 0) primaryColor else secondaryColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 /** The desktop subscription preview uses Badge First for every count. */
@@ -111,15 +171,20 @@ internal fun SubscriptionCountBadge(text: String, section: Boolean) {
 }
 
 @Composable
-private fun RvBadgeSurface(text: String, bg: Color, fg: Color, outline: Color = Color.Transparent) {
+private fun RvBadgeSurface(
+    text: String,
+    bg: Color,
+    fg: Color,
+    outline: Color = Color.Transparent,
+) {
     val shape = RoundedCornerShape(percent = 50)
     Box(
         modifier = Modifier
-            .height(20.dp)
+            .heightIn(min = 20.dp)
             .clip(shape)
             .background(bg)
             .border(width = 1.dp, color = outline, shape = shape)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -155,8 +220,12 @@ fun ProfileTile(
     size: Dp,
     glyph: Dp,
     flagStyle: TextStyle,
+    transparentTile: Boolean = false,
+    cornerRadius: Dp = RvRadius.chip,
 ) {
-    val tile = when (accent) {
+    val tile = if (transparentTile) {
+        Color.Transparent
+    } else when (accent) {
         HomeLook.Success -> RvColor.mainA10
         HomeLook.Processing -> RvColor.warningA10
         HomeLook.Error -> RvColor.errorsA10
@@ -176,7 +245,7 @@ fun ProfileTile(
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(RvRadius.chip))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(tileColor),
         contentAlignment = Alignment.Center,
     ) {
@@ -187,10 +256,31 @@ fun ProfileTile(
                 tint = if (accent == HomeLook.Idle) RvColor.Second else RvColor.Main,
                 modifier = Modifier.size(glyph),
             )
-            countryCode != null -> Text(
-                text = flagFromCountry(countryCode),
-                style = flagStyle,
-            )
+            countryCode != null -> {
+                // Флаги — иконки, а не текст: системный масштаб шрифта не должен
+                // их раздувать (иначе на 1.5x–2x флаг вылезает из своей плитки).
+                val density = LocalDensity.current
+                val fixedFlagStyle = with(density) {
+                    flagStyle.copy(
+                        fontSize = if (flagStyle.fontSize != TextUnit.Unspecified) {
+                            flagStyle.fontSize.value.dp.toSp()
+                        } else {
+                            flagStyle.fontSize
+                        },
+                        lineHeight = if (flagStyle.lineHeight != TextUnit.Unspecified) {
+                            flagStyle.lineHeight.value.dp.toSp()
+                        } else {
+                            flagStyle.lineHeight
+                        },
+                    )
+                }
+                Text(
+                    text = flagFromCountry(countryCode),
+                    style = fixedFlagStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             else -> Icon(
                 imageVector = Icons.Outlined.Public,
                 contentDescription = null,
@@ -250,69 +340,118 @@ fun ServerRow(
     isLoading: Boolean = false,
     /** Long-press handler — used by Proxies to open the edit sheet. */
     onLongClick: (() -> Unit)? = null,
+    /** Однострочный компактный вид (Настройки → Оформление → Компактный список). */
+    compact: Boolean = false,
+    /** Последняя строка карточки — компенсирует нижнее скругление в компактном режиме. */
+    isLast: Boolean = false,
 ) {
     // Подключённый сервер выходит из прозрачности на ту же подложку, что и
     // остальные строки под касанием, — по ней его и находят глазами среди
-    // прочих (ResultV-dev ServerItem.css:86-96). Зелёным его метят плитка
-    // флага и бейдж, а не цвет имени.
+    // прочих (ResultV-dev ServerItem.css:86-96). В компактном режиме на активную
+    // и статусную строку дополнительно ложится боковой градиент слева (как на ПК,
+    // ServerItem.css:384-394).
     val bg = if (isActive) activeSurface else surface
+    val sideGradient = if (compact) {
+        when {
+            accent == HomeLook.Processing -> Brush.horizontalGradient(
+                0f to RvColor.warningA08,
+                0.45f to Color.Transparent,
+            )
+            accent == HomeLook.Error -> Brush.horizontalGradient(
+                0f to RvColor.errorsA08,
+                0.45f to Color.Transparent,
+            )
+            accent == HomeLook.Success -> Brush.horizontalGradient(
+                0f to RvColor.mainA10,
+                0.45f to Color.Transparent,
+            )
+            isActive -> Brush.horizontalGradient(
+                0f to RvColor.whiteA07,
+                0.45f to Color.Transparent,
+            )
+            else -> null
+        }
+    } else null
 
     Row(
-        // Метрики — ServerItem мобильного макета (Figma 6864:4978).
+        // Метрики — ServerItem мобильного макета (Figma 6864:4978); в компактном
+        // режиме уменьшены кегль, бейджи и отступы, но протоколы остаются над именем.
         modifier = Modifier
             .fillMaxWidth()
             .background(bg)
+            .then(if (sideGradient != null) Modifier.background(sideGradient) else Modifier)
             .let { base ->
                 if (onLongClick != null)
                     base.combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 else
                     base.clickable(onClick = onClick)
             }
-            .padding(start = 15.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+            .padding(
+                start = if (compact) 9.dp else 13.dp,
+                end = if (compact) 10.dp else 13.dp,
+                top = if (compact) 7.dp else 11.dp,
+                bottom = when {
+                    compact && isLast -> 10.dp
+                    compact -> 7.dp
+                    else -> 11.dp
+                },
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp),
     ) {
         ProfileTile(
             accent = accent,
             isAuto = isAuto,
             countryCode = countryCode,
-            size = 46.dp,
-            glyph = 23.dp,
-            flagStyle = MaterialTheme.typography.titleLarge,
+            size = if (compact) 24.dp else 40.dp,
+            glyph = if (compact) 18.dp else 20.dp,
+            flagStyle = if (compact) CompactFlagStyle else NormalRowFlagStyle,
+            transparentTile = compact,
+            cornerRadius = if (compact) 7.dp else 10.dp,
         )
 
-        Column(modifier = Modifier.weight(1f)) {
-            val shown = if (isAuto) listOf(stringResource(R.string.badge_auto)) else badges
+        val shown = if (isAuto) listOf(stringResource(R.string.badge_auto)) else badges
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (compact) Modifier.offset(y = (-0.5).dp) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 1.5.dp else 0.dp),
+        ) {
             if (shown.isNotEmpty()) {
-                // Бейджи в одну строку — переносить их на вторую нельзя,
-                // строка тогда выросла бы. На 360dp три бейджа
-                // (обычная связка вроде VLESS + Reality + XHTTP) не
-                // помещаются рядом с плиткой флага, звездой и задержкой —
-                // без ограничения третий чип рисуется поверх соседей,
-                // Row в Compose сам не обрезает переполнение. maxLines = 1
-                // + Clip показывают столько целых бейджей, сколько влезает,
-                // и обрубают по границе чипа, а не посреди него.
-                FlowRow(
-                    maxItemsInEachRow = Int.MAX_VALUE,
-                    maxLines = 1,
-                    overflow = FlowRowOverflow.Clip,
-                    horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
-                ) {
-                    shown.forEachIndexed { i, b ->
-                        ProtocolBadge(text = b, first = i == 0, accent = accent)
+                if (compact) {
+                    CompactProtocolLine(badges = shown, accent = accent)
+                } else {
+                    // Бейджи в одну строку — переносить их на вторую нельзя,
+                    // строка тогда выросла бы. На 360dp три бейджа
+                    // (обычная связка вроде VLESS + Reality + XHTTP) не
+                    // помещаются рядом с плиткой флага, звездой и задержкой —
+                    // без ограничения третий чип рисуется поверх соседей,
+                    // Row в Compose сам не обрезает переполнение. maxLines = 1
+                    // + Clip показывают столько целых бейджей, сколько влезает,
+                    // и обрубают по границе чипа, а не посреди него.
+                    FlowRow(
+                        maxItemsInEachRow = Int.MAX_VALUE,
+                        maxLines = 1,
+                        overflow = FlowRowOverflow.Clip,
+                        horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                    ) {
+                        shown.forEachIndexed { i, b ->
+                            ProtocolBadge(text = b, first = i == 0, accent = accent)
+                        }
                     }
                 }
             }
             Text(
                 text = name,
-                color = RvColor.White,
-                style = MaterialTheme.typography.titleMedium,
-                lineHeight = 19.6.sp,
+                color = if (compact && !isActive && accent == HomeLook.Idle && RvColor.isDark) RvColor.whiteA80 else RvColor.White,
+                style = if (compact) CompactTitleStyle else NormalRowTitleStyle,
+                lineHeight = if (compact) 14.5.sp else 18.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                // Вровень с текстом бейджа, а не с краем капсулы — как в макете.
-                modifier = Modifier.padding(start = 5.dp),
+                // В обычном режиме имя сдвинуто на 5 вровень с текстом капсулы;
+                // в компактном капсул нет, поэтому выравнивание строго по левому краю.
+                modifier = if (compact) Modifier else Modifier.padding(start = 5.dp),
             )
         }
 
@@ -368,6 +507,88 @@ private val PingStyle = TextStyle(
     fontSize = 10.sp,
     lineHeight = 11.sp,
     fontWeight = FontWeight.Medium,
+)
+
+@Suppress("DEPRECATION")
+private val CompactBadgeStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 9.5.sp,
+    lineHeight = 11.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 0.02.em,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+private val CompactDotStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 8.sp,
+    lineHeight = 11.sp,
+    fontWeight = FontWeight.Bold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+private val CompactHeaderBadgeStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 10.5.sp,
+    lineHeight = 12.sp,
+    fontWeight = FontWeight.SemiBold,
+    letterSpacing = 0.02.em,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+private val CompactHeaderDotStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 9.sp,
+    lineHeight = 12.sp,
+    fontWeight = FontWeight.Bold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+internal val CompactTitleStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 12.5.sp,
+    lineHeight = 14.5.sp,
+    fontWeight = FontWeight.Bold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+internal val CompactHeaderTitleStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 14.5.sp,
+    lineHeight = 17.sp,
+    fontWeight = FontWeight.Bold,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+internal val CompactFlagStyle = TextStyle(
+    fontSize = 18.sp,
+    lineHeight = 20.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+@Suppress("DEPRECATION")
+internal val CompactHeaderFlagStyle = TextStyle(
+    fontSize = 21.sp,
+    lineHeight = 23.sp,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+)
+
+private val NormalRowTitleStyle = TextStyle(
+    fontFamily = SegoeUi,
+    fontSize = 14.5.sp,
+    lineHeight = 18.sp,
+    fontWeight = FontWeight.Bold,
+)
+
+private val NormalRowFlagStyle = TextStyle(
+    fontSize = 20.sp,
+    lineHeight = 22.sp,
 )
 
 /**

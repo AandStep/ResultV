@@ -17,6 +17,10 @@ import com.resultv.android.theme.SegoeUi
 import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvButtonVariant
+import com.resultv.android.ui.components.RvConfirmDialog
+import com.resultv.android.ui.components.RvDialog
+import com.resultv.android.ui.components.RvKitButton
 import android.widget.Toast
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -33,15 +37,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -224,28 +225,22 @@ fun RoutingProfilesSheetContent(
     }
 
     confirmDelete?.let { victim ->
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text(stringResource(R.string.routing_profiles_delete_confirm, victim.name)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = null
-                    scope.launch {
-                        // Кэш сносится ДО записи конфига: иначе он остаётся без
-                        // владельца и продолжает маршрутизировать.
-                        withContext(Dispatchers.IO) {
-                            RoutingProfileCompiler.forget(dataDir, victim.id)
-                        }
-                        RoutingProfileRepository.delete(victim.id)
+        RvConfirmDialog(
+            title = stringResource(R.string.routing_profiles_delete_confirm, victim.name),
+            confirmLabel = stringResource(R.string.routing_profiles_delete),
+            dismissLabel = stringResource(R.string.routing_sheet_decline),
+            onConfirm = {
+                confirmDelete = null
+                scope.launch {
+                    // Кэш сносится ДО записи конфига: иначе он остаётся без
+                    // владельца и продолжает маршрутизировать.
+                    withContext(Dispatchers.IO) {
+                        RoutingProfileCompiler.forget(dataDir, victim.id)
                     }
-                }) { Text(stringResource(R.string.routing_profiles_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) {
-                    Text(stringResource(R.string.routing_sheet_decline))
+                    RoutingProfileRepository.delete(victim.id)
                 }
             },
-            containerColor = RvColor.Grey,
+            onDismiss = { confirmDelete = null },
         )
     }
 
@@ -390,13 +385,14 @@ private fun CircleAction(
 
 @Composable
 private fun RebuildLink(onClick: () -> Unit, busy: Boolean) {
-    TextButton(
-        onClick = onClick,
-        enabled = !busy,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-    ) {
-        Text(stringResource(R.string.routing_profiles_rebuild), style = CardMeta, color = RvColor.Main)
-    }
+    Text(
+        text = stringResource(R.string.routing_profiles_rebuild),
+        style = CardMeta,
+        color = if (busy) RvColor.whiteA20 else RvColor.Main,
+        modifier = Modifier
+            .clickable(enabled = !busy, role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp),
+    )
 }
 
 /**
@@ -428,36 +424,41 @@ private fun ImportLinkDialog(onDismiss: () -> Unit) {
     var link by remember { mutableStateOf("") }
     val ctx = LocalContext.current
     val trimmed = link.trim()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.routing_profiles_import)) },
-        text = {
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                placeholder = { Text("resultv://routing/...") },
-                maxLines = 4,
-                modifier = Modifier.fillMaxWidth(),
+    RvDialog(
+        title = stringResource(R.string.routing_profiles_import),
+        icon = Icons.Outlined.Link,
+        tint = RvCategory.Main,
+        onDismiss = onDismiss,
+    ) {
+        SheetField(
+            value = link,
+            onValueChange = { link = it },
+            placeholder = "resultv://routing/...",
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        ) {
+            RvKitButton(
+                label = stringResource(R.string.routing_sheet_decline),
+                onClick = onDismiss,
+                variant = RvButtonVariant.Default,
+                modifier = Modifier.weight(1f),
             )
-        },
-        confirmButton = {
-            TextButton(
-                enabled = trimmed.isNotEmpty(),
+            RvKitButton(
+                label = stringResource(R.string.action_add),
                 onClick = {
                     onDismiss()
                     // Тот же путь, что у полученного intent: развилка и превью
                     // живут в DeepLinkImporter, второй копии разбора здесь нет.
                     DeepLinkImporter.import(ctx, trimmed)
                 },
-            ) { Text(stringResource(R.string.action_add)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.routing_sheet_decline))
-            }
-        },
-        containerColor = RvColor.Grey,
-    )
+                variant = RvButtonVariant.Green,
+                enabled = trimmed.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 /**

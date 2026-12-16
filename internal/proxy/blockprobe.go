@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -41,6 +42,7 @@ type probeOutcome struct {
 	ContentType     string
 	Sampled         bool
 	ContentUnusable bool
+	Assets          map[string]webAssetPaths
 }
 
 func (o probeOutcome) reachable() bool { return o.Status > 0 }
@@ -105,26 +107,49 @@ func classifyProbe(direct, viaNode probeOutcome) verdict.Decision {
 	return verdict.Direct
 }
 
-// probeFetch performs one observation: a plain HTTPS GET, either straight out
-// or through the local probe inbound — the loopback listener whose traffic
-// buildRoute forces into the tunnel.
+type probeDialContext func(context.Context, string, string) (net.Conn, error)
+
+// probeFetch performs one observation using the dialer for the chosen path.
 //
 // Declared as a var so tests can hand the classifier synthetic outcomes without
 // opening a socket — the same seam autoprobe.go already uses for
 // autoProbeLookupIPAddr.
-var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcome {
+var probeFetch = func(ctx context.Context, url string, viaNode bool, dial probeDialContext) probeOutcome {
+	return fetchHTTPSProbe(ctx, url, viaNode, dial, false)
+}
+
+const (
+	probeSampleLimit    = 64 * 1024
+	probeAssetScanLimit = 256 * 1024
+)
+
+func readProbeBody(body io.Reader, contentType, host string, collectAssets bool) (int64, map[string]webAssetPaths, error) {
+	if collectAssets && mediaType(contentType) == "text/html" {
+		sample := io.LimitReader(body, probeAssetScanLimit+1)
+		var page bytes.Buffer
+		n, err := io.Copy(&page, sample)
+		if err != nil {
+			return n, nil, err
+		}
+		return n, webAssetsInPage(page.Bytes()[:min(page.Len(), probeAssetScanLimit)], host), nil
+	}
+	sample := io.LimitReader(body, probeSampleLimit+1)
+	n, err := io.Copy(io.Discard, sample)
+	return n, nil, err
+}
+
+func fetchHTTPSProbe(ctx context.Context, url string, viaNode bool, dial probeDialContext, collectAssets bool) probeOutcome {
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
 		DisableKeepAlives:  true,
 		DisableCompression: true,
-		// The direct half has to actually be direct. Left to the standard
-		// dialer it would resolve through the OS resolver, receive a fake
-		// address, and dial into the TUN — measuring the engine it is supposed
-		// to be measuring against.
-		DialContext: probeDirectDial,
+		DialContext:        dial,
 	}
-	if viaNode {
+	if !viaNode && transport.DialContext == nil {
+		transport.DialContext = probeDirectDial
+	}
+	if viaNode && dial == nil {
 		port := probeInboundPort()
 		if port == 0 {
 			// Measuring the direct path twice and calling it a comparison is
@@ -136,9 +161,6 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 			return probeOutcome{Err: err}
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
-		// The node half goes to a loopback listener, so binding it to the
-		// physical adapter would be both pointless and wrong.
-		transport.DialContext = nil
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -158,20 +180,23 @@ var probeFetch = func(ctx context.Context, url string, viaNode bool) probeOutcom
 		return probeOutcome{Err: err, Elapsed: time.Since(start)}
 	}
 	defer resp.Body.Close()
-	// A 200 from a stalled connection is not a usable HTTPS response.
-	const probeSampleLimit = 64 * 1024
+	// Redirects and HTTP errors are classified from the headers. A successful
+	// status also needs a readable page sample: a path can stall after a 200.
 	var n int64
+	var assets map[string]webAssetPaths
+	contentType := resp.Header.Get("Content-Type")
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		n, err = io.Copy(io.Discard, io.LimitReader(resp.Body, probeSampleLimit+1))
+		n, assets, err = readProbeBody(resp.Body, contentType, req.URL.Hostname(), collectAssets)
 	}
 	return probeOutcome{
 		Err:         err,
 		Status:      resp.StatusCode,
 		Location:    resp.Header.Get("Location"),
 		Bytes:       n,
-		Elapsed:     time.Since(start),
-		ContentType: resp.Header.Get("Content-Type"),
 		Sampled:     n > probeSampleLimit,
+		Elapsed:     time.Since(start),
+		ContentType: contentType,
+		Assets:      assets,
 	}
 }
 

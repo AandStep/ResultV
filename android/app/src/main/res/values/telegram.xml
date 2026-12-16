@@ -2,8 +2,8 @@
 <resources>
     <string name="telegram_title">Telegram login</string>
     <string name="telegram_card_description">Import your ResultV subscriptions</string>
-    <string name="telegram_description">If you already have a subscription, click the green Telegram icon to add it. You can buy a subscription from our Telegram bot.</string>
-    <string name="telegram_sign_in">Connect a subscription through Telegram</string>
+    <string name="telegram_description">If you already bought a subscription from @result_vpn_bot, click “Add from Telegram” to add it. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.</string>
+    <string name="telegram_sign_in">Add from Telegram</string>
     <string name="telegram_buy">Buy in Telegram</string>
     <string name="telegram_waiting">Continue on the website.</string>
     <string name="telegram_cancel_login">Cancel login</string>

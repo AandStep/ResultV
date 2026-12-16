@@ -89,6 +89,7 @@ data class SettingsState(
      */
     val subscriptionUserAgent: String = "",
     val appearanceTheme: AppearanceTheme = AppearanceTheme.Dark,
+    val compactServerList: Boolean = false,
 )
 
 object SettingsRepository {
@@ -115,6 +116,7 @@ object SettingsRepository {
     private const val K_SUB_HWID = "sub_send_hwid"
     private const val K_SUB_UA = "sub_user_agent"
     private const val K_APPEARANCE_THEME = "appearance_theme"
+    private const val K_COMPACT_SERVER_LIST = "compact_server_list"
 
     private lateinit var prefs: SharedPreferences
 
@@ -182,12 +184,18 @@ object SettingsRepository {
             subscriptionSendHwid = prefs.getBoolean(K_SUB_HWID, true),
             subscriptionUserAgent = prefs.getString(K_SUB_UA, "") ?: "",
             appearanceTheme = appearanceTheme(prefs),
+            compactServerList = prefs.getBoolean(K_COMPACT_SERVER_LIST, false),
         )
     }
 
     fun setAppearanceTheme(theme: AppearanceTheme) = mutate {
         prefs.edit().putString(K_APPEARANCE_THEME, theme.preference).apply()
         it.copy(appearanceTheme = theme)
+    }
+
+    fun setCompactServerList(enabled: Boolean) = mutate {
+        prefs.edit().putBoolean(K_COMPACT_SERVER_LIST, enabled).apply()
+        it.copy(compactServerList = enabled)
     }
 
     fun setDnsPreset(preset: String, custom: String = "") = mutate {

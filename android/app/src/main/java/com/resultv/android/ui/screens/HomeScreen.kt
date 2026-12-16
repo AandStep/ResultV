@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -29,15 +30,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Bolt
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +62,9 @@ import com.resultv.android.theme.RvIcon
 import com.resultv.android.theme.RvRadius
 import com.resultv.android.theme.RvSpace
 import com.resultv.android.theme.rvBorder
+import com.resultv.android.ui.components.CompactHeaderFlagStyle
+import com.resultv.android.ui.components.CompactHeaderTitleStyle
+import com.resultv.android.ui.components.CompactProtocolLine
 import com.resultv.android.ui.components.HomeLook
 import com.resultv.android.ui.components.PowerButton
 import com.resultv.android.ui.components.ProfileEditSheet
@@ -72,6 +75,7 @@ import com.resultv.android.ui.components.ProtocolBadge
 import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvConfirmDialog
 import com.resultv.android.ui.components.ServerRow
 import com.resultv.android.ui.components.SpeedTile
 import com.resultv.android.ui.components.UptimeChip
@@ -82,6 +86,7 @@ import com.resultv.android.vpn.canEditConnection
 import com.resultv.android.vpn.PingRepository
 import com.resultv.android.vpn.Profile
 import com.resultv.android.vpn.ProfileRepository
+import com.resultv.android.vpn.SettingsRepository
 import com.resultv.android.vpn.Subscription
 import com.resultv.android.vpn.SubscriptionRepository
 import com.resultv.android.vpn.VpnState
@@ -101,6 +106,8 @@ fun HomeScreen(
     val pings by PingRepository.results.collectAsStateWithLifecycle()
     val pingInflight by PingRepository.inflight.collectAsStateWithLifecycle()
     val countries by CountryRepository.results.collectAsStateWithLifecycle()
+    val settings by SettingsRepository.state.collectAsStateWithLifecycle()
+    val compact = settings.compactServerList
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dataDir = remember(ctx) { ctx.filesDir.absolutePath }
@@ -157,7 +164,7 @@ fun HomeScreen(
         // Кнопки по 36 ради пальца: между глифами 20, как в макете, и край
         // последнего глифа сдвигом ложится на поле страницы.
         Row(
-            modifier = Modifier.fillMaxWidth().height(30.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             UptimeChip(status = status)
@@ -184,7 +191,7 @@ fun HomeScreen(
         Spacer(Modifier.height(HomeGap.panel))
 
         // Active profile selector + expandable picker — one Card.
-        val listShape = RoundedCornerShape(RvRadius.panel)
+        val listShape = RoundedCornerShape(if (compact) 16.dp else RvRadius.panel)
         Card(
             shape = listShape,
             colors = CardDefaults.cardColors(containerColor = RvColor.Black),
@@ -198,6 +205,7 @@ fun HomeScreen(
                     activeCountry = active?.let { it.country ?: countries[it.id] },
                     accent = homeLook(status),
                     expanded = dropdownOpen,
+                    compact = compact,
                     onToggle = { dropdownOpen = !dropdownOpen },
                 )
                 AnimatedVisibility(visible = dropdownOpen) {
@@ -210,6 +218,7 @@ fun HomeScreen(
                         pingInflight = pingInflight,
                         countries = countries,
                         sortMode = sortMode,
+                        compact = compact,
                         // Список не сворачивается сам: промахнувшийся
                         // перевыбирает сразу, закрывают его стрелкой.
                         onSelect = { ProfileRepository.setActive(it.id) },
@@ -271,19 +280,15 @@ fun HomeScreen(
     }
 
     pendingDeleteProfile?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteProfile = null },
-            title = { Text(stringResource(R.string.proxies_delete_title)) },
-            text = { Text(stringResource(R.string.proxies_delete_message, target.name), color = RvColor.description) },
-            confirmButton = {
-                TextButton(onClick = {
-                    ProfileRepository.remove(target.id)
-                    pendingDeleteProfile = null
-                }) { Text(stringResource(R.string.action_delete), color = RvColor.Errors) }
+        RvConfirmDialog(
+            title = stringResource(R.string.proxies_delete_title),
+            message = stringResource(R.string.proxies_delete_message, target.name),
+            confirmLabel = stringResource(R.string.action_delete),
+            onConfirm = {
+                ProfileRepository.remove(target.id)
+                pendingDeleteProfile = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteProfile = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
+            onDismiss = { pendingDeleteProfile = null },
         )
     }
 }
@@ -338,6 +343,7 @@ private fun ActiveProfileRow(
     activeCountry: String?,
     accent: HomeLook,
     expanded: Boolean,
+    compact: Boolean = false,
     onToggle: () -> Unit,
 ) {
     // Метрики — ServerItem мобильного макета (Figma 6859:5086).
@@ -346,48 +352,64 @@ private fun ActiveProfileRow(
             .fillMaxWidth()
             .background(RvColor.Grey)
             .clickable(onClick = onToggle)
-            .padding(start = 15.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+            .padding(
+                start = if (compact) 12.dp else 15.dp,
+                end = if (compact) 12.dp else 14.dp,
+                top = if (compact) 11.dp else 14.dp,
+                bottom = if (compact) 11.dp else 14.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 9.dp else RvSpace.nest3),
     ) {
-        // Общая с ServerRow плитка (см. её KDoc в ServerRow.kt) — здесь
-        // масштаб шапки: 46dp/23dp против 44dp/22dp у строки списка.
-        // activeCountry уже null всякий раз, когда active == null (см.
-        // вычисление в вызывающем коде), так что отдельная ветка не нужна.
+        // Шапка родителя в компактном режиме крупнее дочерних строк списка
+        // (высота ~60 dp против ~41 dp у строк): плитка 38 dp, флаг 21 sp,
+        // внутренний зазор 9 dp меньше внешнего отступа 12 dp.
         ProfileTile(
             accent = accent,
             isAuto = active?.isAuto ?: false,
             countryCode = activeCountry,
-            size = 46.dp,
-            glyph = 23.dp,
-            flagStyle = MaterialTheme.typography.headlineSmall,
+            size = if (compact) 38.dp else 46.dp,
+            glyph = if (compact) 21.dp else 23.dp,
+            flagStyle = if (compact) CompactHeaderFlagStyle else MaterialTheme.typography.headlineSmall,
+            transparentTile = false,
+            cornerRadius = if (compact) 9.dp else RvRadius.chip,
         )
 
-        Column(modifier = Modifier.weight(1f)) {
-            val shown = when {
-                active == null -> emptyList()
-                active.isAuto -> listOf(stringResource(R.string.badge_auto))
-                else -> active.badges
-            }
+        val shown = when {
+            active == null -> emptyList()
+            active.isAuto -> listOf(stringResource(R.string.badge_auto))
+            else -> active.badges
+        }
+        val title = active?.let { serverDisplayName(it.name, activeCountry) }
+            ?: stringResource(R.string.home_no_profile_selected)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(if (compact) Modifier.offset(y = (-0.5).dp) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 0.dp),
+        ) {
             if (shown.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                    shown.forEachIndexed { i, b ->
-                        ProtocolBadge(text = b, first = i == 0, accent = accent)
+                if (compact) {
+                    CompactProtocolLine(badges = shown, accent = accent, header = true)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                        shown.forEachIndexed { i, b ->
+                            ProtocolBadge(text = b, first = i == 0, accent = accent)
+                        }
                     }
                 }
             }
             Text(
-                text = active?.let { serverDisplayName(it.name, activeCountry) }
-                    ?: stringResource(R.string.home_no_profile_selected),
-                style = MaterialTheme.typography.titleMedium,
-                lineHeight = 19.6.sp,
+                text = title,
+                style = if (compact) CompactHeaderTitleStyle else MaterialTheme.typography.titleMedium,
+                lineHeight = if (compact) 17.sp else 19.6.sp,
                 fontWeight = FontWeight.Bold,
                 color = RvColor.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                // В макете имя сдвинуто на 5 — вровень с текстом бейджа, а
-                // не с краем его капсулы.
-                modifier = Modifier.padding(start = 5.dp),
+                // В обычном режиме имя сдвинуто на 5 вровень с текстом капсулы;
+                // в компактном капсул нет, поэтому выравнивание по левому краю.
+                modifier = if (compact) Modifier else Modifier.padding(start = 5.dp),
             )
         }
 
@@ -421,6 +443,7 @@ private fun ProfileDropdown(
     pingInflight: Set<String>,
     countries: Map<String, String>,
     sortMode: ProfileSortMode,
+    compact: Boolean = false,
     onSelect: (Profile) -> Unit,
     onLongPress: (Profile) -> Unit,
 ) {
@@ -447,13 +470,22 @@ private fun ProfileDropdown(
             return@Column
         }
 
+        if (compact) {
+            HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
+        }
         val showHeaders = groups.size > 1 || groups.any { it.kind == HomeGroupKind.Favorites }
-        groups.forEach { group ->
+        groups.forEachIndexed { groupIdx, group ->
             if (showHeaders) {
-                HomeGroupHeader(group)
+                if (compact && groupIdx > 0) {
+                    HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
+                }
+                HomeGroupHeader(group, compact = compact)
             }
-            group.profiles.forEach { p ->
+            group.profiles.forEachIndexed { rowIdx, p ->
                 key(p.id) {
+                    if (compact && rowIdx > 0) {
+                        HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
+                    }
                     if (p.isSection) {
                         SectionLabel(p.name)
                     } else {
@@ -473,6 +505,8 @@ private fun ProfileDropdown(
                             latencyMs = pings[p.id]?.takeIf { it.reachable }?.latencyMs,
                             offlineReason = pings[p.id]?.takeUnless { it.reachable }?.reason,
                             isLoading = p.id in pingInflight,
+                            compact = compact,
+                            isLast = groupIdx == groups.lastIndex && rowIdx == group.profiles.lastIndex,
                         )
                     }
                 }
@@ -539,12 +573,17 @@ private fun buildHomeGroups(
 }
 
 @Composable
-private fun HomeGroupHeader(group: HomeGroup) {
+private fun HomeGroupHeader(group: HomeGroup, compact: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(RvColor.Black)
-            .padding(start = RvSpace.nest1, end = RvSpace.nest1, top = RvSpace.nest2, bottom = RvSpace.xs),
+            .padding(
+                start = if (compact) 9.dp else RvSpace.nest1,
+                end = if (compact) 10.dp else RvSpace.nest1,
+                top = if (compact) 8.dp else RvSpace.nest2,
+                bottom = if (compact) 4.dp else RvSpace.xs,
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {

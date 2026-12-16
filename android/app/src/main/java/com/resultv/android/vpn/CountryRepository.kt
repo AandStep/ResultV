@@ -53,6 +53,7 @@ internal class CountryLookups(
     val results: StateFlow<Map<String, String>> = _results.asStateFlow()
 
     private var hostsByProfile = emptyMap<String, String>()
+    private var localCountriesByProfile = emptyMap<String, String>()
     private val countriesByHost = HashMap<String, String>()
     private val inFlight = HashSet<String>()
 
@@ -67,10 +68,21 @@ internal class CountryLookups(
      */
     fun resolve(profiles: List<Profile>, dataDir: String) {
         val pending = synchronized(this) {
-            hostsByProfile = profiles.mapNotNull { p ->
-                if (p.isSection || p.isAuto || !p.country.isNullOrBlank()) return@mapNotNull null
-                hostFor(p)?.let { p.id to it }
-            }.toMap()
+            val hosts = HashMap<String, String>()
+            val local = HashMap<String, String>()
+            for (p in profiles) {
+                if (p.isSection || p.isAuto || !p.country.isNullOrBlank()) continue
+                val entry = entryFor(p) ?: continue
+                val detected = entry.optString("country").trim().lowercase()
+                if (detected.length == 2) {
+                    local[p.id] = detected
+                    continue
+                }
+                val host = entry.optString("ip").trim().removeSurrounding("[", "]").lowercase()
+                if (host.isNotBlank()) hosts[p.id] = host
+            }
+            localCountriesByProfile = local
+            hostsByProfile = hosts
             publishResults()
             hostsByProfile.values.filter { it !in countriesByHost && inFlight.add(it) }
         }
@@ -120,17 +132,18 @@ internal class CountryLookups(
     /** Caller holds the monitor. */
     private fun publishResults() {
         _results.value = buildMap {
+            putAll(localCountriesByProfile)
             for ((id, host) in hostsByProfile) {
                 countriesByHost[host]?.let { put(id, it) }
             }
         }
     }
 
-    /** Pull the server host (ip/domain) out of a profile, or null if none. */
-    private fun hostFor(p: Profile): String? {
+    /** Pull the parsed ProxyEntry out of a profile, or null if none / AUTO. */
+    private fun entryFor(p: Profile): JSONObject? {
         val entry = p.cachedEntry() ?: uriEntry(p) ?: return null
         if (entry.optString("type").equals("AUTO", ignoreCase = true)) return null
-        return entry.optString("ip").trim().removeSurrounding("[", "]").lowercase().takeIf { it.isNotBlank() }
+        return entry
     }
 
     private fun uriEntry(p: Profile): JSONObject? {

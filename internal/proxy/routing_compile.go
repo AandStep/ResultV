@@ -24,7 +24,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"resultproxy-wails/internal/config"
 )
@@ -92,8 +94,51 @@ func validateGeoBlob(kind string, blob []byte) error {
 	return nil
 }
 
+// latestCachedGeoFile returns the newest valid locally cached geo database of
+// the given kind, used as a fallback when a fresh download fails (for example
+// when a provider's CDN is temporarily unreachable without VPN).
+func latestCachedGeoFile(dataDir, kind string) []byte {
+	entries, err := os.ReadDir(geoDataDir(dataDir))
+	if err != nil {
+		return nil
+	}
+	prefix := kind + "-"
+	type candidate struct {
+		path    string
+		modTime int64
+	}
+	var cands []candidate
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".dat") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.Size() == 0 {
+			continue
+		}
+		cands = append(cands, candidate{
+			path:    filepath.Join(geoDataDir(dataDir), name),
+			modTime: info.ModTime().UnixNano(),
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].modTime > cands[j].modTime })
+	for _, c := range cands {
+		blob, err := os.ReadFile(c.path)
+		if err == nil && len(blob) > 0 && validateGeoBlob(kind, blob) == nil {
+			return blob
+		}
+	}
+	return nil
+}
+
 // ensureGeoFile returns the cached bytes, fetching them first if the cache is
-// cold. force re-fetches even when a cache exists.
+// cold. force re-fetches even when a cache exists. When a non-forced download
+// fails, falls back to the newest valid cached database of the same kind so
+// routing stays usable offline or when the upstream CDN is throttled.
 func ensureGeoFile(ctx context.Context, dataDir, kind, url string, allowInsecure, force bool) ([]byte, error) {
 	if url == "" {
 		return nil, nil
@@ -106,6 +151,11 @@ func ensureGeoFile(ctx context.Context, dataDir, kind, url string, allowInsecure
 	}
 	blob, err := FetchRoutingPayload(ctx, url, allowInsecure)
 	if err != nil {
+		if !force {
+			if fallback := latestCachedGeoFile(dataDir, kind); len(fallback) > 0 {
+				return fallback, nil
+			}
+		}
 		return nil, fmt.Errorf("не удалось скачать %s: %w", kind, err)
 	}
 	// Refuse to cache something that is not a geo database. Without this, a
@@ -151,40 +201,57 @@ func writeGeoFileAtomic(path string, blob []byte) error {
 
 // loadGeoDatabases fetches and parses whatever databases the profile references.
 // A profile with no geo tokens needs neither file and gets empty databases —
-// its plain domains and CIDRs still resolve.
+// its plain domains and CIDRs still resolve. When both databases are needed,
+// they are fetched concurrently to halve cold-start latency.
 func loadGeoDatabases(ctx context.Context, p config.RoutingProfile, dataDir string, force bool) (GeoDatabases, error) {
 	var db GeoDatabases
 	needSite, needIP := ProfileNeedsGeo(p)
 
+	var (
+		siteBlob, ipBlob []byte
+		siteErr, ipErr   error
+		wg               sync.WaitGroup
+	)
 	if needSite {
-		blob, err := ensureGeoFile(ctx, dataDir, geoKindSite, p.GeoSiteURL, p.AllowInsecure, force)
-		if err != nil {
-			return db, err
-		}
-		if len(blob) > 0 {
-			sites, dropped, perr := ParseGeoSiteDat(blob)
-			if perr != nil {
-				return db, perr
-			}
-			db.Sites = sites
-			db.SiteDropped = dropped
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			siteBlob, siteErr = ensureGeoFile(ctx, dataDir, geoKindSite, p.GeoSiteURL, p.AllowInsecure, force)
+		}()
 	}
 	if needIP {
-		blob, err := ensureGeoFile(ctx, dataDir, geoKindIP, p.GeoIPURL, p.AllowInsecure, force)
-		if err != nil {
-			return db, err
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ipBlob, ipErr = ensureGeoFile(ctx, dataDir, geoKindIP, p.GeoIPURL, p.AllowInsecure, force)
+		}()
+	}
+	wg.Wait()
+
+	if siteErr != nil {
+		return db, siteErr
+	}
+	if ipErr != nil {
+		return db, ipErr
+	}
+
+	if len(siteBlob) > 0 {
+		sites, dropped, perr := ParseGeoSiteDat(siteBlob)
+		if perr != nil {
+			return db, perr
 		}
-		if len(blob) > 0 {
-			ips, inverted, perr := ParseGeoIPDat(blob)
-			if perr != nil {
-				return db, perr
-			}
-			db.IPs = ips
-			db.InvertedIPs = make(map[string]struct{}, len(inverted))
-			for _, n := range inverted {
-				db.InvertedIPs[n] = struct{}{}
-			}
+		db.Sites = sites
+		db.SiteDropped = dropped
+	}
+	if len(ipBlob) > 0 {
+		ips, inverted, perr := ParseGeoIPDat(ipBlob)
+		if perr != nil {
+			return db, perr
+		}
+		db.IPs = ips
+		db.InvertedIPs = make(map[string]struct{}, len(inverted))
+		for _, n := range inverted {
+			db.InvertedIPs[n] = struct{}{}
 		}
 	}
 	return db, nil

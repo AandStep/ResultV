@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -22,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.resultv.android.theme.RvColor
@@ -37,7 +41,8 @@ import com.resultv.android.theme.RvSpace
  * 50 %, а вместо кривой стоит плоская линия. Иначе страница меняла бы
  * высоту в момент подключения — ровно тогда, когда на неё смотрят.
  *
- * Метрики — мобильный макет (Figma 6856:4895): высота 120, скругление 20,
+ * Метрики — мобильный макет (Figma 6856:4895): высота от 120 (при крупном
+ * системном шрифте растёт вместе с текстом, не сжимая график), скругление 20,
  * поле 14, подписи 12 Semibold, сумма 14 Bold.
  */
 private val TILE_HEIGHT = 120.dp
@@ -66,37 +71,80 @@ fun SpeedTile(
 
     val labelStyle = MaterialTheme.typography.labelMedium.copy(
         fontSize = 12.sp,
-        lineHeight = 13.2.sp,
+        lineHeight = 14.sp,
         fontWeight = FontWeight.SemiBold,
     )
+    // При крупном системном шрифте «Отправлено» и «0 кб/с» рядом не влезают
+    // в половину ширины экрана — разносим их по двум строкам, чтобы скорость
+    // не рвалась на «0 / кб/ / с» и обе плитки сохраняли одинаковую высоту.
+    val stackHeader = LocalDensity.current.fontScale > 1.15f
 
     Card(
-        modifier = modifier.height(TILE_HEIGHT),
+        modifier = modifier.heightIn(min = TILE_HEIGHT),
         shape = RoundedCornerShape(RvRadius.panel),
         colors = CardDefaults.cardColors(containerColor = RvColor.Grey),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight().padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = TILE_HEIGHT)
+                .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
-                modifier = Modifier.alpha(dataAlpha),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = RvSpace.nest3)
+                    .alpha(dataAlpha),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label, style = labelStyle, color = RvColor.description)
-                    Text(rate, style = labelStyle, color = RvColor.description)
+                if (stackHeader) {
+                    Text(
+                        text = label,
+                        style = labelStyle,
+                        color = RvColor.description,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = rate,
+                        style = labelStyle,
+                        color = RvColor.description,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            style = labelStyle,
+                            color = RvColor.description,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = rate,
+                            style = labelStyle,
+                            color = RvColor.description,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
                 Text(
-                    total,
+                    text = total,
                     style = MaterialTheme.typography.titleMedium,
                     lineHeight = 19.6.sp,
                     fontWeight = FontWeight.Bold,
                     color = color,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 

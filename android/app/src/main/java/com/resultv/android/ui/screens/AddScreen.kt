@@ -24,12 +24,16 @@ import com.resultv.android.ui.components.RvBigButton
 import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvCheckbox
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,16 +44,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -158,24 +161,27 @@ fun AddScreen(
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
         // Быстрые источники: файл, буфер, QR — плитки BigBtn макета.
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        ) {
             RvBigButton(
                 icon = painterResource(R.drawable.ic_upload_file),
                 label = stringResource(R.string.add_quick_file_title),
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             RvBigButton(
                 icon = painterResource(R.drawable.ic_paste),
                 label = stringResource(R.string.add_quick_clipboard_title),
                 onClick = { pasteFromClipboard(ctx, scope, dataDir) { importMessage = it } },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             RvBigButton(
                 icon = painterResource(R.drawable.ic_qr_scan),
                 label = stringResource(R.string.add_quick_qr_title),
                 onClick = { scanQr(ctx) { importMessage = it } },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
 
@@ -230,7 +236,7 @@ private val AddProtocols = listOf(
 private fun ProtocolRow(selected: String, onSelect: (String) -> Unit) {
     val scroll = rememberScrollState()
     val colors = RvColor
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         Row(
             modifier = Modifier.horizontalScroll(scroll),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
@@ -263,7 +269,7 @@ private fun ProtocolRow(selected: String, onSelect: (String) -> Unit) {
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .width(96.dp)
-                    .height(52.dp)
+                    .fillMaxHeight()
                     .background(Brush.horizontalGradient(listOf(Color.Transparent, RvColor.Grey))),
             )
         }
@@ -528,16 +534,21 @@ private fun LinkPane(dataDir: String, onDone: () -> Unit) {
                     }
                 }
                 if (realCount > 0) {
-                    TextButton(onClick = {
-                        selected.value = if (allSelected) emptySet() else realKeys
-                    }) {
-                        Text(
-                            stringResource(
-                                if (allSelected) R.string.add_sub_clear_all
-                                else R.string.add_sub_select_all,
-                            ),
-                        )
-                    }
+                    Text(
+                        text = stringResource(
+                            if (allSelected) R.string.add_sub_clear_all
+                            else R.string.add_sub_select_all,
+                        ),
+                        style = RvButtonLabel,
+                        fontWeight = FontWeight.Bold,
+                        color = RvColor.Main,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                selected.value = if (allSelected) emptySet() else realKeys
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             }
 
@@ -581,22 +592,28 @@ private fun LinkPane(dataDir: String, onDone: () -> Unit) {
                         )
                         return@items
                     }
+                    val checked = e.key in selected.value
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val checked = e.key in selected.value
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = { now ->
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .toggleable(
+                                value = checked,
+                                role = androidx.compose.ui.semantics.Role.Checkbox,
+                            ) { now ->
                                 selected.value = if (now) selected.value + e.key
                                 else selected.value - e.key
-                            },
-                        )
-                        Column(modifier = Modifier.padding(start = RvSpace.xs)) {
+                            }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+                    ) {
+                        RvCheckbox(checked = checked)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 e.name,
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = RvColor.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

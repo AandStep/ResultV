@@ -237,18 +237,33 @@ func PingWireGuardLANBind(host string, port int) (latencyMs int64, reachable boo
 	return PingProxyUDPLANBind(host, port)
 }
 
-func PingHysteria2QUICLANBind(host string, port int) (latencyMs int64, reachable bool, reason, checkType string) {
-	latency, ok, r := quicHandshakeLANProbe(host, port)
+var pingLANProbe = PingProxyLANBind
+
+func PingHysteria2QUICLANBind(host string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
+	latency, ok, r := quicHandshakeLANProbe(host, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake_lan_bind"
 	}
 
-	tcpLatency, tcpOK, tcpReason := PingProxyLANBind(host, port)
+	tcpLatency, tcpOK, tcpReason := pingLANProbe(host, port)
 	if tcpOK {
 		return tcpLatency, true, "", "tcp_lan_fallback"
 	}
 	if r == "" {
 		r = tcpReason
+	}
+	return 0, false, r, "quic_handshake_lan_bind"
+}
+
+// PingHysteria2QUICStrictLANBind is PingHysteria2QUICStrict sent from the
+// physical adapter.
+func PingHysteria2QUICStrictLANBind(host string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
+	latency, ok, r := quicHandshakeLANProbe(host, port, opts)
+	if ok {
+		return latency, true, "", "quic_handshake_lan_bind"
+	}
+	if r == "" {
+		r = "quic_handshake_failed"
 	}
 	return 0, false, r, "quic_handshake_lan_bind"
 }

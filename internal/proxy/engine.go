@@ -325,10 +325,12 @@ type SBOutbound struct {
 	// Строка VLESS Encryption — раньше терялась молча.
 	Encryption string `json:"encryption,omitempty"`
 	// Hysteria2 port hopping.
-	ServerPorts    []string     `json:"server_ports,omitempty"`
-	HopInterval    string       `json:"hop_interval,omitempty"`
-	HopIntervalMax string       `json:"hop_interval_max,omitempty"`
-	Multiplex      *SBMultiplex `json:"multiplex,omitempty"`
+	ServerPorts     []string     `json:"server_ports,omitempty"`
+	HopInterval     string       `json:"hop_interval,omitempty"`
+	HopIntervalMax  string       `json:"hop_interval_max,omitempty"`
+	IdleTimeout     string       `json:"idle_timeout,omitempty"`
+	KeepAlivePeriod string       `json:"keep_alive_period,omitempty"`
+	Multiplex       *SBMultiplex `json:"multiplex,omitempty"`
 
 	// urltest/selector group fields (mobile kill-switch only; omitempty keeps
 	// every existing outbound's JSON byte-identical).
@@ -1681,8 +1683,8 @@ func PingProxy(ip string, port int) (latencyMs int64, reachable bool, reason str
 	return elapsed.Milliseconds(), true, ""
 }
 
-func PingHysteria2QUIC(ip string, port int) (latencyMs int64, reachable bool, reason, checkType string) {
-	latency, ok, r := quicHandshakeProbe(ip, port)
+func PingHysteria2QUIC(ip string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
+	latency, ok, r := quicHandshakeProbe(ip, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake"
 	}

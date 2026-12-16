@@ -230,6 +230,7 @@ internal fun SettingsScreen(
                 SettingsSubcategory.Experimental -> ExperimentalGroup(settings)
                 SettingsSubcategory.Appearance -> AppearanceGroup(
                     theme = settings.appearanceTheme,
+                    compactServerList = settings.compactServerList,
                     onBeforeRecreate = { activeSheet = null },
                 )
             }
@@ -538,7 +539,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-private fun AppearanceGroup(theme: AppearanceTheme, onBeforeRecreate: () -> Unit) {
+private fun AppearanceGroup(
+    theme: AppearanceTheme,
+    compactServerList: Boolean,
+    onBeforeRecreate: () -> Unit,
+) {
     val ctx = LocalContext.current
     val activity = remember(ctx) { ctx.findActivity() }
     val currentLang = remember(activity) { LocaleManager.currentLocale(ctx) ?: "EN" }
@@ -563,6 +568,7 @@ private fun AppearanceGroup(theme: AppearanceTheme, onBeforeRecreate: () -> Unit
                 )
             },
         )
+        SheetDivider()
         SheetRow(
             icon = Icons.Outlined.Palette,
             tint = RvCategory.Violet,
@@ -579,6 +585,15 @@ private fun AppearanceGroup(theme: AppearanceTheme, onBeforeRecreate: () -> Unit
                     onSelect = SettingsRepository::setAppearanceTheme,
                 )
             },
+        )
+        SheetDivider()
+        SheetToggleRow(
+            icon = Icons.Outlined.ViewAgenda,
+            tint = RvCategory.Violet,
+            title = stringResource(R.string.settings_appearance_compact_title),
+            subtitle = stringResource(R.string.settings_appearance_compact_desc),
+            checked = compactServerList,
+            onCheckedChange = SettingsRepository::setCompactServerList,
         )
     }
 }

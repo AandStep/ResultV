@@ -128,19 +128,7 @@ func availableAdBlockRuleSetTags(dataDir string) []string {
 // validation we delete it (best effort) and report false — the caller falls
 // back to a remote rule_set and the next refresh writes a clean copy.
 func localAdBlockSRSUsable(path string) bool {
-	st, err := os.Stat(path)
-	if err != nil || st.Size() < minLocalSRSBytes {
-		return false
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	if err := validateSRS(data); err != nil {
-		_ = os.Remove(path) // self-heal: drop the corrupt copy so remote takes over
-		return false
-	}
-	return true
+	return validateSRSFile(path, minLocalSRSBytes)
 }
 
 // adBlockRuleSetTags returns the rule_set tags the reject rules reference.

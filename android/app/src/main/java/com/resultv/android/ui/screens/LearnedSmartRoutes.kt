@@ -3,11 +3,9 @@ package com.resultv.android.ui.screens
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Route
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +20,7 @@ import com.resultv.android.R
 import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
 import com.resultv.android.ui.components.RemovableTagList
+import com.resultv.android.ui.components.RvConfirmDialog
 import com.resultv.android.vpn.NativeCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -123,19 +122,16 @@ internal fun LearnedSmartRoutesRow() {
     )
 
     if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text(stringResource(R.string.learned_routes_reset)) },
-            text = { Text(stringResource(R.string.learned_routes_reset_desc)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmReset = false
-                    edit { Mobile.clearAdaptiveSmartLearnedRoutes(dataDir) }
-                }) { Text(stringResource(R.string.learned_routes_reset_action)) }
+        RvConfirmDialog(
+            title = stringResource(R.string.learned_routes_reset),
+            message = stringResource(R.string.learned_routes_reset_desc),
+            confirmLabel = stringResource(R.string.learned_routes_reset_action),
+            dismissLabel = stringResource(android.R.string.cancel),
+            onConfirm = {
+                confirmReset = false
+                edit { Mobile.clearAdaptiveSmartLearnedRoutes(dataDir) }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text(stringResource(android.R.string.cancel)) }
-            },
+            onDismiss = { confirmReset = false },
         )
     }
 }

@@ -20,6 +20,16 @@ class BrowserAdBlockAttachment(
     scope: CoroutineScope,
     reloadConfig: () -> String?,
 ) {
+    companion object {
+        fun prewarmIfEnabled(context: Context, scope: CoroutineScope) {}
+    }
+
+    fun prewarmAsync() {}
+
+    fun tryStartPreConnect(): Boolean = false
+
+    fun verifyPreConnected() {}
+
     fun attach(attemptsDone: Int = 0) {}
 
     fun stopWatchdog() {}

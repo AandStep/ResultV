@@ -38,4 +38,8 @@ func StartFilterProxy(dataDir string, listenPort int) (string, error) {
 
 func StopFilterProxy() {}
 
+func PrewarmFilterProxy(dataDir string) {}
+
+func IsFilterProxyWarm(dataDir string) bool { return false }
+
 func FilterStatus(dataDir string) (string, error) { return "", ErrMITMUnavailable }

@@ -148,6 +148,24 @@ func StopFilterProxy() {
 	}
 }
 
+// PrewarmFilterProxy builds and caches the MITM filter engine and indices in
+// the background so StartFilterProxy binds in milliseconds on connect.
+func PrewarmFilterProxy(dataDir string) {
+	if strings.TrimSpace(dataDir) == "" {
+		return
+	}
+	_ = getFilterManager(dataDir).Prewarm()
+}
+
+// IsFilterProxyWarm reports whether the filter engine and indices are already
+// cached in memory for the current on-disk filter files.
+func IsFilterProxyWarm(dataDir string) bool {
+	if strings.TrimSpace(dataDir) == "" {
+		return false
+	}
+	return getFilterManager(dataDir).IsEngineWarm()
+}
+
 // FilterStatus returns the browser MITM ad blocker's current status as
 // JSON, for the Android Settings screen.
 func FilterStatus(dataDir string) (string, error) {

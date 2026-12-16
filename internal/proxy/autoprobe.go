@@ -37,6 +37,7 @@ import (
 // here so the auto sweep and its tests get the same substitution point desktop
 // has, without touching engine.go's ping surface.
 var pingHysteria2Probe = PingHysteria2QUIC
+var pingHysteria2StrictProbe = PingHysteria2QUICStrict
 var pingWireGuardProbe = PingWireGuard
 
 // autoProbeConcurrency bounds in-flight probes. Probes are network-bound and
@@ -250,7 +251,8 @@ func autoWireGuardProbe(e config.ProxyEntry) (rtt int64, ok bool, stage, reason 
 func probeTransport(e config.ProxyEntry) (rtt int64, ok bool, stage, reason string) {
 	switch strings.ToUpper(strings.TrimSpace(e.Type)) {
 	case "HYSTERIA2":
-		rtt, ok, reason, stage = pingHysteria2Probe(e.IP, e.Port)
+		hy2Opts := hysteria2QUICOptionsForEntry(e)
+		rtt, ok, reason, stage = pingHysteria2StrictProbe(e.IP, e.Port, hy2Opts)
 		return rtt, ok, stage, reason
 	case "WIREGUARD", "AMNEZIAWG":
 		return autoWireGuardProbe(e)

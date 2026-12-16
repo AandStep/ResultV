@@ -1,25 +1,32 @@
 package com.resultv.android.ui.components
 
 import android.content.Intent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Home
@@ -28,16 +35,9 @@ import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -48,18 +48,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.resultv.android.R
 import com.resultv.android.theme.CategoryTint
 import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.SegoeUi
+import com.resultv.android.theme.rvBorder
+import com.resultv.android.ui.screens.RvSwitch
 import com.resultv.android.vpn.Subscription
 
 /**
@@ -71,25 +82,17 @@ data class SubscriptionEditResult(
     val customRefreshIntervalMinutes: Int,
 )
 
+private val SubSheetTitle = TextStyle(fontFamily = SegoeUi, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
+private val SubSheetDesc = TextStyle(fontFamily = SegoeUi, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+private val SubRowTitle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 15.6.sp, fontWeight = FontWeight.Bold)
+private val SubFieldStyle = TextStyle(fontFamily = SegoeUi, fontSize = 12.sp, lineHeight = 16.8.sp, fontWeight = FontWeight.SemiBold)
+
 /**
- * Bottom-sheet settings panel for a single [Subscription]. Visual language is
- * taken verbatim from `SettingsScreen`'s sub-category sheets: `RvColor.Grey`
- * container, a drag handle, NO inner cards — every option is a flat row laid
- * out on the sheet background, separated by `RvColor.LightGray`
- * [HorizontalDivider]s, with the same `vertical = 8.dp` row rhythm and
- * `spacedBy(12.dp)` column spacing the settings groups ship.
- *
- * Sections:
- *   • Name (single labelled OutlinedTextField row).
- *   • Visibility — show-on-home toggle.
- *   • Refresh — custom-interval toggle + chip flow.
- *   • Links — surfaced only when the panel response carried at least one
- *     known link header (currently `Support-Url`). No hardcoded fallbacks.
- *
- * The panel URL is intentionally NOT editable here — re-rotating the URL is
- * the import flow's job.
+ * Шторка настроек подписки в стиле ResultV (`SettingsSheet` + `SubscriptionDialog.css` с ПК):
+ * чёрный лист, круглая плитка и крестик 32, карточки `Grey` с обводкой, фирменное поле
+ * имени, тумблеры `RvSwitch`, ряд чипов интервала `RvButton` и зелёная кнопка сохранения.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionEditSheet(
     subscription: Subscription,
@@ -119,9 +122,8 @@ fun SubscriptionEditSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
         sheetState = sheetState,
-        containerColor = RvColor.Grey,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
+        containerColor = RvColor.Black,
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = RvColor.whiteA20) },
     ) {
         SheetSystemBars()
         ClearFocusOnImeHide()
@@ -129,83 +131,72 @@ fun SubscriptionEditSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = RvSpace.nest1, vertical = RvSpace.nest3)
-                // Не safe area: её лист уже держит сам —
-                // ModalBottomSheet кладёт на содержимое
-                // BottomSheetDefaults.windowInsets (safeDrawing снизу). Это
-                // просто поле, чтобы последняя строка не упиралась в панель.
-                .padding(bottom = RvSpace.page),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SheetHeader(displayName = subscription.displayName, onClose = onDismiss)
+            SubSheetHeader(displayName = subscription.displayName, onClose = onDismiss)
 
-            NameRow(
-                title = stringResource(R.string.sub_edit_section_name),
-                value = name,
-                onValueChange = { name = it },
-            )
-
-            HorizontalDivider(color = RvColor.LightGray)
-
-            ToggleRow(
-                title = stringResource(R.string.sub_edit_visibility_toggle),
-                subtitle = stringResource(R.string.sub_edit_visibility_desc),
-                icon = Icons.Outlined.Home,
-                iconBg = RvCategory.Emerald.tile,
-                iconTint = RvCategory.Emerald.glyph,
-                checked = !hiddenOnHome,
-                onCheckedChange = { hiddenOnHome = !it },
-            )
-
-            HorizontalDivider(color = RvColor.LightGray)
-
-            ToggleRow(
-                title = stringResource(R.string.sub_edit_custom_interval_title),
-                subtitle = stringResource(R.string.sub_edit_custom_interval_desc),
-                icon = Icons.Outlined.Timer,
-                iconBg = RvCategory.Amber.tile,
-                iconTint = RvCategory.Amber.glyph,
-                checked = customIntervalOn,
-                onCheckedChange = { customIntervalOn = it },
-            )
-            FlowRow(
+            val cardShape = RoundedCornerShape(20.dp)
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
-                verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(RvColor.Grey)
+                    .rvBorder(cardShape),
             ) {
-                INTERVAL_CHOICES.forEach { choice ->
-                    FilterChip(
-                        selected = customIntervalOn && choice.minutes == customIntervalMinutes,
-                        onClick = { customIntervalMinutes = choice.minutes },
-                        enabled = customIntervalOn,
-                        label = { Text(stringResource(choice.labelResId)) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = RvColor.Main.copy(alpha = 0.2f),
-                            selectedLabelColor = RvColor.successText,
-                        ),
+                SubNameRow(
+                    title = stringResource(R.string.sub_edit_section_name),
+                    value = name,
+                    onValueChange = { name = it },
+                )
+
+                HorizontalDivider(color = RvColor.whiteA06)
+
+                SubToggleRow(
+                    title = stringResource(R.string.sub_edit_visibility_toggle),
+                    subtitle = stringResource(R.string.sub_edit_visibility_desc),
+                    icon = Icons.Outlined.Home,
+                    tint = RvCategory.Emerald,
+                    checked = !hiddenOnHome,
+                    onCheckedChange = { hiddenOnHome = !it },
+                )
+
+                HorizontalDivider(color = RvColor.whiteA06)
+
+                SubToggleRow(
+                    title = stringResource(R.string.sub_edit_custom_interval_title),
+                    subtitle = stringResource(R.string.sub_edit_custom_interval_desc),
+                    icon = Icons.Outlined.Timer,
+                    tint = RvCategory.Amber,
+                    checked = customIntervalOn,
+                    onCheckedChange = { customIntervalOn = it },
+                    below = {
+                        IntervalChipsRow(
+                            selectedMinutes = customIntervalMinutes,
+                            enabled = customIntervalOn,
+                            onSelect = { customIntervalMinutes = it },
+                        )
+                    },
+                )
+
+                if (supportUrl.isNotEmpty()) {
+                    HorizontalDivider(color = RvColor.whiteA06)
+                    SubLinkRow(
+                        title = stringResource(R.string.sub_edit_link_support),
+                        onClick = {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, supportUrl.toUri())
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
                     )
                 }
             }
 
-            // Links — rendered ONLY when the panel response shipped a
-            // `Support-Url` header (or anything else we plumb through later).
-            if (supportUrl.isNotEmpty()) {
-                HorizontalDivider(color = RvColor.LightGray)
-                LinkRow(
-                    title = stringResource(R.string.sub_edit_link_support),
-                    onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent(Intent.ACTION_VIEW, supportUrl.toUri())
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    },
-                )
-            }
-
-            FilledTonalButton(
+            RvKitButton(
+                label = stringResource(R.string.action_save),
                 onClick = {
                     onSave(
                         SubscriptionEditResult(
@@ -215,148 +206,243 @@ fun SubscriptionEditSheet(
                         )
                     )
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = RvSpace.nest3),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(RvSpace.nest3))
-                Text(stringResource(R.string.action_save))
-            }
+                variant = RvButtonVariant.Green,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
 
-/**
- * Header mirrors `SettingsScreen`'s sheet header (icon chip + title/desc
- * column) with a trailing close affordance the settings sheets don't need.
- */
 @Composable
-private fun SheetHeader(displayName: String, onClose: () -> Unit) {
+private fun SubSheetHeader(displayName: String, onClose: () -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = RvSpace.xs),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {
-        SettingIcon(
-            icon = Icons.Outlined.RssFeed,
-            tint = RvCategory.Amber,
-        )
-        Column(modifier = Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(RvCategory.Amber.tile),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.RssFeed,
+                contentDescription = null,
+                tint = RvCategory.Amber.glyph,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             Text(
                 text = displayName,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                style = SubSheetTitle,
+                color = RvColor.White,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = stringResource(R.string.sub_edit_title),
-                style = MaterialTheme.typography.bodyMedium,
+                style = SubSheetDesc,
                 color = RvColor.description,
             )
         }
-        IconButton(onClick = onClose) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(RvColor.Grey)
+                .clickable(role = Role.Button, onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
                 contentDescription = stringResource(R.string.sub_edit_close_cd),
                 tint = RvColor.whiteA50,
+                modifier = Modifier.size(14.dp),
             )
         }
     }
 }
 
-/**
- * Labelled OutlinedTextField row matching SettingsScreen's `TextFieldRow`:
- * icon + title on one line, the field below indented to clear the icon chip.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NameRow(
+private fun SubNameRow(
     title: String,
     value: String,
     onValueChange: (String) -> Unit,
 ) {
+    val fieldShape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = RvSpace.nest3),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
         ) {
-            SettingIcon(
-                icon = Icons.Outlined.DriveFileRenameOutline,
-                tint = RvCategory.Blue,
-            )
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(RvCategory.Blue.tile),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DriveFileRenameOutline,
+                    contentDescription = null,
+                    tint = RvCategory.Blue.glyph,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(title, style = SubRowTitle, color = RvColor.White)
         }
-        OutlinedTextField(
+        BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth(),
+            textStyle = SubFieldStyle.copy(color = RvColor.White),
+            cursorBrush = SolidColor(RvColor.whiteA50),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(fieldShape)
+                        .background(RvColor.DarkGrey)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (value.isEmpty()) {
+                        Text(title, style = SubFieldStyle, color = RvColor.whiteA20)
+                    }
+                    inner()
+                }
+            },
         )
     }
 }
 
-/**
- * Flat toggle row — identical layout to SettingsScreen's `ToggleRow`
- * (icon chip + title/subtitle column + Switch, `vertical = 8.dp`).
- */
 @Composable
-private fun ToggleRow(
+private fun SubToggleRow(
     title: String,
     subtitle: String,
     icon: ImageVector,
-    iconBg: Color,
-    iconTint: Color,
+    tint: CategoryTint,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    below: (@Composable () -> Unit)? = null,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = RvSpace.nest3),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {
-        SettingIcon(icon, CategoryTint(iconBg, iconTint))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = RvColor.description)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tint.tile),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = tint.glyph, modifier = Modifier.size(18.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = SubRowTitle, color = RvColor.White)
+                Text(subtitle, style = SubSheetDesc, color = RvColor.description)
+            }
+            RvSwitch(checked = checked)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        below?.invoke()
     }
 }
 
 @Composable
-private fun LinkRow(title: String, onClick: () -> Unit) {
+private fun IntervalChipsRow(
+    selectedMinutes: Int,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .alpha(if (enabled) 1f else 0.5f),
+    ) {
+        Row(
+            modifier = Modifier.horizontalScroll(scroll),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        ) {
+            INTERVAL_CHOICES.forEach { choice ->
+                val on = enabled && choice.minutes == selectedMinutes
+                RvButton(
+                    onClick = { onSelect(choice.minutes) },
+                    enabled = enabled,
+                    fill = if (on) RvButtonColors.greenSelected else Color.Transparent,
+                    outline = if (on) RvButtonColors.greenOutline else RvButtonColors.greyOutline,
+                ) {
+                    Text(
+                        text = stringResource(choice.labelResId),
+                        style = RvButtonLabel,
+                        fontWeight = FontWeight.Bold,
+                        color = if (on) RvColor.Main else RvColor.White,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
+        }
+        if (scroll.canScrollForward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(40.dp)
+                    .fillMaxHeight()
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, RvColor.Grey))),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubLinkRow(title: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = RvSpace.nest3),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {
-        SettingIcon(
-            icon = Icons.AutoMirrored.Outlined.HelpOutline,
-            tint = RvCategory.Main,
-        )
-        Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(RvCategory.Main.tile),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                contentDescription = null,
+                tint = RvCategory.Main.glyph,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(title, style = SubRowTitle, color = RvColor.White, modifier = Modifier.weight(1f))
         Icon(
             imageVector = Icons.Outlined.NorthEast,
             contentDescription = stringResource(R.string.sub_edit_link_open_cd),
             tint = RvColor.whiteA50,
+            modifier = Modifier.size(18.dp),
         )
     }
 }

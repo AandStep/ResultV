@@ -11,9 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,8 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +72,7 @@ import com.resultv.android.ui.components.SheetSystemBars
 import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvSelectMenu
 
 /*
  * Детали шторок настроек — по эталону «Сеть» мобильного макета (Figma
@@ -306,7 +306,7 @@ internal fun RvSwitch(checked: Boolean, enabled: Boolean = true, modifier: Modif
 @Composable
 internal fun <T> SheetChips(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
     val scroll = rememberScrollState()
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
         Row(
             modifier = Modifier.horizontalScroll(scroll),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
@@ -333,7 +333,7 @@ internal fun <T> SheetChips(options: List<Pair<T, String>>, selected: T, onSelec
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .width(48.dp)
-                    .height(52.dp)
+                    .fillMaxHeight()
                     .background(Brush.horizontalGradient(listOf(Color.Transparent, RvColor.Grey))),
             )
         }
@@ -359,15 +359,16 @@ internal fun SheetField(
         cursorBrush = SolidColor(RvColor.whiteA50),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         visualTransformation = visualTransformation,
-        modifier = Modifier.fillMaxWidth().height(44.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
         decorationBox = { inner ->
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
                     .clip(shape)
                     .background(RvColor.DarkGrey)
                     .rvBorder(if (isError) RvColor.errorsA50 else Color.Transparent, shape)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (value.isEmpty()) Text(placeholder, style = FieldStyle, color = RvColor.whiteA20)
@@ -394,12 +395,12 @@ internal fun <T> SheetDropdown(
     Box {
         Row(
             modifier = Modifier
-                .height(36.dp)
+                .heightIn(min = 36.dp)
                 .clip(shape)
                 .background(RvColor.Grey)
                 .rvBorder(shape)
                 .clickable(role = Role.DropdownList) { open = true }
-                .padding(start = 12.dp, end = 8.dp),
+                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -412,14 +413,13 @@ internal fun <T> SheetDropdown(
                 modifier = Modifier.size(20.dp).rotate(180f),
             )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { (key, label) ->
-                DropdownMenuItem(
-                    text = { Text(label, color = if (key == value) RvColor.successText else RvColor.White) },
-                    onClick = { open = false; onSelect(key) },
-                )
-            }
-        }
+        RvSelectMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            options = options,
+            selected = value,
+            onSelect = onSelect,
+        )
     }
 }
 

@@ -259,12 +259,12 @@ internal fun RemovableTagList(values: List<String>, onRemove: (String) -> Unit, 
 private fun TagChip(label: String, onRemove: () -> Unit, enabled: Boolean = true) {
     Row(
         modifier = Modifier
-            .height(26.dp)
+            .heightIn(min = 26.dp)
             .background(RvColor.tagChipFill, ChipShape)
             .border(width = 1.dp, color = RvColor.chipOutline, shape = ChipShape)
             // Прозрачное поле крестика (22) шире иконки (12) на 5 с каждой
             // стороны: справа 10 − 5, и между подписью и глифом те же 6 − 5.
-            .padding(start = 10.dp, end = 5.dp),
+            .padding(start = 10.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(1.dp),
     ) {

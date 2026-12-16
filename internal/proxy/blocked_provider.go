@@ -52,7 +52,7 @@ func NewHTTPBlockedListProvider() *HTTPBlockedListProvider {
 		apiURL = DefaultCountryAPIURL
 	}
 	return &HTTPBlockedListProvider{
-		Client:          &http.Client{Timeout: 10 * time.Second},
+		Client:          &http.Client{Timeout: 20 * time.Second},
 		CountryURL:      apiURL,
 		ListURLTemplate: strings.TrimSpace(os.Getenv("RESULTPROXY_BLOCKED_LIST_URL_TEMPLATE")),
 	}
@@ -125,6 +125,14 @@ func (p *HTTPBlockedListProvider) FetchBlockedDomains(ctx context.Context, count
 		}
 		return nil, fmt.Errorf("empty domain list")
 	}
+	// If multiple sources are configured (e.g. RU registry lists + small
+	// per-service lists) and one or more failed leaving only a tiny fragment
+	// (< 1000 domains), treat the fetch as failed rather than overwriting a
+	// full cached list or bundled seed with a partial ~100-domain subset.
+	const minPartialMultiSourceDomains = 1000
+	if len(templates) > 1 && lastErr != nil && len(merged) < minPartialMultiSourceDomains {
+		return nil, fmt.Errorf("partial domain list (%d domains): %w", len(merged), lastErr)
+	}
 	return merged, nil
 }
 
@@ -132,7 +140,7 @@ func (p *HTTPBlockedListProvider) client() *http.Client {
 	if p.Client != nil {
 		return p.Client
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return &http.Client{Timeout: 20 * time.Second}
 }
 
 type BlockedDomainsCache struct {

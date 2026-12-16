@@ -31,14 +31,12 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ListAlt
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +67,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,6 +81,9 @@ import com.resultv.android.ui.components.HomeLook
 import com.resultv.android.ui.components.homeLook
 import com.resultv.android.vpn.VpnState
 import com.resultv.android.ui.components.ProfileEditSheet
+import com.resultv.android.ui.components.RvButtonVariant
+import com.resultv.android.ui.components.RvConfirmDialog
+import com.resultv.android.ui.components.RvKitButton
 import com.resultv.android.ui.components.ProfileSortMenu
 import com.resultv.android.ui.components.ProfileSortMode
 import com.resultv.android.ui.components.ServerRow
@@ -95,6 +97,7 @@ import com.resultv.android.vpn.canEditConnection
 import com.resultv.android.vpn.PingRepository
 import com.resultv.android.vpn.Profile
 import com.resultv.android.vpn.ProfileRepository
+import com.resultv.android.vpn.SettingsRepository
 import com.resultv.android.vpn.Subscription
 import com.resultv.android.vpn.AppLog
 import com.resultv.android.vpn.SubscriptionRefresher
@@ -124,6 +127,8 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
     val pings by PingRepository.results.collectAsStateWithLifecycle()
     val pingInflight by PingRepository.inflight.collectAsStateWithLifecycle()
     val countries by CountryRepository.results.collectAsStateWithLifecycle()
+    val settings by SettingsRepository.state.collectAsStateWithLifecycle()
+    val compact = settings.compactServerList
     val vpnStatus by VpnState.status.collectAsStateWithLifecycle()
     val look = homeLook(vpnStatus)
     // Transient — these are dialogs/sheets that should always start dismissed.
@@ -249,6 +254,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
                             profileCount = subProfiles.count { !it.isSection },
                             collapsed = collapsed,
                             refreshing = refreshingSubId == sub.id,
+                            compact = compact,
                             onToggleCollapsed = {
                                 collapsedSubsList = if (sub.id in collapsedSubs)
                                     collapsedSubsList - sub.id
@@ -297,7 +303,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
                         ) { index, p ->
                             val isLast = index == ordered.lastIndex
                             if (p.isSection) {
-                                SubscriptionSectionRowBlock(p.name, isLast = isLast)
+                                SubscriptionSectionRowBlock(p.name, isLast = isLast, compact = compact)
                             } else {
                                 GroupServerRowBlock(
                                     profile = p,
@@ -307,6 +313,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
                                     country = p.country ?: countries[p.id],
                                     isLoading = p.id in pingInflight,
                                     isLast = isLast,
+                                    compact = compact,
                                     onClick = { ProfileRepository.setActive(p.id) },
                                     onLongClick = { editingProfileId = p.id },
                                 )
@@ -323,6 +330,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
                             count = sortedStandalone.size,
                             collapsed = standaloneCollapsed,
                             refreshing = sortedStandalone.any { it.id in pingInflight },
+                            compact = compact,
                             onRefresh = { PingRepository.refreshAll(sortedStandalone) },
                             onDelete = { pendingDeleteStandalone = true },
                             onToggleCollapsed = {
@@ -348,6 +356,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
                                 country = p.country ?: countries[p.id],
                                 isLoading = p.id in pingInflight,
                                 isLast = index == sortedStandalone.lastIndex,
+                                compact = compact,
                                 onClick = { ProfileRepository.setActive(p.id) },
                                 onLongClick = { editingProfileId = p.id },
                             )
@@ -359,19 +368,15 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
     }
 
     pendingDeleteProfile?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteProfile = null },
-            title = { Text(stringResource(R.string.proxies_delete_title)) },
-            text = { Text(stringResource(R.string.proxies_delete_message, target.name), color = RvColor.description) },
-            confirmButton = {
-                TextButton(onClick = {
-                    ProfileRepository.remove(target.id)
-                    pendingDeleteProfile = null
-                }) { Text(stringResource(R.string.action_delete), color = RvColor.Errors) }
+        RvConfirmDialog(
+            title = stringResource(R.string.proxies_delete_title),
+            message = stringResource(R.string.proxies_delete_message, target.name),
+            confirmLabel = stringResource(R.string.action_delete),
+            onConfirm = {
+                ProfileRepository.remove(target.id)
+                pendingDeleteProfile = null
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteProfile = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
+            onDismiss = { pendingDeleteProfile = null },
         )
     }
 
@@ -438,29 +443,20 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
 
     pendingDeleteSub?.let { target ->
         val children = state.profiles.count { it.subscriptionId == target.id && !it.isSection }
-        AlertDialog(
-            onDismissRequest = { pendingDeleteSub = null },
-            title = { Text(stringResource(R.string.sub_delete_title)) },
-            text = {
-                Text(
-                    stringResource(R.string.sub_delete_message, target.displayName, children),
-                    color = RvColor.description,
-                )
+        RvConfirmDialog(
+            title = stringResource(R.string.sub_delete_title),
+            message = stringResource(R.string.sub_delete_message, target.displayName, children),
+            confirmLabel = stringResource(R.string.action_delete),
+            onConfirm = {
+                // Профиль маршрутизации этой подписки уходит вместе с ней:
+                // держать его значило бы маршрутизировать по правилам
+                // провайдера, которого больше нет. Кэш правил сносится
+                // внутри forget, до записи конфига.
+                SubscriptionRouting.forget(target.id, ctx.filesDir.absolutePath)
+                SubscriptionRepository.delete(target.id)
+                pendingDeleteSub = null
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    // Профиль маршрутизации этой подписки уходит вместе с ней:
-                    // держать его значило бы маршрутизировать по правилам
-                    // провайдера, которого больше нет. Кэш правил сносится
-                    // внутри forget, до записи конфига.
-                    SubscriptionRouting.forget(target.id, ctx.filesDir.absolutePath)
-                    SubscriptionRepository.delete(target.id)
-                    pendingDeleteSub = null
-                }) { Text(stringResource(R.string.action_delete), color = RvColor.Errors) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteSub = null }) { Text(stringResource(R.string.action_cancel)) }
-            },
+            onDismiss = { pendingDeleteSub = null },
         )
     }
 
@@ -468,26 +464,15 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
         // Удаляются все свои серверы разом, поэтому в тексте стоит их число:
         // без него человек не видит, на что соглашается.
         val own = state.profiles.filter { it.subscriptionId.isBlank() && !it.isSection }
-        AlertDialog(
-            onDismissRequest = { pendingDeleteStandalone = false },
-            title = { Text(stringResource(R.string.proxies_standalone_delete_title)) },
-            text = {
-                Text(
-                    stringResource(R.string.proxies_standalone_delete_message, own.size),
-                    color = RvColor.description,
-                )
+        RvConfirmDialog(
+            title = stringResource(R.string.proxies_standalone_delete_title),
+            message = stringResource(R.string.proxies_standalone_delete_message, own.size),
+            confirmLabel = stringResource(R.string.action_delete),
+            onConfirm = {
+                own.forEach { ProfileRepository.remove(it.id) }
+                pendingDeleteStandalone = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    own.forEach { ProfileRepository.remove(it.id) }
-                    pendingDeleteStandalone = false
-                }) { Text(stringResource(R.string.action_delete), color = RvColor.Errors) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteStandalone = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+            onDismiss = { pendingDeleteStandalone = false },
         )
     }
 }
@@ -501,10 +486,13 @@ private object GroupLook {
     val pagePadding = 12.dp
     val groupGap = 8.dp
     val radius = 20.dp
+    val compactRadius = 14.dp
     val padding = 14.dp
+    val compactPadding = 10.dp
     val logoGap = 12.dp
     val titleGap = 4.dp
     val footerGap = 20.dp
+    val compactFooterGap = 10.dp
     val countGap = 8.dp
     val chip = 30.dp
     val chipIcon = 14.dp
@@ -546,11 +534,13 @@ private object GroupLook {
 private fun GroupHeaderBlock(
     modifier: Modifier = Modifier,
     collapsed: Boolean,
+    compact: Boolean = false,
     onToggleCollapsed: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = if (collapsed) RoundedCornerShape(GroupLook.radius)
-    else RoundedCornerShape(topStart = GroupLook.radius, topEnd = GroupLook.radius)
+    val radius = if (compact) GroupLook.compactRadius else GroupLook.radius
+    val shape = if (collapsed) RoundedCornerShape(radius)
+    else RoundedCornerShape(topStart = radius, topEnd = radius)
 
     Column(
         modifier = modifier
@@ -561,7 +551,7 @@ private fun GroupHeaderBlock(
             // у раскрытой шапка несёт её верх, а строки — бока и низ.
             .then(
                 if (collapsed) Modifier.rvBorder(shape)
-                else Modifier.groupOutline(GroupEdge.Top, RvBorderBrush)
+                else Modifier.groupOutline(GroupEdge.Top, RvBorderBrush, radius)
             )
             .clickable(
                 onClickLabel = stringResource(
@@ -569,8 +559,8 @@ private fun GroupHeaderBlock(
                 ),
                 onClick = onToggleCollapsed,
             )
-            .padding(GroupLook.padding),
-        verticalArrangement = Arrangement.spacedBy(GroupLook.footerGap),
+            .padding(if (compact) GroupLook.compactPadding else GroupLook.padding),
+        verticalArrangement = Arrangement.spacedBy(if (compact) GroupLook.compactFooterGap else GroupLook.footerGap),
         content = content,
     )
 }
@@ -586,6 +576,7 @@ private fun SubscriptionHeaderBlock(
     profileCount: Int,
     collapsed: Boolean,
     refreshing: Boolean,
+    compact: Boolean = false,
     onToggleCollapsed: () -> Unit,
     onRefresh: () -> Unit,
     onEdit: () -> Unit,
@@ -600,6 +591,7 @@ private fun SubscriptionHeaderBlock(
     GroupHeaderBlock(
         modifier = modifier,
         collapsed = collapsed,
+        compact = compact,
         onToggleCollapsed = onToggleCollapsed,
     ) {
         // Кнопки по макету прижаты к верху, вровень с лого, а не по центру.
@@ -670,6 +662,7 @@ private fun StandaloneHeaderBlock(
     count: Int,
     collapsed: Boolean,
     refreshing: Boolean,
+    compact: Boolean = false,
     onToggleCollapsed: () -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit,
@@ -677,6 +670,7 @@ private fun StandaloneHeaderBlock(
     GroupHeaderBlock(
         modifier = modifier,
         collapsed = collapsed,
+        compact = compact,
         onToggleCollapsed = onToggleCollapsed,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -795,6 +789,7 @@ private fun GroupServerRowBlock(
     country: String?,
     isLoading: Boolean,
     isLast: Boolean,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -804,13 +799,17 @@ private fun GroupServerRowBlock(
     // краям светился бы другой фон, — а вертикальный превращался бы в щель
     // между строками и в лишнюю полосу под последней. Воздух вокруг
     // содержимого держит сама ServerRow своим внутренним отступом.
-    Box(
+    val radius = if (compact) GroupLook.compactRadius else GroupLook.radius
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .groupBottom(isLast)
+            .groupBottom(isLast, radius)
             .background(RvColor.ServerList)
-            .groupOutline(if (isLast) GroupEdge.Bottom else GroupEdge.Sides, RvBorderBrush),
+            .groupOutline(if (isLast) GroupEdge.Bottom else GroupEdge.Sides, RvBorderBrush, radius),
     ) {
+        if (compact) {
+            HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
+        }
         ServerRow(
             name = serverDisplayName(profile.name, country),
             badges = profile.badges,
@@ -828,20 +827,26 @@ private fun GroupServerRowBlock(
             latencyMs = sample?.takeIf { it.reachable }?.latencyMs,
             offlineReason = sample?.takeUnless { it.reachable }?.reason,
             isLoading = isLoading,
+            compact = compact,
+            isLast = isLast,
         )
     }
 }
 
 /** SECTION label inside a subscription (impVPN "выберите конфиг ниже" etc.). */
 @Composable
-private fun SubscriptionSectionRowBlock(name: String, isLast: Boolean) {
-    Box(
+private fun SubscriptionSectionRowBlock(name: String, isLast: Boolean, compact: Boolean = false) {
+    val radius = if (compact) GroupLook.compactRadius else GroupLook.radius
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .groupBottom(isLast)
+            .groupBottom(isLast, radius)
             .background(RvColor.ServerList)
-            .groupOutline(if (isLast) GroupEdge.Bottom else GroupEdge.Sides, RvBorderBrush),
+            .groupOutline(if (isLast) GroupEdge.Bottom else GroupEdge.Sides, RvBorderBrush, radius),
     ) {
+        if (compact) {
+            HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
+        }
         SectionLabel(name)
     }
 }
@@ -854,8 +859,8 @@ private fun SubscriptionSectionRowBlock(name: String, isLast: Boolean) {
  * Строка в 64 dp выше двух радиусов, поэтому угол в ней рисуется полностью и
  * совпадает с углом свёрнутой карточки.
  */
-private fun Modifier.groupBottom(isLast: Boolean): Modifier =
-    if (isLast) clip(RoundedCornerShape(bottomStart = GroupLook.radius, bottomEnd = GroupLook.radius))
+private fun Modifier.groupBottom(isLast: Boolean, radius: Dp = GroupLook.radius): Modifier =
+    if (isLast) clip(RoundedCornerShape(bottomStart = radius, bottomEnd = radius))
     else this
 
 /** Какой кусок обводки раскрытой группы несёт элемент списка. */
@@ -867,11 +872,11 @@ private enum class GroupEdge { Top, Sides, Bottom }
  * одной рамкой её не обвести: шапка рисует верх со скруглёнными углами,
  * строки — боковые линии, последняя строка — низ.
  */
-private fun Modifier.groupOutline(edge: GroupEdge, brush: Brush): Modifier = drawWithContent {
+private fun Modifier.groupOutline(edge: GroupEdge, brush: Brush, radius: Dp = GroupLook.radius): Modifier = drawWithContent {
     drawContent()
     val stroke = 1.dp.toPx()
     val half = stroke / 2
-    val r = GroupLook.radius.toPx()
+    val r = radius.toPx()
     val w = size.width
     val h = size.height
     val path = Path().apply {
@@ -1032,11 +1037,12 @@ private fun EmptyState(onAddPressed: () -> Unit) {
                 color = RvColor.description,
             )
             Spacer(Modifier.height(RvSpace.xs))
-            FilledTonalButton(onClick = onAddPressed) {
-                Icon(Icons.Outlined.Add, contentDescription = null)
-                Spacer(Modifier.fillMaxWidth(0.05f))
-                Text(stringResource(R.string.home_add_server))
-            }
+            RvKitButton(
+                label = stringResource(R.string.home_add_server),
+                onClick = onAddPressed,
+                variant = RvButtonVariant.Green,
+                icon = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Outlined.Add),
+            )
         }
     }
 }

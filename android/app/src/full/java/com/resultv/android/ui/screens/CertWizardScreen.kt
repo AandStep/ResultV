@@ -45,6 +45,9 @@ import com.resultv.android.R
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvRadius
 import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.rvBorder
+import com.resultv.android.ui.components.RvButtonVariant
+import com.resultv.android.ui.components.RvKitButton
 import com.resultv.android.vpn.CERT_FILE_NAME
 import com.resultv.android.vpn.CertExporter
 import com.resultv.android.vpn.CertInstaller
@@ -259,33 +262,38 @@ private fun StaleCertBanner(dataDir: String) {
 
     if (count <= 0) return
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    val bannerShape = RoundedCornerShape(RvRadius.panel)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(bannerShape)
+            .background(RvColor.errorsA10)
+            .rvBorder(RvColor.errorsA20, bannerShape)
+            .padding(RvSpace.nest1),
     ) {
-        Column(Modifier.padding(RvSpace.nest1)) {
-            Text(
-                text = stringResource(R.string.cert_stale_banner_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Spacer(Modifier.height(RvSpace.xs))
-            Text(
-                text = stringResource(R.string.cert_stale_banner_body, count),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Spacer(Modifier.height(RvSpace.nest3))
-            TextButton(onClick = {
+        Text(
+            text = stringResource(R.string.cert_stale_banner_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = RvColor.Errors,
+        )
+        Spacer(Modifier.height(RvSpace.xs))
+        Text(
+            text = stringResource(R.string.cert_stale_banner_body, count),
+            style = MaterialTheme.typography.bodyMedium,
+            color = RvColor.whiteA80,
+        )
+        Spacer(Modifier.height(RvSpace.nest2))
+        RvKitButton(
+            label = stringResource(R.string.cert_stale_banner_action),
+            onClick = {
                 runCatching {
                     context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
                 }
-            }) {
-                Text(stringResource(R.string.cert_stale_banner_action))
-            }
-        }
+            },
+            variant = RvButtonVariant.Red,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -369,14 +377,12 @@ private fun IntroStep(
             )
             Spacer(Modifier.height(RvSpace.page))
         }
-        Button(
+        RvKitButton(
+            label = cta,
             onClick = onCta,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(RvRadius.chip),
-            colors = ButtonDefaults.buttonColors(containerColor = RvColor.Main),
-        ) {
-            Text(cta, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        }
+            variant = RvButtonVariant.Green,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -441,7 +447,8 @@ private fun ManualInstallStep(savedFileName: String, snackbarHost: SnackbarHostS
             NumberedStep(4, stringResource(R.string.cert_wizard_install_step4))
             NumberedStep(5, stringResource(R.string.cert_wizard_install_step5, savedFileName))
         }
-        Button(
+        RvKitButton(
+            label = stringResource(R.string.cert_wizard_install_cta),
             onClick = {
                 try {
                     // Top-level Settings, because the search field the
@@ -462,16 +469,9 @@ private fun ManualInstallStep(savedFileName: String, snackbarHost: SnackbarHostS
                     scope.launch { snackbarHost.showSnackbar(settingsError) }
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(RvRadius.chip),
-            colors = ButtonDefaults.buttonColors(containerColor = RvColor.Main),
-        ) {
-            Text(
-                stringResource(R.string.cert_wizard_install_cta),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-            )
-        }
+            variant = RvButtonVariant.Green,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

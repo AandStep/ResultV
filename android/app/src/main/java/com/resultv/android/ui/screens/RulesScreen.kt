@@ -7,13 +7,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -22,6 +23,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import com.resultv.android.theme.SegoeUi
 import com.resultv.android.ui.components.RvBigButton
+import com.resultv.android.ui.components.RvButtonLabel
+import com.resultv.android.ui.components.RvCheckbox
+import com.resultv.android.ui.components.RvConfirmDialog
 import com.resultv.android.ui.components.RvSearchField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,13 +51,10 @@ import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -141,7 +142,10 @@ fun RulesScreen(viewportHeight: Dp, onOpenRoutingProfiles: () -> Unit = {}) {
             },
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        ) {
             RvBigButton(
                 icon = painterResource(R.drawable.ic_smart),
                 label = stringResource(R.string.rules_mode_smart),
@@ -152,14 +156,14 @@ fun RulesScreen(viewportHeight: Dp, onOpenRoutingProfiles: () -> Unit = {}) {
                     // иначе первое подключение ждало бы загрузку.
                     SmartListRepository.refreshAsync()
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             RvBigButton(
                 icon = rememberVectorPainter(Icons.Filled.Public),
                 label = stringResource(R.string.rules_mode_global),
                 selected = !smart,
                 onClick = { RoutingRulesRepository.setMode(RoutingMode.Global) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
 
@@ -169,16 +173,19 @@ fun RulesScreen(viewportHeight: Dp, onOpenRoutingProfiles: () -> Unit = {}) {
             ProfilesCard(onClick = onOpenRoutingProfiles)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2)) {
-            FilterChip(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+        ) {
+            DirectionTabChip(
+                label = stringResource(R.string.routing_direction_vpn),
                 selected = intoVpn,
                 onClick = { action = RuleAction.IntoVpn },
-                label = { Text(stringResource(R.string.routing_direction_vpn)) },
             )
-            FilterChip(
+            DirectionTabChip(
+                label = stringResource(R.string.routing_direction_direct),
                 selected = !intoVpn,
                 onClick = { action = RuleAction.OutOfVpn },
-                label = { Text(stringResource(R.string.routing_direction_direct)) },
             )
         }
 
@@ -331,18 +338,41 @@ private fun RulesSection(
 }
 
 @Composable
+private fun DirectionTabChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(if (selected) RvColor.mainA10 else RvColor.Grey)
+            .then(if (selected) Modifier.rvBorder(RvColor.mainA20, shape) else Modifier.rvBorder(shape))
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = RvButtonLabel,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) RvColor.Main else RvColor.whiteA50,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun ConfirmClear(message: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(); onDismiss() }) {
-                Text(stringResource(R.string.action_delete), color = RvColor.Errors)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-        },
+    RvConfirmDialog(
+        title = stringResource(R.string.rules_clear_list),
+        message = message,
+        confirmLabel = stringResource(R.string.action_delete),
+        onConfirm = { onConfirm(); onDismiss() },
+        onDismiss = onDismiss,
     )
 }
 
@@ -572,7 +602,7 @@ private fun AppRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {
-        RulesCheckbox(checked)
+        RvCheckbox(checked)
         if (app.icon != null) {
             Image(
                 bitmap = app.icon,
@@ -603,10 +633,10 @@ private fun AppRow(
         if (app.isSystem) {
             Box(
                 modifier = Modifier
-                    .height(20.dp)
+                    .heightIn(min = 20.dp)
                     .clip(RoundedCornerShape(percent = 50))
                     .background(RvColor.LightGray)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(stringResource(R.string.rules_app_system_tag), style = PackageStyle, color = RvColor.description)
@@ -621,24 +651,6 @@ private val PackageStyle = TextStyle(
     lineHeight = 13.sp,
     fontWeight = FontWeight.SemiBold,
 )
-
-/** Флажок макета: 20, скругление 4; включённый — Main с тёмной галочкой. */
-@Composable
-private fun RulesCheckbox(checked: Boolean) {
-    val shape = RoundedCornerShape(4.dp)
-    Box(
-        modifier = Modifier
-            .size(20.dp)
-            .clip(shape)
-            .background(if (checked) RvColor.Main else Color.Transparent)
-            .rvBorder(if (checked) RvColor.Main else RvColor.whiteA50, shape, width = 1.5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (checked) {
-            Icon(Icons.Filled.Check, contentDescription = null, tint = RvColor.OnAccentGlyph, modifier = Modifier.size(14.dp))
-        }
-    }
-}
 
 private fun loadInstalledApps(ctx: Context): List<InstalledApp> {
     val pm = ctx.packageManager

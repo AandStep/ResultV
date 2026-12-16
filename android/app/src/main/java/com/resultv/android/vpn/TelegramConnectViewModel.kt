@@ -9,6 +9,7 @@ import com.resultv.android.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -207,18 +208,26 @@ internal class TelegramConnectViewModel(private val app: Application) : AndroidV
 
     private fun loadPreviews(choices: List<TelegramChoice>) {
         previews?.cancel()
+        val pending = choices.filter { !it.added && it.available() && it.counts == null }
+        if (pending.isEmpty()) return
         previews = viewModelScope.launch {
-            for (choice in choices.filter { !it.added && it.available() && it.counts == null }) {
-                val counts = try {
-                    val entries = fetch(choice).getJSONArray("entries")
-                    (0 until entries.length()).groupingBy { entries.getJSONObject(it).getString("type") }.eachCount()
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    emptyMap()
+            coroutineScope {
+                for (choice in pending) {
+                    launch {
+                        val counts = try {
+                            val entries = fetch(choice).getJSONArray("entries")
+                            (0 until entries.length()).groupingBy { entries.getJSONObject(it).getString("type") }.eachCount()
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            emptyMap()
+                        }
+                        val latest = _state.value
+                        _state.value = latest.copy(
+                            choices = latest.choices.map { if (it.url == choice.url) it.copy(counts = counts) else it },
+                        )
+                    }
                 }
-                val latest = _state.value
-                _state.value = latest.copy(choices = latest.choices.map { if (it.url == choice.url) it.copy(counts = counts) else it })
             }
         }
     }
