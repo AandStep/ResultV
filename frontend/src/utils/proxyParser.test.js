@@ -132,3 +132,47 @@ test("detects country codes from leading flag emoji and falls back to country na
     assert.equal(countryFromProxyName("Белые списки"), "");
     assert.equal(countryFromProxyName("192.0.2.1:443"), "");
 });
+
+test("parses Hysteria2 URIs with user:pass, percent-encoding, pinSHA256, bandwidth, and aliases", () => {
+    const uri =
+        "hysteria2://alice%40mail:p%2B%2Fss@hy2.example.com:8443/?" +
+        "obfs=Salamander&obfs_password=mask99&peer=edge.example.com&allowInsecure=1&" +
+        "upmbps=40&down_mbps=150Mbps&hop_interval=3s&" +
+        "pinSHA256=AA:BB:CC:DD#My%20Hy2";
+    const [p] = parseProxies(uri);
+    assert.equal(p.type, "HYSTERIA2");
+    assert.equal(p.ip, "hy2.example.com");
+    assert.equal(p.port, 8443);
+    assert.equal(p.password, "alice@mail:p+/ss");
+    assert.equal(p.name, "My Hy2");
+    assert.equal(p.extra.password, "alice@mail:p+/ss");
+    assert.equal(p.extra.sni, "edge.example.com");
+    assert.equal(p.extra.insecure, true);
+    assert.equal(p.extra.obfs_type, "salamander");
+    assert.equal(p.extra.obfs_password, "mask99");
+    assert.equal(p.extra.up_mbps, 40);
+    assert.equal(p.extra.down_mbps, 150);
+    assert.equal(p.extra.hop_interval, "3s");
+    assert.equal(p.extra.pinnedPeerCertSha256, "AA:BB:CC:DD");
+});
+
+test("parses Hysteria2 URIs with omitted port, port 80, obfs=none, authority port range, and IPv6", () => {
+    const [defPort] = parseProxies("hy2://secret@hy2.example.com/?obfs=none#Def443");
+    assert.equal(defPort.port, 443);
+    assert.equal(defPort.extra.obfs_type, "");
+    assert.equal(defPort.extra.obfs_password, "");
+
+    const [port80] = parseProxies("hy2://secret@hy2.example.com:80/#Port80");
+    assert.equal(port80.port, 80);
+
+    const [hop] = parseProxies("hy2://secret@203.0.113.9:20000-50000?sni=hop.example.com#Hop");
+    assert.equal(hop.ip, "203.0.113.9");
+    assert.equal(hop.port, 20000);
+    assert.equal(hop.extra.mport, "20000-50000");
+
+    const [v6] = parseProxies("hy2://user:pw@[2001:db8::1]:443,24000-24031/?sni=v6.example.com#V6");
+    assert.equal(v6.ip, "2001:db8::1");
+    assert.equal(v6.port, 443);
+    assert.equal(v6.extra.mport, "443,24000-24031");
+    assert.equal(v6.extra.password, "user:pw");
+});

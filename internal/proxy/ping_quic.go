@@ -25,6 +25,7 @@ import (
 	"time"
 
 	quic "github.com/quic-go/quic-go"
+	"github.com/sagernet/sing-quic/hysteria"
 	"github.com/sagernet/sing-quic/hysteria2"
 
 	"resultproxy-wails/internal/config"
@@ -46,10 +47,13 @@ var hysteria2ALPN = []string{"h3", "hysteria"}
 // packets into garbage and silently drops them, causing every auto-mode ping
 // and AUTO-group probe to time out.
 type Hysteria2QUICOptions struct {
-	SNI          string
-	ALPN         []string
-	ObfsType     string
-	ObfsPassword string
+	SNI                string
+	ALPN               []string
+	ObfsType           string
+	ObfsPassword       string
+	ServerPorts        []string
+	GeckoMinPacketSize int
+	GeckoMaxPacketSize int
 }
 
 // hysteria2QUICOptionsFromExtra extracts QUIC handshake options from a parsed
@@ -65,11 +69,37 @@ func hysteria2QUICOptionsFromExtra(extra map[string]interface{}, fallbackHost st
 		alpn = splitALPN(alpnStr)
 	}
 	return Hysteria2QUICOptions{
-		SNI:          sni,
-		ALPN:         alpn,
-		ObfsType:     getStringField(extra, "obfs_type", getStringField(extra, "obfsType", "")),
-		ObfsPassword: getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", "")),
+		SNI:                sni,
+		ALPN:               alpn,
+		ObfsType:           normalizeHysteria2ObfsType(getStringField(extra, "obfs_type", getStringField(extra, "obfsType", ""))),
+		ObfsPassword:       getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", "")),
+		ServerPorts:        hysteriaServerPortsFromExtra(extra),
+		GeckoMinPacketSize: intFromExtra(extra, "gecko_min_packet_size", "minPacketSize"),
+		GeckoMaxPacketSize: intFromExtra(extra, "gecko_max_packet_size", "maxPacketSize"),
 	}
+}
+
+// hysteria2ProbePort returns the UDP port a QUIC probe should dial. When port
+// hopping (server_ports / mport) is configured, the real sing-quic client only
+// dials ports from server_ports and never dials the base port — so probing a
+// closed base port while mport is set would always time out.
+func hysteria2ProbePort(port int, opts Hysteria2QUICOptions) int {
+	if len(opts.ServerPorts) > 0 {
+		if ports, err := hysteria.ParsePorts(opts.ServerPorts); err == nil && len(ports) > 0 {
+			if port > 0 && port <= 65535 {
+				for _, p := range ports {
+					if int(p) == port {
+						return port
+					}
+				}
+			}
+			return int(ports[0])
+		}
+	}
+	if port > 0 {
+		return port
+	}
+	return 443
 }
 
 func hysteria2QUICOptionsFromJSON(raw json.RawMessage, fallbackHost string) Hysteria2QUICOptions {
@@ -109,9 +139,28 @@ func (c *salamanderBufferPacketConn) SetWriteBuffer(bytes int) error {
 }
 
 func wrapHysteria2PacketConn(conn *net.UDPConn, opts Hysteria2QUICOptions) net.PacketConn {
-	if strings.EqualFold(strings.TrimSpace(opts.ObfsType), hysteria2.ObfsTypeSalamander) && opts.ObfsPassword != "" {
+	if opts.ObfsPassword == "" {
+		return conn
+	}
+	switch normalizeHysteria2ObfsType(opts.ObfsType) {
+	case hysteria2.ObfsTypeSalamander:
 		return &salamanderBufferPacketConn{
 			PacketConn: hysteria2.NewSalamanderConn(conn, []byte(opts.ObfsPassword)),
+			raw:        conn,
+		}
+	case hysteria2.ObfsTypeGecko:
+		minSz, maxSz := opts.GeckoMinPacketSize, opts.GeckoMaxPacketSize
+		if minSz <= 0 {
+			minSz = 512
+		}
+		if maxSz <= 0 {
+			maxSz = 1200
+		}
+		if minSz > maxSz || maxSz > 2048 {
+			minSz, maxSz = 512, 1200
+		}
+		return &salamanderBufferPacketConn{
+			PacketConn: hysteria2.NewGeckoConn(conn, []byte(opts.ObfsPassword), minSz, maxSz),
 			raw:        conn,
 		}
 	}
@@ -177,7 +226,8 @@ func quicHandshakeDial(udpConn *net.UDPConn, remote *net.UDPAddr, fallbackSNI st
 // opts.ObfsType is "salamander" with a non-empty opts.ObfsPassword, UDP packets
 // are wrapped with Hysteria2 Salamander obfuscation before QUIC framing.
 func quicHandshakePing(host string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason string) {
-	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	probePort := hysteria2ProbePort(port, opts)
+	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(probePort)))
 	if err != nil {
 		return 0, false, pingReasonFromError(err)
 	}
@@ -212,7 +262,8 @@ func quicHandshakePingLANBind(host string, port int, opts Hysteria2QUICOptions) 
 	}
 	defer udpConn.Close()
 
-	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	probePort := hysteria2ProbePort(port, opts)
+	remote, err := net.ResolveUDPAddr("udp", net.JoinHostPort(host, strconv.Itoa(probePort)))
 	if err != nil {
 		return 0, false, pingReasonFromError(err)
 	}

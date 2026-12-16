@@ -661,40 +661,171 @@ const parseTrojan = (uri) => {
     return null;
 };
 
+const safeDecodeURIComponent = (s) => {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+};
+
+const parseHysteriaMbps = (raw) => {
+    let s = String(raw || "").trim().toLowerCase();
+    if (!s) return 0;
+    for (const suffix of ["mbps", "mb/s", "mbit/s", "m"]) {
+        if (s.endsWith(suffix)) {
+            s = s.slice(0, -suffix.length).trim();
+            break;
+        }
+    }
+    if (!/^\d+$/.test(s)) return 0;
+    const n = parseInt(s, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+const normalizeHysteria2ObfsType = (raw) => {
+    const v = String(raw || "").trim().toLowerCase();
+    if (!v || v === "none" || v === "off" || v === "disabled") return "";
+    return v;
+};
+
+const firstValidHysteriaPort = (spec) => {
+    for (const rawPart of String(spec || "").split(",")) {
+        const part = rawPart.trim();
+        if (!part) continue;
+        const m = part.match(/^(\d+)(?:[-:](\d+))?$/);
+        if (!m) continue;
+        const lo = parseInt(m[1], 10);
+        const hi = m[2] ? parseInt(m[2], 10) : lo;
+        if (lo >= 1 && hi <= 65535 && lo <= hi) return lo;
+    }
+    return 0;
+};
+
+const splitHysteria2AuthorityPortSpec = (normalized) => {
+    const prefix = "hy2://";
+    if (!normalized.startsWith(prefix)) return { rewritten: normalized, authorityMport: "", hasAuthColon: false };
+    const rest = normalized.slice(prefix.length);
+    const endMatch = rest.search(/[/?#]/);
+    const authPart = endMatch >= 0 ? rest.slice(0, endMatch) : rest;
+    const tail = endMatch >= 0 ? rest.slice(endMatch) : "";
+    const at = authPart.lastIndexOf("@");
+    const userinfo = at >= 0 ? authPart.slice(0, at) : "";
+    const hasAuthColon = userinfo.includes(":");
+    const userPrefix = at >= 0 ? authPart.slice(0, at + 1) : "";
+    const hostport = at >= 0 ? authPart.slice(at + 1) : authPart;
+
+    let hostPart = "";
+    let portSpec = "";
+    if (hostport.startsWith("[")) {
+        const closeIdx = hostport.indexOf("]");
+        if (closeIdx < 0) return { rewritten: normalized, authorityMport: "", hasAuthColon };
+        hostPart = hostport.slice(0, closeIdx + 1);
+        const after = hostport.slice(closeIdx + 1);
+        if (after.startsWith(":")) portSpec = after.slice(1);
+    } else {
+        const colon = hostport.indexOf(":");
+        if (colon < 0) return { rewritten: normalized, authorityMport: "", hasAuthColon };
+        hostPart = hostport.slice(0, colon);
+        portSpec = hostport.slice(colon + 1);
+    }
+
+    if (!/[-,]/.test(portSpec)) {
+        return { rewritten: normalized, authorityMport: "", hasAuthColon };
+    }
+    const firstPort = firstValidHysteriaPort(portSpec);
+    if (firstPort <= 0) {
+        return { rewritten: normalized, authorityMport: "", hasAuthColon };
+    }
+    return {
+        rewritten: `${prefix}${userPrefix}${hostPart}:${firstPort}${tail}`,
+        authorityMport: portSpec,
+        hasAuthColon,
+    };
+};
+
 const parseHysteria2 = (uri) => {
     try {
         const normalized = uri.startsWith("hysteria2://")
             ? uri.replace("hysteria2://", "hy2://")
             : uri;
-        const urlStr = normalized.replace("hy2://", "http://");
+        const { rewritten, authorityMport, hasAuthColon } = splitHysteria2AuthorityPortSpec(normalized);
+        // Use https:// so default port 443 maps cleanly when omitted and :80 is preserved.
+        const urlStr = rewritten.replace("hy2://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
-        const insecureRaw = String(params.get("insecure") || "").trim().toLowerCase();
+        const insecureRaw = firstNonEmpty(
+            params.get("insecure"),
+            params.get("allowInsecure"),
+            params.get("allow_insecure"),
+        ).toLowerCase();
         const insecure = insecureRaw === "1" || insecureRaw === "true" || insecureRaw === "yes" || insecureRaw === "on";
 
+        const user = safeDecodeURIComponent(url.username || "");
+        const pass = safeDecodeURIComponent(url.password || "");
+        const auth = hasAuthColon ? `${user}:${pass}` : user;
+
+        const obfsType = normalizeHysteria2ObfsType(params.get("obfs"));
+        const obfsPassword = obfsType
+            ? firstNonEmpty(
+                  params.get("obfs-password"),
+                  params.get("obfs_password"),
+                  params.get("obfsPassword"),
+              )
+            : "";
+
         const extra = {
-            password: url.username || "",
-            sni: params.get("sni") || "",
+            password: auth,
+            sni: firstNonEmpty(
+                params.get("sni"),
+                params.get("peer"),
+                params.get("serverName"),
+                params.get("server_name"),
+            ),
             alpn: params.get("alpn") || "",
             insecure,
-            obfs_type: params.get("obfs") || "",
-            obfs_password: params.get("obfs-password") || "",
+            obfs_type: obfsType,
+            obfs_password: obfsPassword,
         };
         // Port hopping: the Go-side outbound builder turns these into
         // server_ports; this parser only needs to carry the raw values
         // through under the names it reads.
-        const mport = firstNonEmpty(params.get("mport"), params.get("ports"));
+        const mport = firstNonEmpty(params.get("mport"), params.get("ports"), authorityMport);
         if (mport) extra.mport = mport;
-        const hopInterval = firstNonEmpty(params.get("hop-interval"), params.get("hopInterval"));
+        const hopInterval = firstNonEmpty(
+            params.get("hop-interval"),
+            params.get("hop_interval"),
+            params.get("hopInterval"),
+        );
         if (hopInterval) extra.hop_interval = hopInterval;
 
+        const pin = firstNonEmpty(
+            params.get("pinSHA256"),
+            params.get("pinsha256"),
+            params.get("pin_sha256"),
+            params.get("pinnedPeerCertSha256"),
+        );
+        if (pin) extra.pinnedPeerCertSha256 = pin;
+
+        const upMbps = parseHysteriaMbps(
+            firstNonEmpty(params.get("upmbps"), params.get("up_mbps"), params.get("up")),
+        );
+        if (upMbps > 0) extra.up_mbps = upMbps;
+        const downMbps = parseHysteriaMbps(
+            firstNonEmpty(params.get("downmbps"), params.get("down_mbps"), params.get("down")),
+        );
+        if (downMbps > 0) extra.down_mbps = downMbps;
+
+        const port = url.port ? parseInt(url.port, 10) : 443;
+        if (!url.hostname || !Number.isFinite(port) || port <= 0) return null;
+
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[(.*)\]$/, "$1"),
+            port,
             type: "HYSTERIA2",
-            name: decodeURIComponent(url.hash.replace("#", "") || "Hysteria2"),
+            name: safeDecodeURIComponent(url.hash.replace(/^#/, "") || "Hysteria2"),
             username: "",
-            password: "",
+            password: auth,
             extra,
         };
     } catch (e) {

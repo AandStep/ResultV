@@ -16,6 +16,8 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -312,11 +314,16 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 	switch proxy.Type {
 	case "HYSTERIA2", "hysteria2":
 		hopInterval, hopIntervalMax := hysteria2HopIntervalsFromExtra(extra)
+		serverPorts := hysteriaServerPortsFromExtra(extra)
+		serverPort := proxy.Port
+		if serverPort <= 0 && len(serverPorts) == 0 {
+			serverPort = 443
+		}
 		out := SBOutbound{
 			Type:       "hysteria2",
 			Tag:        "proxy",
 			Server:     proxy.IP,
-			ServerPort: proxy.Port,
+			ServerPort: serverPort,
 			Password: firstNonEmpty(
 				getStringField(extra, "password", ""),
 				getStringField(extra, "auth", ""),
@@ -326,7 +333,7 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 			),
 			UpMbps:          intFromExtra(extra, "up_mbps", "upMbps"),
 			DownMbps:        intFromExtra(extra, "down_mbps", "downMbps"),
-			ServerPorts:     hysteriaServerPortsFromExtra(extra),
+			ServerPorts:     serverPorts,
 			HopInterval:     hopInterval,
 			HopIntervalMax:  hopIntervalMax,
 			IdleTimeout:     hysteria2DurationFromExtra(extra, "idle_timeout", "idleTimeout", hysteria2IdleTimeout),
@@ -356,12 +363,27 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 		if out.TLS != nil && len(out.TLS.ALPN) == 0 {
 			out.TLS.ALPN = []string{"h3", "hysteria"}
 		}
+		if pubPins := hysteria2CertPubKeyPinsFromExtra(extra); len(pubPins) > 0 && out.TLS != nil {
+			out.TLS.Insecure = false
+			out.TLS.CertificatePublicKeySHA256 = pubPins
+		}
 		out.TLS.HandshakeTimeout = hysteria2HandshakeTimeout
-		if obfsType := getStringField(extra, "obfs_type", getStringField(extra, "obfsType", "")); obfsType != "" {
-			out.Obfs = &SBHysteria2Obfs{
+		obfsType := normalizeHysteria2ObfsType(getStringField(extra, "obfs_type", getStringField(extra, "obfsType", "")))
+		obfsPass := getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", ""))
+		if (obfsType == "salamander" || obfsType == "gecko") && obfsPass != "" {
+			obfs := &SBHysteria2Obfs{
 				Type:     obfsType,
-				Password: getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", "")),
+				Password: obfsPass,
 			}
+			if obfsType == "gecko" {
+				minSz := intFromExtra(extra, "gecko_min_packet_size", "minPacketSize")
+				maxSz := intFromExtra(extra, "gecko_max_packet_size", "maxPacketSize")
+				if minSz > 0 && maxSz > 0 && minSz <= maxSz && maxSz <= 2048 {
+					obfs.MinPacketSize = minSz
+					obfs.MaxPacketSize = maxSz
+				}
+			}
+			out.Obfs = obfs
 		}
 		return out
 
@@ -598,23 +620,85 @@ func hysteriaPortSpecs(extra map[string]interface{}) []string {
 	return strings.Split(raw, ",")
 }
 
+const minHysteria2HopInterval = 5 * time.Second
+
 // Xray expresses a random interval as a range in seconds, while sing-box
-// expects separate minimum and maximum durations.
+// expects separate minimum and maximum durations. sing-quic enforces a 5 s
+// minimum on hop_interval (hysteria/hop.go); clamping sub-5 s values avoids
+// failing every dial on third-party links that specify e.g. hop-interval=3.
 func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, string) {
 	raw := firstNonEmpty(
 		getStringField(extra, "hop_interval", ""),
 		getStringField(extra, "hopInterval", ""),
 	)
+	rawMax := firstNonEmpty(
+		getStringField(extra, "hop_interval_max", ""),
+		getStringField(extra, "hopIntervalMax", ""),
+	)
 	lo, hi, ranged := strings.Cut(raw, "-")
-	interval, min := normalizeHopDuration(lo)
-	if !ranged {
-		return interval, ""
-	}
-	maxInterval, max := normalizeHopDuration(hi)
-	if min <= 0 || max < min {
+	interval, minDur := normalizeHopDuration(lo)
+	if minDur <= 0 {
 		return "", ""
 	}
+	if !ranged && rawMax == "" {
+		if minDur < minHysteria2HopInterval {
+			return "5s", ""
+		}
+		return interval, ""
+	}
+	maxRaw := hi
+	if !ranged {
+		maxRaw = rawMax
+	}
+	maxInterval, maxDur := normalizeHopDuration(maxRaw)
+	if maxDur < minDur {
+		return "", ""
+	}
+	if minDur < minHysteria2HopInterval {
+		interval = "5s"
+		minDur = minHysteria2HopInterval
+	}
+	if maxDur < minDur {
+		maxInterval = interval
+	}
 	return interval, maxInterval
+}
+
+func hysteria2CertPubKeyPinsFromExtra(extra map[string]interface{}) [][]byte {
+	raw, ok := extra["certificate_public_key_sha256"]
+	if !ok || raw == nil {
+		return nil
+	}
+	var items []string
+	switch v := raw.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			items = []string{s}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if s := strings.TrimSpace(stringFromExtraValue(item)); s != "" {
+				items = append(items, s)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				items = append(items, s)
+			}
+		}
+	}
+	var pins [][]byte
+	for _, s := range items {
+		dec, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			dec, err = base64.RawStdEncoding.DecodeString(s)
+		}
+		if err == nil && len(dec) == sha256.Size {
+			pins = append(pins, dec)
+		}
+	}
+	return pins
 }
 
 func hysteria2DurationFromExtra(extra map[string]interface{}, snake, camel, fallback string) string {

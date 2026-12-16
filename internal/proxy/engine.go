@@ -502,8 +502,10 @@ type SBOutbound struct {
 }
 
 type SBHysteria2Obfs struct {
-	Type     string `json:"type,omitempty"`
-	Password string `json:"password,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Password      string `json:"password,omitempty"`
+	MinPacketSize int    `json:"min_packet_size,omitempty"`
+	MaxPacketSize int    `json:"max_packet_size,omitempty"`
 }
 
 type SBMultiplex struct {

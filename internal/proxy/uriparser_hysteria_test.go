@@ -158,3 +158,228 @@ func TestParseSubscriptionJSON_Hysteria2Bandwidth(t *testing.T) {
 	})
 	assertCoreAcceptsConfig(t, sbCfg)
 }
+
+func TestParseHysteria2URI_SpecificParamsAndEdgeCases(t *testing.T) {
+	t.Run("userpass auth and percent-encoded characters", func(t *testing.T) {
+		uri := "hy2://alice%40mail:s3cr%2B%2Fet@hy2.example.com:8443?sni=edge.example.com&obfs=Salamander&obfs_password=mask123&allowInsecure=1&pinSHA256=AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99#UserPass"
+		entry, err := ParseProxyURI(uri)
+		if err != nil {
+			t.Fatalf("ParseProxyURI: %v", err)
+		}
+		if entry.Port != 8443 || entry.IP != "hy2.example.com" {
+			t.Fatalf("endpoint = %s:%d", entry.IP, entry.Port)
+		}
+		if entry.Password != "alice@mail:s3cr+/et" {
+			t.Fatalf("Password = %q, want %q", entry.Password, "alice@mail:s3cr+/et")
+		}
+		var ex map[string]interface{}
+		if err := json.Unmarshal(entry.Extra, &ex); err != nil {
+			t.Fatal(err)
+		}
+		if ex["password"] != "alice@mail:s3cr+/et" {
+			t.Fatalf("extra.password = %v", ex["password"])
+		}
+		if ex["obfs_type"] != "salamander" || ex["obfs_password"] != "mask123" {
+			t.Fatalf("obfs = %v / %v", ex["obfs_type"], ex["obfs_password"])
+		}
+		if insecure, _ := ex["insecure"].(bool); !insecure {
+			t.Fatalf("expected insecure=true from allowInsecure=1, got %v", ex["insecure"])
+		}
+		if ex["pinnedPeerCertSha256"] == "" {
+			t.Fatal("expected pinSHA256 to be preserved in pinnedPeerCertSha256")
+		}
+		out := buildProxyOutbound(ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra})
+		if out.Password != "alice@mail:s3cr+/et" {
+			t.Fatalf("outbound Password = %q", out.Password)
+		}
+		if out.Obfs == nil || out.Obfs.Type != "salamander" || out.Obfs.Password != "mask123" {
+			t.Fatalf("outbound Obfs = %+v", out.Obfs)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
+			Proxy: ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra},
+			Mode:  ProxyModeTunnel,
+		}))
+	})
+
+	t.Run("omitted port defaults to 443", func(t *testing.T) {
+		entry, err := ParseProxyURI("hy2://secret@hy2.example.com/?peer=sni.example.com&obfs=none#DefaultPort")
+		if err != nil {
+			t.Fatalf("ParseProxyURI: %v", err)
+		}
+		if entry.Port != 443 {
+			t.Fatalf("Port = %d, want 443", entry.Port)
+		}
+		out := buildProxyOutbound(ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra})
+		if out.ServerPort != 443 || out.TLS == nil || out.TLS.ServerName != "sni.example.com" {
+			t.Fatalf("outbound = %+v", out)
+		}
+		if out.Obfs != nil {
+			t.Fatalf("obfs=none must not emit out.Obfs, got %+v", out.Obfs)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
+			Proxy: ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra},
+			Mode:  ProxyModeTunnel,
+		}))
+	})
+
+	t.Run("port range in URI authority (IPv4 and IPv6)", func(t *testing.T) {
+		for _, tc := range []struct {
+			uri       string
+			wantIP    string
+			wantPort  int
+			wantPorts []string
+		}{
+			{
+				uri:       "hy2://secret@203.0.113.9:20000-50000?sni=example.com&hop-interval=3#HopAuth",
+				wantIP:    "203.0.113.9",
+				wantPort:  20000,
+				wantPorts: []string{"20000:50000"},
+			},
+			{
+				uri:       "hysteria2://user:pw@[2001:db8::1]:443,24000-24031/?sni=example.com#IPv6Hop",
+				wantIP:    "2001:db8::1",
+				wantPort:  443,
+				wantPorts: []string{"443:443", "24000:24031"},
+			},
+		} {
+			entry, err := ParseProxyURI(tc.uri)
+			if err != nil {
+				t.Fatalf("ParseProxyURI(%q): %v", tc.uri, err)
+			}
+			if entry.IP != tc.wantIP || entry.Port != tc.wantPort {
+				t.Fatalf("%q: endpoint = %s:%d, want %s:%d", tc.uri, entry.IP, entry.Port, tc.wantIP, tc.wantPort)
+			}
+			out := buildProxyOutbound(ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra})
+			if len(out.ServerPorts) != len(tc.wantPorts) {
+				t.Fatalf("%q: ServerPorts = %v, want %v", tc.uri, out.ServerPorts, tc.wantPorts)
+			}
+			for i := range tc.wantPorts {
+				if out.ServerPorts[i] != tc.wantPorts[i] {
+					t.Fatalf("%q: ServerPorts[%d] = %q, want %q", tc.uri, i, out.ServerPorts[i], tc.wantPorts[i])
+				}
+			}
+			assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
+				Proxy: ProxyConfig{IP: entry.IP, Port: entry.Port, Type: entry.Type, Password: entry.Password, Extra: entry.Extra},
+				Mode:  ProxyModeTunnel,
+			}))
+		}
+	})
+}
+
+func TestParseSubscriptionJSON_Hysteria2XrayAllowInsecureAndPin(t *testing.T) {
+	body := `{
+  "outbounds": [
+    {
+      "tag": "hy2-xray-selfsigned",
+      "protocol": "hysteria",
+      "settings": {"address": "203.0.113.11", "port": 0, "version": 2},
+      "streamSettings": {
+        "network": "hysteria",
+        "hysteriaSettings": {"version": 2, "auth": "user:secret"},
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "selfsigned.example.test",
+          "allowInsecure": true,
+          "alpn": ["h3", "hysteria"],
+          "pinnedPeerCertSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "finalmask": {
+          "udp": [{"type": "salamander", "settings": {"password": "obfs-pw"}}],
+          "quicParams": {"udpHop": {"ports": "24000-24031", "interval": "3-8"}}
+        }
+      }
+    }
+  ]
+}`
+	entries, err := ParseSubscriptionBody(body)
+	if err != nil {
+		t.Fatalf("ParseSubscriptionBody: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(entries))
+	}
+	e := entries[0]
+	if e.Port != 24000 {
+		t.Fatalf("Port = %d, want 24000 (fallback from udpHop)", e.Port)
+	}
+	var ex map[string]interface{}
+	if err := json.Unmarshal(e.Extra, &ex); err != nil {
+		t.Fatal(err)
+	}
+	if ins, _ := ex["insecure"].(bool); !ins {
+		t.Fatalf("allowInsecure was dropped: %v", ex["insecure"])
+	}
+	if ex["alpn"] != "h3,hysteria" {
+		t.Fatalf("alpn = %v, want h3,hysteria", ex["alpn"])
+	}
+	if ex["pinnedPeerCertSha256"] != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+		t.Fatalf("pinnedPeerCertSha256 = %v", ex["pinnedPeerCertSha256"])
+	}
+	out := buildProxyOutbound(ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra})
+	if out.HopInterval != "5s" || out.HopIntervalMax != "8s" {
+		t.Fatalf("HopInterval/Max = %q/%q, want 5s/8s (clamped from 3-8)", out.HopInterval, out.HopIntervalMax)
+	}
+	assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
+		Proxy: ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra},
+		Mode:  ProxyModeTunnel,
+	}))
+}
+
+func TestParseSubscriptionJSON_SingBoxHysteria2(t *testing.T) {
+	body := `{
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "sb-hy2",
+      "server": "203.0.113.20",
+      "server_port": 443,
+      "server_ports": ["20000:30000", "40000:40000"],
+      "hop_interval": "3s",
+      "hop_interval_max": "12s",
+      "up_mbps": 50,
+      "down_mbps": 200,
+      "password": "alice:bob",
+      "obfs": {
+        "type": "gecko",
+        "password": "gecko-secret",
+        "min_packet_size": 600,
+        "max_packet_size": 1100
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "hy2.example.test",
+        "insecure": true,
+        "alpn": ["h3"]
+      }
+    }
+  ]
+}`
+	entries, err := ParseSubscriptionBody(body)
+	if err != nil {
+		t.Fatalf("ParseSubscriptionBody: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(entries))
+	}
+	e := entries[0]
+	if e.Type != "HYSTERIA2" || e.IP != "203.0.113.20" || e.Port != 443 || e.Password != "alice:bob" {
+		t.Fatalf("unexpected entry: %+v", e)
+	}
+	out := buildProxyOutbound(ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra})
+	if out.UpMbps != 50 || out.DownMbps != 200 {
+		t.Fatalf("UpMbps/DownMbps = %d/%d", out.UpMbps, out.DownMbps)
+	}
+	if out.HopInterval != "5s" || out.HopIntervalMax != "12s" {
+		t.Fatalf("HopInterval/Max = %q/%q, want 5s/12s", out.HopInterval, out.HopIntervalMax)
+	}
+	if out.Obfs == nil || out.Obfs.Type != "gecko" || out.Obfs.Password != "gecko-secret" || out.Obfs.MinPacketSize != 600 || out.Obfs.MaxPacketSize != 1100 {
+		t.Fatalf("Obfs = %+v", out.Obfs)
+	}
+	if out.TLS == nil || !out.TLS.Insecure || out.TLS.ServerName != "hy2.example.test" {
+		t.Fatalf("TLS = %+v", out.TLS)
+	}
+	assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
+		Proxy: ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra},
+		Mode:  ProxyModeTunnel,
+	}))
+}

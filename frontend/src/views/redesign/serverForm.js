@@ -179,7 +179,7 @@ export function readServerForm(proxy) {
     hy2: {
       password: str(ex.password || proxy?.password),
       sni: str(ex.sni || ex.server_name),
-      alpn: str(ex.alpn) || "h3",
+      alpn: str(ex.alpn),
       insecure: Boolean(ex.insecure),
       upMbps: num(ex.up_mbps ?? ex.upMbps),
       downMbps: num(ex.down_mbps ?? ex.downMbps),

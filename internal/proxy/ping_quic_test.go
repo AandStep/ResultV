@@ -19,12 +19,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -364,6 +369,160 @@ func TestQUICHandshakePing_RealSalamanderServer(t *testing.T) {
 	})
 	if plainOK {
 		t.Fatal("expected unobfuscated QUIC probe against Salamander server to fail")
+	}
+}
+
+// TestQUICHandshakePing_RealServerWithMportAndClosedBasePort verifies that when
+// a Hysteria2 node uses port hopping (mport/server_ports) and the base port is
+// unreachable, QUIC ping dials the hop port range instead of timing out.
+func TestQUICHandshakePing_RealServerWithMportAndClosedBasePort(t *testing.T) {
+	const password = "salamander-hop-password"
+	tlsCert := generateSelfSignedCert(t)
+
+	rawUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer rawUDP.Close()
+
+	salamanderConn := hysteria2.NewSalamanderConn(rawUDP, []byte(password))
+	tr := &quic.Transport{Conn: salamanderConn}
+	defer tr.Close()
+
+	ln, err := tr.Listen(&tls.Config{
+		Certificates: []tls.Certificate{tlsCert},
+		NextProtos:   []string{"h3"},
+	}, &quic.Config{
+		HandshakeIdleTimeout:    2 * time.Second,
+		DisablePathMTUDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("tr.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			_ = conn.CloseWithError(0, "")
+		}
+	}()
+
+	addr := rawUDP.LocalAddr().(*net.UDPAddr)
+	opts := hysteria2QUICOptionsFromExtra(map[string]interface{}{
+		"sni":           "hop.example.test",
+		"alpn":          "h3",
+		"obfs_type":     "salamander",
+		"obfs_password": password,
+		"mport":         fmt.Sprintf("%d", addr.Port),
+	}, addr.IP.String())
+
+	// Pass an unrelated closed base port (1): the probe must dial addr.Port from mport.
+	latency, reachable, reason := quicHandshakePing(addr.IP.String(), 1, opts)
+	if !reachable {
+		t.Fatalf("expected mport QUIC handshake to succeed, got reason=%q", reason)
+	}
+	if latency < 0 || latency > 2000 {
+		t.Fatalf("unexpected loopback latency: %dms", latency)
+	}
+}
+
+// TestPrepareXrayCertificatePin_Hysteria2QUICWithSalamanderAndMport verifies
+// that pinSHA256 / pinnedPeerCertSha256 works over QUIC (not TCP) with
+// Salamander obfs and port hopping, populates CertificatePublicKeySHA256 on a
+// match, and rejects a mismatched fingerprint.
+func TestPrepareXrayCertificatePin_Hysteria2QUICWithSalamanderAndMport(t *testing.T) {
+	const password = "salamander-pin-password"
+	tlsCert := generateSelfSignedCert(t)
+	leafSum := sha256.Sum256(tlsCert.Certificate[0])
+	// Format as colon-separated uppercase hex like official Hysteria2 pinSHA256.
+	hexStr := strings.ToUpper(hex.EncodeToString(leafSum[:]))
+	var colonParts []string
+	for i := 0; i < len(hexStr); i += 2 {
+		colonParts = append(colonParts, hexStr[i:i+2])
+	}
+	pinColon := strings.Join(colonParts, ":")
+
+	rawUDP, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatalf("ListenUDP: %v", err)
+	}
+	defer rawUDP.Close()
+
+	salamanderConn := hysteria2.NewSalamanderConn(rawUDP, []byte(password))
+	tr := &quic.Transport{Conn: salamanderConn}
+	defer tr.Close()
+
+	ln, err := tr.Listen(&tls.Config{
+		Certificates: []tls.Certificate{tlsCert},
+		NextProtos:   []string{"h3"},
+	}, &quic.Config{
+		HandshakeIdleTimeout:    2 * time.Second,
+		DisablePathMTUDiscovery: true,
+	})
+	if err != nil {
+		t.Fatalf("tr.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			_ = conn.CloseWithError(0, "")
+		}
+	}()
+
+	addr := rawUDP.LocalAddr().(*net.UDPAddr)
+
+	extraRaw, _ := json.Marshal(map[string]interface{}{
+		"password":             "hy2-auth",
+		"sni":                  "mismatched-sni.example.test",
+		"alpn":                 "h3",
+		"obfs_type":            "salamander",
+		"obfs_password":        password,
+		"mport":                fmt.Sprintf("%d", addr.Port),
+		"pinnedPeerCertSha256": pinColon,
+	})
+	proxy := ProxyConfig{
+		IP:    addr.IP.String(),
+		Port:  1, // closed base port; must use mport
+		Type:  "HYSTERIA2",
+		Extra: extraRaw,
+	}
+	cfg := SingBoxConfig{Outbounds: []SBOutbound{buildProxyOutbound(proxy)}}
+
+	key, err := prepareXrayCertificatePin(t.Context(), proxy, &cfg, nil)
+	if err != nil {
+		t.Fatalf("prepareXrayCertificatePin failed for matching Hysteria2 QUIC pin: %v", err)
+	}
+	if len(key) != sha256.Size {
+		t.Fatalf("expected 32-byte SPKI hash, got %d", len(key))
+	}
+	out := cfg.Outbounds[0]
+	if out.TLS == nil || out.TLS.Insecure || len(out.TLS.CertificatePublicKeySHA256) != 1 {
+		t.Fatalf("unexpected outbound TLS after pin: %+v", out.TLS)
+	}
+
+	// Wrong pin must fail with errXrayCertificateMismatch.
+	wrongExtra, _ := json.Marshal(map[string]interface{}{
+		"password":             "hy2-auth",
+		"sni":                  "mismatched-sni.example.test",
+		"alpn":                 "h3",
+		"obfs_type":            "salamander",
+		"obfs_password":        password,
+		"mport":                fmt.Sprintf("%d", addr.Port),
+		"pinnedPeerCertSha256": strings.Repeat("00", 32),
+	})
+	wrongProxy := ProxyConfig{IP: addr.IP.String(), Port: 1, Type: "HYSTERIA2", Extra: wrongExtra}
+	wrongCfg := SingBoxConfig{Outbounds: []SBOutbound{buildProxyOutbound(wrongProxy)}}
+	if _, err := prepareXrayCertificatePin(t.Context(), wrongProxy, &wrongCfg, nil); !errors.Is(err, errXrayCertificateMismatch) {
+		t.Fatalf("expected errXrayCertificateMismatch, got %v", err)
 	}
 }
 
