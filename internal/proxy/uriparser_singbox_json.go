@@ -18,22 +18,10 @@ package proxy
 import "strings"
 
 // normalizeSingBoxOutbound rewrites a sing-box-shaped outbound into the xray
-// shape parseJSONOutbound reads.
-//
-// The two spell the same facts differently: sing-box keeps the server at the
-// outbound root with `tls` and `transport` beside it, while xray nests them
-// under `settings` and `streamSettings`. Teaching every protocol branch a
-// second spelling would mean two descriptions of each protocol to keep in
-// step, so the translation happens once, here, and the branches stay as they
-// were.
-//
-// Untouched:
-//   - naive, wireguard and amneziawg, whose branches already read the sing-box
-//     root directly (parseJSONWireGuardOutbound accepts both spellings);
-//   - anything that already carries `settings`, i.e. is xray-shaped;
-//   - anything with no `server` to hang the rewrite on.
-//
-// The returned map is a copy — the caller's object is left alone.
+// shape parseJSONOutbound reads, plus preserves sing-box-specific knobs
+// (xhttp download/obfs, TLS fragment/spoof/ECH/SPKI pins, gRPC timeouts,
+// multiplex, packet_encoding, SIP003 plugins) so they reach the outbound
+// builder intact.
 func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) map[string]interface{} {
 	switch protocol {
 	case "vless", "vmess", "trojan", "shadowsocks", "ss":
@@ -62,8 +50,13 @@ func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) 
 		if enc := asString(outbound["encryption"]); enc != "" {
 			user["encryption"] = enc
 		}
-		if aid, ok := outbound["alter_id"]; ok {
-			user["alterId"] = aid
+		if protocol == "vmess" {
+			if sec := asString(outbound["security"]); sec != "" {
+				user["security"] = sec
+			}
+			if aid, ok := outbound["alter_id"]; ok {
+				user["alterId"] = aid
+			}
 		}
 		settings["vnext"] = []interface{}{map[string]interface{}{
 			"address": host,
@@ -77,12 +70,19 @@ func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) 
 			"password": asString(outbound["password"]),
 		}}
 	case "shadowsocks", "ss":
-		settings["servers"] = []interface{}{map[string]interface{}{
+		srv := map[string]interface{}{
 			"address":  host,
 			"port":     port,
 			"password": asString(outbound["password"]),
 			"method":   asString(outbound["method"]),
-		}}
+		}
+		if plugin := asString(outbound["plugin"]); plugin != "" {
+			srv["plugin"] = plugin
+		}
+		if pluginOpts := asString(outbound["plugin_opts"]); pluginOpts != "" {
+			srv["plugin_opts"] = pluginOpts
+		}
+		settings["servers"] = []interface{}{srv}
 	}
 
 	out := make(map[string]interface{}, len(outbound)+2)
@@ -90,19 +90,13 @@ func normalizeSingBoxOutbound(protocol string, outbound map[string]interface{}) 
 		out[k] = v
 	}
 	out["settings"] = settings
-	if stream := singBoxStreamSettings(protocol, outbound); len(stream) > 0 {
+	if stream := singBoxStreamSettings(outbound); len(stream) > 0 {
 		out["streamSettings"] = stream
 	}
 	return out
 }
 
-// singBoxStreamSettings builds the xray `streamSettings` a sing-box outbound
-// implies from its `transport` and `tls` objects.
-//
-// Transports beyond ws and grpc contribute only their name: the protocol
-// branches read nothing else from them, and inventing settings they never
-// look at would be noise.
-func singBoxStreamSettings(protocol string, outbound map[string]interface{}) map[string]interface{} {
+func singBoxStreamSettings(outbound map[string]interface{}) map[string]interface{} {
 	stream := map[string]interface{}{}
 
 	if transport, ok := asMap(outbound["transport"]); ok {
@@ -111,32 +105,127 @@ func singBoxStreamSettings(protocol string, outbound map[string]interface{}) map
 			stream["network"] = kind
 		}
 		switch kind {
-		case "ws":
+		case "ws", "websocket":
 			ws := map[string]interface{}{}
 			if p := asString(transport["path"]); p != "" {
 				ws["path"] = p
 			}
-			if headers, ok := asMap(transport["headers"]); ok {
-				if h := singBoxHeader(headers, "Host"); h != "" {
-					ws["headers"] = map[string]interface{}{"Host": h}
-				}
+			if headers := singBoxHeaderMap(transport["headers"]); len(headers) > 0 {
+				ws["headers"] = headers
+			}
+			if v, ok := transport["max_early_data"]; ok && v != nil {
+				ws["max_early_data"] = v
+			}
+			if h := asString(transport["early_data_header_name"]); h != "" {
+				ws["early_data_header_name"] = h
 			}
 			if len(ws) > 0 {
 				stream["wsSettings"] = ws
 			}
+		case "httpupgrade":
+			hu := map[string]interface{}{}
+			if p := asString(transport["path"]); p != "" {
+				hu["path"] = p
+			}
+			if h := asString(transport["host"]); h != "" {
+				hu["host"] = h
+			}
+			if headers := singBoxHeaderMap(transport["headers"]); len(headers) > 0 {
+				hu["headers"] = headers
+			}
+			if len(hu) > 0 {
+				stream["httpupgradeSettings"] = hu
+			}
+		case "http", "h2":
+			httpCfg := map[string]interface{}{}
+			if p := asString(transport["path"]); p != "" {
+				httpCfg["path"] = p
+			}
+			if h, ok := transport["host"]; ok && h != nil {
+				httpCfg["host"] = h
+			}
+			if m := asString(transport["method"]); m != "" {
+				httpCfg["method"] = m
+			}
+			if headers := singBoxHeaderMap(transport["headers"]); len(headers) > 0 {
+				httpCfg["headers"] = headers
+			}
+			if len(httpCfg) > 0 {
+				stream["httpSettings"] = httpCfg
+			}
 		case "grpc":
+			grpc := map[string]interface{}{}
 			if sn := asString(transport["service_name"]); sn != "" {
-				stream["grpcSettings"] = map[string]interface{}{"serviceName": sn}
+				grpc["serviceName"] = sn
+			}
+			if v := asString(transport["idle_timeout"]); v != "" {
+				grpc["idle_timeout"] = v
+			}
+			if v := asString(transport["ping_timeout"]); v != "" {
+				grpc["ping_timeout"] = v
+			}
+			if p, ok := transport["permit_without_stream"].(bool); ok && p {
+				grpc["permit_without_stream"] = true
+			}
+			if len(grpc) > 0 {
+				stream["grpcSettings"] = grpc
+			}
+		case "xhttp", "splithttp":
+			xhttp := map[string]interface{}{}
+			extraMap := map[string]interface{}{}
+			for k, v := range transport {
+				switch k {
+				case "type":
+					continue
+				case "path", "host", "mode":
+					xhttp[k] = v
+				default:
+					extraMap[k] = v
+				}
+			}
+			if len(extraMap) > 0 {
+				xhttp["extra"] = extraMap
+			}
+			if len(xhttp) > 0 {
+				stream["xhttpSettings"] = xhttp
+			}
+		case "mkcp", "kcp":
+			kcp := map[string]interface{}{}
+			if seed := asString(transport["seed"]); seed != "" {
+				kcp["seed"] = seed
+			}
+			if ht := asString(transport["header_type"]); ht != "" {
+				kcp["header"] = map[string]interface{}{"type": ht}
+			}
+			for _, pair := range [][2]string{
+				{"mtu", "mtu"},
+				{"tti", "tti"},
+				{"uplink_capacity", "uplinkCapacity"},
+				{"downlink_capacity", "downlinkCapacity"},
+				{"read_buffer_size", "readBufferSize"},
+				{"write_buffer_size", "writeBufferSize"},
+			} {
+				if n := asInt(transport[pair[0]]); n > 0 {
+					kcp[pair[1]] = n
+				}
+			}
+			if c, ok := transport["congestion"].(bool); ok && c {
+				kcp["congestion"] = true
+			}
+			if len(kcp) > 0 {
+				stream["kcpSettings"] = kcp
 			}
 		}
 	}
 
-	if tls, ok := asMap(outbound["tls"]); ok {
-		if enabled, _ := tls["enabled"].(bool); enabled {
-			sni := asString(tls["server_name"])
+	if tlsMap, ok := asMap(outbound["tls"]); ok {
+		if enabled, _ := tlsMap["enabled"].(bool); enabled {
+			sni := asString(tlsMap["server_name"])
 			fingerprint := ""
-			if utls, ok := asMap(tls["utls"]); ok {
-				fingerprint = asString(utls["fingerprint"])
+			if utls, ok := asMap(tlsMap["utls"]); ok {
+				if en, hasEn := utls["enabled"].(bool); !hasEn || en {
+					fingerprint = asString(utls["fingerprint"])
+				}
 			}
 
 			tlsSettings := map[string]interface{}{}
@@ -146,17 +235,26 @@ func singBoxStreamSettings(protocol string, outbound map[string]interface{}) map
 			if fingerprint != "" {
 				tlsSettings["fingerprint"] = fingerprint
 			}
-			if alpn, ok := asSlice(tls["alpn"]); ok && len(alpn) > 0 {
+			if alpn, ok := asSlice(tlsMap["alpn"]); ok && len(alpn) > 0 {
 				tlsSettings["alpn"] = alpn
+			} else if alpnStr := asString(tlsMap["alpn"]); alpnStr != "" {
+				tlsSettings["alpn"] = alpnStr
 			}
-			if insecure, ok := tls["insecure"].(bool); ok {
+			if insecure, ok := tlsMap["insecure"].(bool); ok {
 				tlsSettings["allowInsecure"] = insecure
+			}
+			for _, k := range []string{
+				"min_version", "max_version", "cipher_suites", "curve_preferences",
+				"disable_sni", "fragment", "fragment_fallback_delay", "record_fragment",
+				"spoof", "spoof_method", "ech", "certificate_public_key_sha256",
+			} {
+				if v, ok := tlsMap[k]; ok && v != nil {
+					tlsSettings[k] = v
+				}
 			}
 			stream["tlsSettings"] = tlsSettings
 
-			// REALITY rides inside the same `tls` object in sing-box; xray
-			// makes it its own security mode with its own settings block.
-			reality, hasReality := asMap(tls["reality"])
+			reality, hasReality := asMap(tlsMap["reality"])
 			realityOn := false
 			if hasReality {
 				realityOn, _ = reality["enabled"].(bool)
@@ -186,21 +284,25 @@ func singBoxStreamSettings(protocol string, outbound map[string]interface{}) map
 	return stream
 }
 
-// singBoxHeader reads one transport header. sing-box allows a bare string or a
-// list of values for each name; xray wants a single string.
-func singBoxHeader(headers map[string]interface{}, name string) string {
-	for key, value := range headers {
-		if !strings.EqualFold(key, name) {
-			continue
-		}
-		switch v := value.(type) {
+func singBoxHeaderMap(raw interface{}) map[string]interface{} {
+	headers, ok := asMap(raw)
+	if !ok || len(headers) == 0 {
+		return nil
+	}
+	out := make(map[string]interface{}, len(headers))
+	for k, v := range headers {
+		switch t := v.(type) {
 		case string:
-			return v
+			if strings.TrimSpace(t) != "" {
+				out[k] = strings.TrimSpace(t)
+			}
 		case []interface{}:
-			if len(v) > 0 {
-				return asString(v[0])
+			if len(t) > 0 {
+				if s := asString(t[0]); s != "" {
+					out[k] = s
+				}
 			}
 		}
 	}
-	return ""
+	return out
 }

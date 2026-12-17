@@ -314,8 +314,13 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 		if id := asString(user["id"]); id != "" {
 			extra["uuid"] = id
 		}
-		if aid, ok := user["alterId"]; ok && protocol == "vmess" {
-			extra["alterId"] = aid
+		if protocol == "vmess" {
+			if aid, ok := user["alterId"]; ok {
+				extra["alterId"] = aid
+			}
+			if cipher := asString(user["security"]); cipher != "" {
+				extra["scy"] = cipher
+			}
 		}
 		if flow := asString(user["flow"]); flow != "" {
 			extra["flow"] = flow
@@ -323,107 +328,8 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 		if enc := asString(user["encryption"]); enc != "" {
 			extra["encryption"] = enc
 		}
-		if network := asString(stream["network"]); network != "" {
-			extra["network"] = network
-		}
-		if security := asString(stream["security"]); security != "" {
-			extra["security"] = security
-		}
-		// Parse tlsSettings for VLESS/VMESS (alpn, sni, fp, insecure)
-		if tls, ok := asMap(stream["tlsSettings"]); ok {
-			if sni := asString(tls["serverName"]); sni != "" {
-				extra["sni"] = sni
-			}
-			if pin := asString(tls["pinnedPeerCertSha256"]); pin != "" {
-				extra["pinnedPeerCertSha256"] = pin
-			}
-			if fp := asString(tls["fingerprint"]); fp != "" {
-				extra["fp"] = fp
-			}
-			if alpn, ok := asSlice(tls["alpn"]); ok && len(alpn) > 0 {
-				var parts []string
-				for _, a := range alpn {
-					if s := asString(a); s != "" {
-						parts = append(parts, s)
-					}
-				}
-				if len(parts) > 0 {
-					extra["alpn"] = strings.Join(parts, ",")
-				}
-			} else if alpnStr := asString(tls["alpn"]); alpnStr != "" {
-				extra["alpn"] = alpnStr
-			}
-			if insecure := tls["allowInsecure"]; insecure != nil {
-				if b, ok := insecure.(bool); ok {
-					extra["insecure"] = b
-				}
-			}
-		}
-		if grpc, ok := asMap(stream["grpcSettings"]); ok {
-			if sn := asString(grpc["serviceName"]); sn != "" {
-				extra["grpc-service-name"] = sn
-				extra["serviceName"] = sn
-			}
-			if auth := asString(grpc["authority"]); auth != "" {
-				extra["authority"] = auth
-			}
-		}
-		if ws, ok := asMap(stream["wsSettings"]); ok {
-			if p := asString(ws["path"]); p != "" {
-				extra["path"] = p
-			}
-			if h, ok := asMap(ws["headers"]); ok {
-				if hostHeader := asString(h["Host"]); hostHeader != "" {
-					extra["host"] = hostHeader
-				}
-			}
-		}
-		if xhttp, ok := asMap(stream["xhttpSettings"]); ok {
-			if p := asString(xhttp["path"]); p != "" {
-				extra["path"] = p
-			}
-			switch h := xhttp["host"].(type) {
-			case string:
-				if h != "" {
-					extra["host"] = h
-				}
-			case []interface{}:
-				if len(h) > 0 {
-					if s := asString(h[0]); s != "" {
-						extra["host"] = s
-					}
-				}
-			}
-			if mode := asString(xhttp["mode"]); mode != "" {
-				extra["mode"] = mode
-			}
-			if method := asString(xhttp["method"]); method != "" {
-				extra["method"] = method
-			}
-			if innerExtra, ok := asMap(xhttp["extra"]); ok {
-				for k, v := range innerExtra {
-					extra[k] = v
-				}
-				normalizeVLESSExtraPadding(extra)
-			} else if method := asString(xhttp["uplinkHTTPMethod"]); method != "" {
-				extra["uplinkHTTPMethod"] = method
-			}
-		}
-		applyKCPSettings(stream, extra)
-		if reality, ok := asMap(stream["realitySettings"]); ok {
-			if sni := asString(reality["serverName"]); sni != "" {
-				extra["sni"] = sni
-			}
-			if pbk := asString(reality["publicKey"]); pbk != "" {
-				extra["pbk"] = pbk
-			}
-			if sid := asString(reality["shortId"]); sid != "" {
-				extra["sid"] = sid
-			}
-			if fp := asString(reality["fingerprint"]); fp != "" {
-				extra["fp"] = fp
-			}
-		}
+		applyOutboundRootExtras(outbound, extra)
+		applyXrayStreamSettings(stream, extra)
 		extraJSON, _ := json.Marshal(extra)
 		return config.ProxyEntry{
 			IP:      host,
@@ -449,73 +355,8 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 			name = "TROJAN"
 		}
 		extra := map[string]interface{}{}
-		if network := asString(stream["network"]); network != "" {
-			extra["network"] = network
-		}
-		if security := asString(stream["security"]); security != "" {
-			extra["security"] = security
-		}
-		if tls, ok := asMap(stream["tlsSettings"]); ok {
-			if sni := asString(tls["serverName"]); sni != "" {
-				extra["sni"] = sni
-			}
-		}
-		if ws, ok := asMap(stream["wsSettings"]); ok {
-			if p := asString(ws["path"]); p != "" {
-				extra["path"] = p
-			}
-			if h, ok := asMap(ws["headers"]); ok {
-				if hostHeader := asString(h["Host"]); hostHeader != "" {
-					extra["host"] = hostHeader
-				}
-			}
-		}
-		if xhttp, ok := asMap(stream["xhttpSettings"]); ok {
-			if p := asString(xhttp["path"]); p != "" {
-				extra["path"] = p
-			}
-			switch h := xhttp["host"].(type) {
-			case string:
-				if h != "" {
-					extra["host"] = h
-				}
-			case []interface{}:
-				if len(h) > 0 {
-					if s := asString(h[0]); s != "" {
-						extra["host"] = s
-					}
-				}
-			}
-			if mode := asString(xhttp["mode"]); mode != "" {
-				extra["mode"] = mode
-			}
-			if method := asString(xhttp["method"]); method != "" {
-				extra["method"] = method
-			}
-			if innerExtra, ok := asMap(xhttp["extra"]); ok {
-				for k, v := range innerExtra {
-					extra[k] = v
-				}
-				normalizeVLESSExtraPadding(extra)
-			} else if method := asString(xhttp["uplinkHTTPMethod"]); method != "" {
-				extra["uplinkHTTPMethod"] = method
-			}
-		}
-		applyKCPSettings(stream, extra)
-		if reality, ok := asMap(stream["realitySettings"]); ok {
-			if sni := asString(reality["serverName"]); sni != "" {
-				extra["sni"] = sni
-			}
-			if pbk := asString(reality["publicKey"]); pbk != "" {
-				extra["pbk"] = pbk
-			}
-			if sid := asString(reality["shortId"]); sid != "" {
-				extra["sid"] = sid
-			}
-			if fp := asString(reality["fingerprint"]); fp != "" {
-				extra["fp"] = fp
-			}
-		}
+		applyOutboundRootExtras(outbound, extra)
+		applyXrayStreamSettings(stream, extra)
 		extraJSON, _ := json.Marshal(extra)
 		return config.ProxyEntry{
 			IP:       host,
@@ -546,6 +387,15 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 		if method != "" {
 			extra["method"] = method
 		}
+		if plugin := firstNonEmpty(asString(server["plugin"]), asString(outbound["plugin"])); plugin != "" {
+			extra["plugin"] = plugin
+		}
+		if pluginOpts := firstNonEmpty(asString(server["plugin_opts"]), asString(outbound["plugin_opts"])); pluginOpts != "" {
+			if cleaned := sanitizePluginOptsSegments(pluginOpts); cleaned != "" {
+				extra["plugin_opts"] = cleaned
+			}
+		}
+		applyOutboundRootExtras(outbound, extra)
 		extraJSON, _ := json.Marshal(extra)
 		return config.ProxyEntry{
 			IP:       host,
@@ -610,11 +460,250 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 	}
 }
 
-// applyKCPSettings copies Xray's streamSettings.kcpSettings into extra. Shared
-// between the vless/vmess and trojan branches of parseJSONOutbound, which used
-// to carry this block twice — task 8b's review already caught trojan missing
-// it entirely once, and a hand-copied duplicate is exactly how that class of
-// omission happens again.
+func applyOutboundRootExtras(outbound map[string]interface{}, extra map[string]interface{}) {
+	if pe := firstNonEmpty(asString(outbound["packet_encoding"]), asString(outbound["packetEncoding"])); pe != "" {
+		extra["packet_encoding"] = pe
+	}
+	if b, ok := outbound["global_padding"].(bool); ok && b {
+		extra["global_padding"] = true
+	}
+	if b, ok := outbound["authenticated_length"].(bool); ok && b {
+		extra["authenticated_length"] = true
+	}
+	if mux, ok := asMap(outbound["multiplex"]); ok && len(mux) > 0 {
+		extra["multiplex"] = mux
+	}
+}
+
+func applyXrayStreamSettings(stream map[string]interface{}, extra map[string]interface{}) {
+	if len(stream) == 0 {
+		return
+	}
+	if network := asString(stream["network"]); network != "" {
+		extra["network"] = network
+	}
+	if security := asString(stream["security"]); security != "" {
+		extra["security"] = security
+	}
+	if tls, ok := asMap(stream["tlsSettings"]); ok {
+		if sni := asString(tls["serverName"]); sni != "" {
+			extra["sni"] = sni
+		}
+		if pin := firstNonEmpty(
+			asString(tls["pinnedPeerCertSha256"]),
+			asString(tls["pinned_peer_cert_sha256"]),
+			asString(tls["pinSHA256"]),
+			asString(tls["pin_sha256"]),
+		); pin != "" {
+			extra["pinnedPeerCertSha256"] = pin
+		}
+		if pubPins, ok := tls["certificate_public_key_sha256"]; ok && pubPins != nil {
+			extra["certificate_public_key_sha256"] = pubPins
+		}
+		if fp := asString(tls["fingerprint"]); fp != "" {
+			extra["fp"] = fp
+		}
+		if alpnStr := joinJSONStringList(tls["alpn"]); alpnStr != "" {
+			extra["alpn"] = alpnStr
+		}
+		if insecure := tls["allowInsecure"]; insecure != nil {
+			if b, ok := insecure.(bool); ok {
+				extra["insecure"] = b
+			}
+		}
+		if v := firstNonEmpty(asString(tls["minVersion"]), asString(tls["min_version"])); v != "" {
+			extra["min_version"] = v
+		}
+		if v := firstNonEmpty(asString(tls["maxVersion"]), asString(tls["max_version"])); v != "" {
+			extra["max_version"] = v
+		}
+		if cs := firstNonEmpty(joinJSONStringList(tls["cipherSuites"]), joinJSONStringList(tls["cipher_suites"])); cs != "" {
+			extra["cipher_suites"] = cs
+		}
+		if cp := firstNonEmpty(joinJSONStringList(tls["curvePreferences"]), joinJSONStringList(tls["curve_preferences"])); cp != "" {
+			extra["curve_preferences"] = cp
+		}
+		if b, ok := tls["disable_sni"].(bool); ok && b {
+			extra["disable_sni"] = true
+		} else if b, ok := tls["disableSNI"].(bool); ok && b {
+			extra["disable_sni"] = true
+		}
+		if b, ok := tls["fragment"].(bool); ok && b {
+			extra["fragment"] = true
+		}
+		if d := firstNonEmpty(asString(tls["fragment_fallback_delay"]), asString(tls["fragmentFallbackDelay"])); d != "" {
+			extra["fragment_fallback_delay"] = d
+		}
+		if b, ok := tls["record_fragment"].(bool); ok && b {
+			extra["record_fragment"] = true
+		} else if b, ok := tls["recordFragment"].(bool); ok && b {
+			extra["record_fragment"] = true
+		}
+		if sp := asString(tls["spoof"]); sp != "" {
+			extra["spoof"] = sp
+		}
+		if sm := firstNonEmpty(asString(tls["spoof_method"]), asString(tls["spoofMethod"])); sm != "" {
+			extra["spoof_method"] = sm
+		}
+		if echObj, ok := asMap(tls["ech"]); ok && len(echObj) > 0 {
+			extra["ech"] = echObj
+		} else if echList := firstNonEmpty(asString(tls["echConfigList"]), asString(tls["ech_config_list"])); echList != "" {
+			extra["ech"] = echList
+		}
+	}
+	if grpc, ok := asMap(stream["grpcSettings"]); ok {
+		if sn := firstNonEmpty(asString(grpc["serviceName"]), asString(grpc["service_name"])); sn != "" {
+			extra["grpc-service-name"] = sn
+			extra["serviceName"] = sn
+		}
+		if auth := asString(grpc["authority"]); auth != "" {
+			extra["authority"] = auth
+		}
+		if idle := firstNonEmpty(asString(grpc["idle_timeout"]), asString(grpc["idleTimeout"])); idle != "" {
+			extra["idle_timeout"] = idle
+		}
+		if ping := firstNonEmpty(
+			asString(grpc["ping_timeout"]),
+			asString(grpc["pingTimeout"]),
+			asString(grpc["health_check_timeout"]),
+			asString(grpc["healthCheckTimeout"]),
+		); ping != "" {
+			extra["ping_timeout"] = ping
+		}
+		if p, ok := grpc["permit_without_stream"].(bool); ok && p {
+			extra["permit_without_stream"] = true
+		} else if p, ok := grpc["permitWithoutStream"].(bool); ok && p {
+			extra["permit_without_stream"] = true
+		}
+	}
+	if ws, ok := asMap(stream["wsSettings"]); ok {
+		if p := asString(ws["path"]); p != "" {
+			extra["path"] = p
+		}
+		if host := asString(ws["host"]); host != "" {
+			extra["host"] = host
+		}
+		if h, ok := asMap(ws["headers"]); ok && len(h) > 0 {
+			extra["headers"] = h
+			for k, v := range h {
+				if strings.EqualFold(k, "host") {
+					if hostHeader := asString(v); hostHeader != "" {
+						extra["host"] = hostHeader
+					}
+					break
+				}
+			}
+		}
+		if ed := asInt(ws["max_early_data"]); ed > 0 {
+			extra["max_early_data"] = ed
+		}
+		if edh := asString(ws["early_data_header_name"]); edh != "" {
+			extra["early_data_header_name"] = edh
+		}
+	}
+	if hu, ok := asMap(stream["httpupgradeSettings"]); ok {
+		if p := asString(hu["path"]); p != "" {
+			extra["path"] = p
+		}
+		if h := asString(hu["host"]); h != "" {
+			extra["host"] = h
+		}
+		if hdrs, ok := asMap(hu["headers"]); ok && len(hdrs) > 0 {
+			extra["headers"] = hdrs
+		}
+	}
+	if httpCfg, ok := asMap(stream["httpSettings"]); ok {
+		if p := asString(httpCfg["path"]); p != "" {
+			extra["path"] = p
+		}
+		switch h := httpCfg["host"].(type) {
+		case string:
+			if strings.TrimSpace(h) != "" {
+				extra["host"] = strings.TrimSpace(h)
+			}
+		case []interface{}:
+			if len(h) > 0 {
+				if s := asString(h[0]); s != "" {
+					extra["host"] = s
+				}
+			}
+		}
+		if m := asString(httpCfg["method"]); m != "" {
+			extra["method"] = m
+		}
+		if hdrs, ok := asMap(httpCfg["headers"]); ok && len(hdrs) > 0 {
+			extra["headers"] = hdrs
+		}
+	}
+	if tcpCfg, ok := asMap(stream["tcpSettings"]); ok {
+		if hdr, ok := asMap(tcpCfg["header"]); ok && len(hdr) > 0 {
+			extra["header"] = hdr
+		}
+	}
+	xhttp, hasXHTTP := asMap(stream["xhttpSettings"])
+	if !hasXHTTP {
+		xhttp, hasXHTTP = asMap(stream["splithttpSettings"])
+	}
+	if hasXHTTP {
+		if p := asString(xhttp["path"]); p != "" {
+			extra["path"] = p
+		}
+		switch h := xhttp["host"].(type) {
+		case string:
+			if h != "" {
+				extra["host"] = h
+			}
+		case []interface{}:
+			if len(h) > 0 {
+				if s := asString(h[0]); s != "" {
+					extra["host"] = s
+				}
+			}
+		}
+		if mode := asString(xhttp["mode"]); mode != "" {
+			extra["mode"] = mode
+		}
+		if method := asString(xhttp["method"]); method != "" {
+			extra["method"] = method
+		}
+		if hdrs, ok := asMap(xhttp["headers"]); ok && len(hdrs) > 0 {
+			extra["headers"] = hdrs
+		}
+		if dl, ok := asMap(xhttp["downloadSettings"]); ok && len(dl) > 0 {
+			extra["downloadSettings"] = dl
+		} else if dl, ok := asMap(xhttp["download"]); ok && len(dl) > 0 {
+			extra["download"] = dl
+		}
+		if innerExtra, ok := asMap(xhttp["extra"]); ok {
+			for k, v := range innerExtra {
+				extra[k] = v
+			}
+			normalizeVLESSExtraPadding(extra)
+		} else if method := asString(xhttp["uplinkHTTPMethod"]); method != "" {
+			extra["uplinkHTTPMethod"] = method
+		}
+	}
+	applyKCPSettings(stream, extra)
+	if reality, ok := asMap(stream["realitySettings"]); ok {
+		if sni := asString(reality["serverName"]); sni != "" {
+			extra["sni"] = sni
+		}
+		if pbk := asString(reality["publicKey"]); pbk != "" {
+			extra["pbk"] = pbk
+		}
+		if sid := asString(reality["shortId"]); sid != "" {
+			extra["sid"] = sid
+		}
+		if fp := asString(reality["fingerprint"]); fp != "" {
+			extra["fp"] = fp
+		}
+		if spx := asString(reality["spiderX"]); spx != "" {
+			extra["spx"] = spx
+		}
+	}
+}
+
+// applyKCPSettings copies Xray's streamSettings.kcpSettings into extra.
 func applyKCPSettings(stream map[string]interface{}, extra map[string]interface{}) {
 	kcp, ok := asMap(stream["kcpSettings"])
 	if !ok {
@@ -970,6 +1059,62 @@ func applyMKCPQueryParams(params url.Values, extra map[string]interface{}) {
 	}
 }
 
+func applyTLSQueryParams(params url.Values, extra map[string]interface{}) {
+	insecureAliases := []string{"insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"}
+	for _, key := range insecureAliases {
+		if _, ok := params[key]; ok {
+			extra["insecure"] = parseBoolFlexible(firstNonEmpty(
+				params.Get("insecure"),
+				params.Get("allowInsecure"),
+				params.Get("allow_insecure"),
+				params.Get("skip-cert-verify"),
+				params.Get("skip_cert_verify"),
+			))
+			break
+		}
+	}
+	if pin := firstNonEmpty(
+		params.Get("pinnedPeerCertSha256"),
+		params.Get("pinned_peer_cert_sha256"),
+		params.Get("pinSHA256"),
+		params.Get("pinsha256"),
+		params.Get("pin_sha256"),
+		params.Get("pcs"),
+	); pin != "" {
+		extra["pinnedPeerCertSha256"] = pin
+	}
+	if ech := firstNonEmpty(params.Get("ech"), params.Get("echConfigList"), params.Get("ech_config_list")); ech != "" {
+		extra["ech"] = ech
+	}
+	if raw := firstNonEmpty(params.Get("fragment"), params.Get("tls-fragment"), params.Get("tls_fragment")); raw != "" {
+		if b, ok := parseBoolFlexibleOK(raw); ok {
+			extra["fragment"] = b
+		}
+	}
+	if d := firstNonEmpty(params.Get("fragment_fallback_delay"), params.Get("fragmentFallbackDelay")); d != "" {
+		extra["fragment_fallback_delay"] = d
+	}
+	if raw := firstNonEmpty(params.Get("record_fragment"), params.Get("recordFragment"), params.Get("record-fragment")); raw != "" {
+		if b, ok := parseBoolFlexibleOK(raw); ok {
+			extra["record_fragment"] = b
+		}
+	}
+	if raw := firstNonEmpty(params.Get("disable_sni"), params.Get("disableSNI"), params.Get("disable-sni")); raw != "" {
+		if b, ok := parseBoolFlexibleOK(raw); ok {
+			extra["disable_sni"] = b
+		}
+	}
+	if sp := strings.TrimSpace(params.Get("spoof")); sp != "" {
+		extra["spoof"] = sp
+	}
+	if sm := firstNonEmpty(params.Get("spoof_method"), params.Get("spoofMethod"), params.Get("spoof-method")); sm != "" {
+		extra["spoof_method"] = sm
+	}
+	if pe := firstNonEmpty(params.Get("packetEncoding"), params.Get("packet_encoding"), params.Get("packet-encoding")); pe != "" {
+		extra["packet_encoding"] = pe
+	}
+}
+
 func parseVLESSURI(uri string) (config.ProxyEntry, error) {
 	u, err := url.Parse(strings.Replace(uri, "vless://", "http://", 1))
 	if err != nil {
@@ -977,6 +1122,9 @@ func parseVLESSURI(uri string) (config.ProxyEntry, error) {
 	}
 
 	port, _ := strconv.Atoi(u.Port())
+	if port == 0 && u.Port() == "" {
+		port = 443
+	}
 	name := "VLESS"
 	if u.Fragment != "" {
 		name, _ = url.PathUnescape(u.Fragment)
@@ -988,14 +1136,8 @@ func parseVLESSURI(uri string) (config.ProxyEntry, error) {
 	mergeURLEmbeddedExtra(extra, params.Get("extra"))
 
 	extra["uuid"] = u.User.Username()
-	// A default here must not overwrite what ?extra={...} already provided:
-	// fall back to it only when neither the query nor the embedded extra
-	// carries the key. This is the fix for the reality-collapses-to-none bug —
-	// the old unconditional assignment ran after the embedded-extra merge and
-	// beat it with the plain-TLS default every time security= was absent from
-	// the query.
-	if network := params.Get("type"); network != "" {
-		extra["network"] = network
+	if network := firstNonEmpty(params.Get("type"), params.Get("network")); network != "" {
+		extra["network"] = strings.ToLower(strings.TrimSpace(network))
 	} else {
 		applyDefaultIfAbsent(extra, "network", "tcp")
 	}
@@ -1004,14 +1146,25 @@ func parseVLESSURI(uri string) (config.ProxyEntry, error) {
 	} else {
 		applyDefaultIfAbsent(extra, "security", "none")
 	}
-	// Every other query knob only overwrites the embedded-extra value when the
-	// query actually carries it non-empty — an absent query param must not
-	// stomp a value ?extra={...} already supplied.
+	sni := firstNonEmpty(
+		params.Get("sni"),
+		params.Get("serverName"),
+		params.Get("servername"),
+		params.Get("server_name"),
+		params.Get("peer"),
+	)
+	fp := firstNonEmpty(
+		params.Get("fp"),
+		params.Get("client-fingerprint"),
+		params.Get("clientFingerprint"),
+		params.Get("client_fingerprint"),
+	)
 	applyQueryOverrides(extra, map[string]string{
-		"sni":    params.Get("sni"),
-		"fp":     params.Get("fp"),
+		"sni":    sni,
+		"fp":     fp,
 		"pbk":    params.Get("pbk"),
 		"sid":    params.Get("sid"),
+		"spx":    params.Get("spx"),
 		"flow":   params.Get("flow"),
 		"path":   params.Get("path"),
 		"host":   params.Get("host"),
@@ -1022,6 +1175,7 @@ func parseVLESSURI(uri string) (config.ProxyEntry, error) {
 	if enc := params.Get("encryption"); enc != "" {
 		extra["encryption"] = enc
 	}
+	applyTLSQueryParams(params, extra)
 	if grpcServiceName := firstNonEmpty(
 		params.Get("grpc-service-name"),
 		params.Get("serviceName"),
@@ -1231,6 +1385,9 @@ func parseTrojanURI(uri string) (config.ProxyEntry, error) {
 	}
 
 	port, _ := strconv.Atoi(u.Port())
+	if port == 0 && u.Port() == "" {
+		port = 443
+	}
 	password := u.User.Username()
 	name := "Trojan"
 	if u.Fragment != "" {
@@ -1279,12 +1436,15 @@ func parseTrojanURI(uri string) (config.ProxyEntry, error) {
 		applyDefaultIfAbsent(extra, "security", "tls")
 	}
 
-	// Every other query knob only overwrites the embedded-extra value when the
-	// query actually carries it non-empty — an absent query param must not
-	// stomp a value ?extra={...} already supplied.
+	fp := firstNonEmpty(
+		params.Get("fp"),
+		params.Get("client-fingerprint"),
+		params.Get("clientFingerprint"),
+		params.Get("client_fingerprint"),
+	)
 	applyQueryOverrides(extra, map[string]string{
 		"sni":    sni,
-		"fp":     params.Get("fp"),
+		"fp":     fp,
 		"path":   params.Get("path"),
 		"host":   params.Get("host"),
 		"mode":   params.Get("mode"),
@@ -1296,27 +1456,7 @@ func parseTrojanURI(uri string) (config.ProxyEntry, error) {
 		"flow":   params.Get("flow"),
 	})
 
-	// insecure is only stored when at least one of its aliases is actually
-	// present in the query, regardless of the value it carries — an absent
-	// alias must not stomp a value ?extra={...} already supplied, same as
-	// everything else above.
-	insecureAliases := []string{"insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"}
-	insecurePresent := false
-	for _, key := range insecureAliases {
-		if _, ok := params[key]; ok {
-			insecurePresent = true
-			break
-		}
-	}
-	if insecurePresent {
-		extra["insecure"] = parseBoolFlexible(firstNonEmpty(
-			params.Get("insecure"),
-			params.Get("allowInsecure"),
-			params.Get("allow_insecure"),
-			params.Get("skip-cert-verify"),
-			params.Get("skip_cert_verify"),
-		))
-	}
+	applyTLSQueryParams(params, extra)
 
 	if grpcServiceName := firstNonEmpty(
 		params.Get("grpc-service-name"),
