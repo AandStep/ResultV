@@ -100,6 +100,9 @@ type smartOutbound struct {
 	// twenty-per-minute budget the gate exists to enforce.
 	inflight sync.Map
 
+	deniedLogMu   sync.Mutex
+	lastDeniedLog time.Time
+
 	now func() time.Time
 }
 
@@ -673,11 +676,28 @@ func (s *smartOutbound) clock() time.Time {
 	return time.Now()
 }
 
+const probeDeniedLogCooldown = time.Minute
+
 func (s *smartOutbound) logVerdict(name, where string) {
 	if s.traffic == nil || s.traffic.log == nil {
 		return
 	}
 	s.traffic.log.Info("[SMART] " + name + " → " + where)
+}
+
+// logProbeDenied throttles skipped-probe notices so a rate-limit burst or an
+// open circuit breaker emits at most one Info line per cooldown window instead
+// of flooding the log on every connection.
+func (s *smartOutbound) logProbeDenied(host string) {
+	now := s.clock()
+	s.deniedLogMu.Lock()
+	if !s.lastDeniedLog.IsZero() && now.Sub(s.lastDeniedLog) < probeDeniedLogCooldown {
+		s.deniedLogMu.Unlock()
+		return
+	}
+	s.lastDeniedLog = now
+	s.deniedLogMu.Unlock()
+	s.logVerdict(host, "проба пропущена (лимит или пауза)")
 }
 
 type smartProbe struct {
@@ -774,7 +794,7 @@ func (s *smartOutbound) recheckInScope(host string, metadata adapter.InboundCont
 			},
 			denied: func() {
 				if !background {
-					s.logVerdict(host, "проба пропущена (лимит или пауза)")
+					s.logProbeDenied(host)
 				}
 			},
 		})
