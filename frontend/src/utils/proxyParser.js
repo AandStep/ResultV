@@ -15,6 +15,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import { countryNameToCode } from "./countryName.js";
+
 const naiveEntryFromProxyUrl = (proxyURL, meta) => {
     try {
         const u = new URL(proxyURL);
@@ -475,37 +477,115 @@ const applyMKCPQueryParams = (params, extra) => {
     else if (["0", "false", "no", "off"].includes(congestion)) extra.congestion = false;
 };
 
+const safeDecodeURIComponent = (s) => {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+};
+
+const parseBoolQueryValue = (raw) => {
+    const v = String(raw || "").trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(v)) return true;
+    if (["0", "false", "no", "off"].includes(v)) return false;
+    return null;
+};
+
+const applyTLSQueryParams = (params, extra) => {
+    const insecureAliases = ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"];
+    if (insecureAliases.some((key) => params.has(key))) {
+        const insecureRaw = firstNonEmpty(
+            params.get("insecure"),
+            params.get("allowInsecure"),
+            params.get("allow_insecure"),
+            params.get("skip-cert-verify"),
+            params.get("skip_cert_verify"),
+        ).toLowerCase();
+        extra.insecure = ["1", "true", "yes", "on"].includes(insecureRaw);
+    }
+    const pin = firstNonEmpty(
+        params.get("pinnedPeerCertSha256"),
+        params.get("pinned_peer_cert_sha256"),
+        params.get("pinSHA256"),
+        params.get("pinsha256"),
+        params.get("pin_sha256"),
+        params.get("pcs"),
+    );
+    if (pin) extra.pinnedPeerCertSha256 = pin;
+
+    const ech = firstNonEmpty(params.get("ech"), params.get("echConfigList"), params.get("ech_config_list"));
+    if (ech) extra.ech = ech;
+
+    const fragment = parseBoolQueryValue(firstNonEmpty(params.get("fragment"), params.get("tls-fragment"), params.get("tls_fragment")));
+    if (fragment !== null) extra.fragment = fragment;
+
+    const fragmentFallbackDelay = firstNonEmpty(params.get("fragment_fallback_delay"), params.get("fragmentFallbackDelay"));
+    if (fragmentFallbackDelay) extra.fragment_fallback_delay = fragmentFallbackDelay;
+
+    const recordFragment = parseBoolQueryValue(firstNonEmpty(params.get("record_fragment"), params.get("recordFragment"), params.get("record-fragment")));
+    if (recordFragment !== null) extra.record_fragment = recordFragment;
+
+    const disableSNI = parseBoolQueryValue(firstNonEmpty(params.get("disable_sni"), params.get("disableSNI"), params.get("disable-sni")));
+    if (disableSNI !== null) extra.disable_sni = disableSNI;
+
+    const spoof = (params.get("spoof") || "").trim();
+    if (spoof) extra.spoof = spoof;
+
+    const spoofMethod = firstNonEmpty(params.get("spoof_method"), params.get("spoofMethod"), params.get("spoof-method"));
+    if (spoofMethod) extra.spoof_method = spoofMethod;
+
+    const packetEncoding = firstNonEmpty(params.get("packetEncoding"), params.get("packet_encoding"), params.get("packet-encoding"));
+    if (packetEncoding) extra.packet_encoding = packetEncoding;
+};
+
 const parseVLESS = (uri) => {
     try {
-        const urlStr = uri.replace("vless://", "http://");
+        // Use https:// so default port 443 maps cleanly when omitted and :80 is preserved.
+        const urlStr = uri.replace("vless://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
 
         const extra = {};
         mergeVLESSURLEmbeddedExtra(extra, params.get("extra"));
 
-        extra.uuid = url.username;
+        extra.uuid = safeDecodeURIComponent(url.username || "");
         // A default here must not overwrite what ?extra={...} already
         // provided: fall back to it only when neither the query nor the
         // embedded extra carries the key. This is the fix for the
         // reality-collapses-to-none bug — the old unconditional assignment
         // ran after the embedded-extra merge and beat it with the plain-TLS
         // default every time security= was absent from the query.
-        const networkParam = params.get("type");
-        if (networkParam) extra.network = networkParam;
+        const networkParam = firstNonEmpty(params.get("type"), params.get("network"));
+        if (networkParam) extra.network = networkParam.toLowerCase();
         else applyDefaultIfAbsent(extra, "network", "tcp");
         const securityParam = params.get("security");
         if (securityParam) extra.security = securityParam;
         else applyDefaultIfAbsent(extra, "security", "none");
 
+        const sni = firstNonEmpty(
+            params.get("sni"),
+            params.get("serverName"),
+            params.get("servername"),
+            params.get("server_name"),
+            params.get("peer"),
+        );
+        const fp = firstNonEmpty(
+            params.get("fp"),
+            params.get("client-fingerprint"),
+            params.get("clientFingerprint"),
+            params.get("client_fingerprint"),
+        );
+
         // Every other query knob only overwrites the embedded-extra value
         // when the query actually carries it non-empty — an absent query
         // param must not stomp a value ?extra={...} already supplied.
         applyQueryOverrides(extra, {
-            sni: params.get("sni"),
-            fp: params.get("fp"),
+            sni,
+            fp,
             pbk: params.get("pbk"),
             sid: params.get("sid"),
+            spx: params.get("spx"),
             flow: params.get("flow"),
             path: params.get("path"),
             host: params.get("host"),
@@ -515,6 +595,7 @@ const parseVLESS = (uri) => {
         });
         const encryption = params.get("encryption");
         if (encryption) extra.encryption = encryption;
+        applyTLSQueryParams(params, extra);
 
         const grpcServiceName = firstNonEmpty(
             params.get("grpc-service-name"),
@@ -536,10 +617,10 @@ const parseVLESS = (uri) => {
         applyMKCPQueryParams(params, extra);
 
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[|\]$/g, ""),
+            port: parseInt(url.port || "443", 10),
             type: "VLESS",
-            name: decodeURIComponent(url.hash.replace("#", "") || "VLESS"),
+            name: safeDecodeURIComponent(url.hash.replace("#", "") || "VLESS"),
             username: "",
             password: "",
             extra,
@@ -552,7 +633,7 @@ const parseVLESS = (uri) => {
 
 const parseTrojan = (uri) => {
     try {
-        const urlStr = uri.replace("trojan://", "http://");
+        const urlStr = uri.replace("trojan://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
 
@@ -590,12 +671,19 @@ const parseTrojan = (uri) => {
         if (securityParam) extra.security = securityParam;
         else applyDefaultIfAbsent(extra, "security", "tls");
 
+        const fp = firstNonEmpty(
+            params.get("fp"),
+            params.get("client-fingerprint"),
+            params.get("clientFingerprint"),
+            params.get("client_fingerprint"),
+        );
+
         // Every other query knob only overwrites the embedded-extra value
         // when the query actually carries it non-empty — an absent query
         // param must not stomp a value ?extra={...} already supplied.
         applyQueryOverrides(extra, {
             sni,
-            fp: params.get("fp"),
+            fp,
             path: params.get("path"),
             host: params.get("host"),
             mode: params.get("mode"),
@@ -607,23 +695,7 @@ const parseTrojan = (uri) => {
             flow: params.get("flow"),
         });
 
-        // insecure is only stored when at least one of its aliases is
-        // actually present in the query, regardless of the value it
-        // carries — an absent alias must not stomp a value ?extra={...}
-        // already supplied. Otherwise allowInsecure=0 would stop being
-        // distinguishable from "no alias at all" and clobber the embedded
-        // value.
-        const insecureAliases = ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"];
-        if (insecureAliases.some((key) => params.has(key))) {
-            const insecureRaw = firstNonEmpty(
-                params.get("insecure"),
-                params.get("allowInsecure"),
-                params.get("allow_insecure"),
-                params.get("skip-cert-verify"),
-                params.get("skip_cert_verify"),
-            ).toLowerCase();
-            extra.insecure = ["1", "true", "yes", "on"].includes(insecureRaw);
-        }
+        applyTLSQueryParams(params, extra);
 
         const grpcServiceName = firstNonEmpty(
             params.get("grpc-service-name"),
@@ -645,12 +717,12 @@ const parseTrojan = (uri) => {
         applyMKCPQueryParams(params, extra);
 
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[|\]$/g, ""),
+            port: parseInt(url.port || "443", 10),
             type: "TROJAN",
-            name: decodeURIComponent(url.hash.replace("#", "") || "Trojan"),
+            name: safeDecodeURIComponent(url.hash.replace("#", "") || "Trojan"),
             username: "",
-            password: url.username,
+            password: safeDecodeURIComponent(url.username || ""),
             extra,
         };
     } catch (e) {
@@ -659,40 +731,163 @@ const parseTrojan = (uri) => {
     return null;
 };
 
+const parseHysteriaMbps = (raw) => {
+    let s = String(raw || "").trim().toLowerCase();
+    if (!s) return 0;
+    for (const suffix of ["mbps", "mb/s", "mbit/s", "m"]) {
+        if (s.endsWith(suffix)) {
+            s = s.slice(0, -suffix.length).trim();
+            break;
+        }
+    }
+    if (!/^\d+$/.test(s)) return 0;
+    const n = parseInt(s, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+const normalizeHysteria2ObfsType = (raw) => {
+    const v = String(raw || "").trim().toLowerCase();
+    if (!v || v === "none" || v === "off" || v === "disabled") return "";
+    return v;
+};
+
+const firstValidHysteriaPort = (spec) => {
+    for (const rawPart of String(spec || "").split(",")) {
+        const part = rawPart.trim();
+        if (!part) continue;
+        const m = part.match(/^(\d+)(?:[-:](\d+))?$/);
+        if (!m) continue;
+        const lo = parseInt(m[1], 10);
+        const hi = m[2] ? parseInt(m[2], 10) : lo;
+        if (lo >= 1 && hi <= 65535 && lo <= hi) return lo;
+    }
+    return 0;
+};
+
+const splitHysteria2AuthorityPortSpec = (normalized) => {
+    const prefix = "hy2://";
+    if (!normalized.startsWith(prefix)) return { rewritten: normalized, authorityMport: "", hasAuthColon: false };
+    const rest = normalized.slice(prefix.length);
+    const endMatch = rest.search(/[/?#]/);
+    const authPart = endMatch >= 0 ? rest.slice(0, endMatch) : rest;
+    const tail = endMatch >= 0 ? rest.slice(endMatch) : "";
+    const at = authPart.lastIndexOf("@");
+    const userinfo = at >= 0 ? authPart.slice(0, at) : "";
+    const hasAuthColon = userinfo.includes(":");
+    const userPrefix = at >= 0 ? authPart.slice(0, at + 1) : "";
+    const hostport = at >= 0 ? authPart.slice(at + 1) : authPart;
+
+    let hostPart = "";
+    let portSpec = "";
+    if (hostport.startsWith("[")) {
+        const closeIdx = hostport.indexOf("]");
+        if (closeIdx < 0) return { rewritten: normalized, authorityMport: "", hasAuthColon };
+        hostPart = hostport.slice(0, closeIdx + 1);
+        const after = hostport.slice(closeIdx + 1);
+        if (after.startsWith(":")) portSpec = after.slice(1);
+    } else {
+        const colon = hostport.indexOf(":");
+        if (colon < 0) return { rewritten: normalized, authorityMport: "", hasAuthColon };
+        hostPart = hostport.slice(0, colon);
+        portSpec = hostport.slice(colon + 1);
+    }
+
+    if (!/[-,]/.test(portSpec)) {
+        return { rewritten: normalized, authorityMport: "", hasAuthColon };
+    }
+    const firstPort = firstValidHysteriaPort(portSpec);
+    if (firstPort <= 0) {
+        return { rewritten: normalized, authorityMport: "", hasAuthColon };
+    }
+    return {
+        rewritten: `${prefix}${userPrefix}${hostPart}:${firstPort}${tail}`,
+        authorityMport: portSpec,
+        hasAuthColon,
+    };
+};
+
 const parseHysteria2 = (uri) => {
     try {
         const normalized = uri.startsWith("hysteria2://")
             ? uri.replace("hysteria2://", "hy2://")
             : uri;
-        const urlStr = normalized.replace("hy2://", "http://");
+        const { rewritten, authorityMport, hasAuthColon } = splitHysteria2AuthorityPortSpec(normalized);
+        // Use https:// so default port 443 maps cleanly when omitted and :80 is preserved.
+        const urlStr = rewritten.replace("hy2://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
-        const insecureRaw = String(params.get("insecure") || "").trim().toLowerCase();
+        const insecureRaw = firstNonEmpty(
+            params.get("insecure"),
+            params.get("allowInsecure"),
+            params.get("allow_insecure"),
+        ).toLowerCase();
         const insecure = insecureRaw === "1" || insecureRaw === "true" || insecureRaw === "yes" || insecureRaw === "on";
 
+        const user = safeDecodeURIComponent(url.username || "");
+        const pass = safeDecodeURIComponent(url.password || "");
+        const auth = hasAuthColon ? `${user}:${pass}` : user;
+
+        const obfsType = normalizeHysteria2ObfsType(params.get("obfs"));
+        const obfsPassword = obfsType
+            ? firstNonEmpty(
+                  params.get("obfs-password"),
+                  params.get("obfs_password"),
+                  params.get("obfsPassword"),
+              )
+            : "";
+
         const extra = {
-            password: url.username || "",
-            sni: params.get("sni") || "",
+            password: auth,
+            sni: firstNonEmpty(
+                params.get("sni"),
+                params.get("peer"),
+                params.get("serverName"),
+                params.get("server_name"),
+            ),
             alpn: params.get("alpn") || "",
             insecure,
-            obfs_type: params.get("obfs") || "",
-            obfs_password: params.get("obfs-password") || "",
+            obfs_type: obfsType,
+            obfs_password: obfsPassword,
         };
         // Port hopping: the Go-side outbound builder turns these into
         // server_ports; this parser only needs to carry the raw values
         // through under the names it reads.
-        const mport = firstNonEmpty(params.get("mport"), params.get("ports"));
+        const mport = firstNonEmpty(params.get("mport"), params.get("ports"), authorityMport);
         if (mport) extra.mport = mport;
-        const hopInterval = firstNonEmpty(params.get("hop-interval"), params.get("hopInterval"));
+        const hopInterval = firstNonEmpty(
+            params.get("hop-interval"),
+            params.get("hop_interval"),
+            params.get("hopInterval"),
+        );
         if (hopInterval) extra.hop_interval = hopInterval;
 
+        const pin = firstNonEmpty(
+            params.get("pinSHA256"),
+            params.get("pinsha256"),
+            params.get("pin_sha256"),
+            params.get("pinnedPeerCertSha256"),
+        );
+        if (pin) extra.pinnedPeerCertSha256 = pin;
+
+        const upMbps = parseHysteriaMbps(
+            firstNonEmpty(params.get("upmbps"), params.get("up_mbps"), params.get("up")),
+        );
+        if (upMbps > 0) extra.up_mbps = upMbps;
+        const downMbps = parseHysteriaMbps(
+            firstNonEmpty(params.get("downmbps"), params.get("down_mbps"), params.get("down")),
+        );
+        if (downMbps > 0) extra.down_mbps = downMbps;
+
+        const port = url.port ? parseInt(url.port, 10) : 443;
+        if (!url.hostname || !Number.isFinite(port) || port <= 0) return null;
+
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[(.*)\]$/, "$1"),
+            port,
             type: "HYSTERIA2",
-            name: decodeURIComponent(url.hash.replace("#", "") || "Hysteria2"),
+            name: safeDecodeURIComponent(url.hash.replace(/^#/, "") || "Hysteria2"),
             username: "",
-            password: "",
+            password: auth,
             extra,
         };
     } catch (e) {
@@ -888,6 +1083,13 @@ export const flagEmojiCountry = (name) => {
     const letter = (ch) => String.fromCharCode(ch.codePointAt(0) - 0x1f1e6 + 97);
     return letter(m[1]) + letter(m[2]);
 };
+
+/*
+ * Страна из имени узла: сначала ведущий эмодзи-флаг («🇳🇱 ...»), затем
+ * название страны («Нидерланды (Hysteria)», «Germany #1»).
+ */
+export const countryFromProxyName = (name) =>
+    flagEmojiCountry(name) || countryNameToCode(name);
 
 
 export const formatProxyDisplayName = (name, countryCode) => {

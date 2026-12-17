@@ -34,7 +34,6 @@ const (
 
 type testExitSwitch interface {
 	adapter.Outbound
-	Now() string
 	SelectOutbound(string) bool
 }
 
@@ -310,7 +309,7 @@ func TestSocks5ExitCoreSwitch(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, fresh, _ := startClient(t, socks5ExitSelectorType, scenario.initial, "test-password")
-			if got := fresh.Now(); got != scenario.initial {
+			if got := fresh.(*socks5ExitSwitch).Now(); got != scenario.initial {
 				t.Fatalf("session started on %s, want %s", got, scenario.initial)
 			}
 		})

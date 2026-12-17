@@ -2,6 +2,7 @@ package hysteria2
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -82,6 +83,7 @@ type Client struct {
 	conn       *clientQUICConnection
 	closeIdle  atomic.Bool
 	pending    *clientOffer
+	offerNewFn func(context.Context) (*clientQUICConnection, error)
 }
 
 func NewClient(options ClientOptions) (*Client, error) {
@@ -228,7 +230,11 @@ func (c *Client) offerWithStream(ctx context.Context) (*clientQUICConnection, er
 }
 
 func (c *Client) completeOffer(pending *clientOffer, offerCtx context.Context) {
-	conn, err := c.offerNew(offerCtx)
+	offerNew := c.offerNew
+	if c.offerNewFn != nil {
+		offerNew = c.offerNewFn
+	}
+	conn, err := offerNew(offerCtx)
 	pending.cancel(nil)
 
 	discardErr := err
@@ -296,9 +302,6 @@ func (c *Client) offerNew(ctx context.Context) (*clientQUICConnection, error) {
 		rawConn, err = dialFunc(c.serverAddr)
 		if err != nil {
 			return nil, err
-		}
-		if c.geckoPassword != "" || c.salamanderPassword != "" {
-			qtls.SetDesiredBufferSizes(rawConn)
 		}
 	} else {
 		rawConn, err = hysteria.NewHopConn(dialFunc, c.serverAddr, c.serverPorts, c.hopInterval, c.hopIntervalMax)
@@ -384,9 +387,6 @@ func (c *Client) offerNewRealm(ctx context.Context) (*clientQUICConnection, erro
 		return nil, err
 	}
 	packetConn := winner.conn
-	if c.geckoPassword != "" || c.salamanderPassword != "" {
-		qtls.SetDesiredBufferSizes(packetConn)
-	}
 	if c.geckoPassword != "" {
 		packetConn = NewGeckoConn(packetConn, []byte(c.geckoPassword), c.geckoMinPacketSize, c.geckoMaxPacketSize)
 	} else if c.salamanderPassword != "" {
@@ -625,21 +625,32 @@ func (c *Client) authenticateAndWrap(ctx context.Context, rawConn io.Closer, cre
 }
 
 func (c *Client) DialConn(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
-	conn, err := c.offerWithStream(ctx)
-	if err != nil {
-		return nil, err
-	}
-	stream, err := conn.quicConn.OpenStream()
-	if err != nil {
+	for attempt := 0; attempt < 2; attempt++ {
+		conn, err := c.offerWithStream(ctx)
+		if err != nil {
+			return nil, err
+		}
+		stream, err := conn.openStream()
+		if err == nil {
+			return &clientConn{
+				Stream:      stream,
+				parent:      conn,
+				destination: destination,
+				keepSession: qtls.KeepSessionFromContext(ctx),
+			}, nil
+		}
 		conn.releaseStream(false)
-		return nil, err
+		var streamLimitErr *quic.StreamLimitReachedError
+		if errors.As(err, &streamLimitErr) || attempt > 0 || ctx.Err() != nil {
+			return nil, err
+		}
+		// quic-go closes streamsMap before cancelling conn.Context(), so a
+		// caller racing with an idle-timeout or remote close can receive a
+		// dying conn from offerWithStream. Mark it closed so the retry dials a
+		// fresh QUIC session instead of failing immediately with the stale error.
+		conn.closeWithError(err)
 	}
-	return &clientConn{
-		Stream:      stream,
-		parent:      conn,
-		destination: destination,
-		keepSession: qtls.KeepSessionFromContext(ctx),
-	}, nil
+	return nil, os.ErrClosed
 }
 
 func (c *Client) ListenPacket(ctx context.Context) (net.PacketConn, error) {
@@ -734,13 +745,23 @@ type clientQUICConnection struct {
 	udpSessionID uint32
 	streams      int
 	closeIdle    *atomic.Bool
+	openStreamFn func() (*quic.Stream, error)
+}
+
+func (c *clientQUICConnection) openStream() (*quic.Stream, error) {
+	if c.openStreamFn != nil {
+		return c.openStreamFn()
+	}
+	return c.quicConn.OpenStream()
 }
 
 func (c *clientQUICConnection) active() bool {
-	select {
-	case <-c.quicConn.Context().Done():
-		return false
-	default:
+	if c.quicConn != nil {
+		select {
+		case <-c.quicConn.Context().Done():
+			return false
+		default:
+		}
 	}
 	select {
 	case <-c.connDone:
@@ -809,8 +830,12 @@ func (c *clientQUICConnection) closeWithError(err error) {
 }
 
 func (c *clientQUICConnection) closeTransport() {
-	_ = c.quicConn.CloseWithError(0, "")
-	_ = c.rawConn.Close()
+	if c.quicConn != nil {
+		_ = c.quicConn.CloseWithError(0, "")
+	}
+	if c.rawConn != nil {
+		_ = c.rawConn.Close()
+	}
 }
 
 type clientConn struct {
@@ -851,7 +876,7 @@ func (c *clientConn) Write(p []byte) (n int, err error) {
 		defer buffer.Release()
 		_, err = c.Stream.Write(buffer.Bytes())
 		if err != nil {
-			return
+			return 0, qtls.WrapError(err)
 		}
 		c.requestWritten = true
 		return len(p), nil

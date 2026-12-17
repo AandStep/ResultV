@@ -29,13 +29,19 @@ import (
 func newTestApp(t *testing.T, dataDir string) *App {
 	t.Helper()
 	a := NewApp()
-	a.ctx = context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.ctx = ctx
+	a.cancel = cancel
 	a.dataDirOverride = dataDir
 	mgr := config.NewManager(config.NewCryptoServiceWithID("routing-list-test"))
 	if err := mgr.Init(t.TempDir()); err != nil {
 		t.Fatalf("config init: %v", err)
 	}
 	a.config = mgr
+	t.Cleanup(func() {
+		cancel()
+		a.routingCompileWG.Wait()
+	})
 	return a
 }
 

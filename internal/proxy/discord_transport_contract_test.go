@@ -189,7 +189,7 @@ func TestRankAutoCandidates_MixedRemnawaveTransports(t *testing.T) {
 			return 105, true, ""
 		}
 	}
-	pingHysteria2StrictProbe = func(ip string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictProbe = func(ip string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		if ip == "203.0.113.1" {
 			return 75, true, "", "ok"
 		}
@@ -284,7 +284,7 @@ func TestRankAutoCandidates_ReservesShortlistSlotForHysteria2AndPrefersGRPC(t *t
 	// 6 TCP endpoints all answer faster than Hysteria2 QUIC+TLS handshake.
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) { return 80, true, "" }
 	autoTLSProbe = func(_ string, _ int, _ string, _ []string) (int64, bool, string) { return 85, true, "" }
-	pingHysteria2StrictProbe = func(_ string, _ int, _ string) (int64, bool, string, string) { return 95, true, "", "ok" }
+	pingHysteria2StrictProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) { return 95, true, "", "ok" }
 
 	mkXHTTP := func(name, ip string) config.ProxyEntry {
 		return config.ProxyEntry{

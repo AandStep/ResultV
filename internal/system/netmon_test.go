@@ -88,3 +88,24 @@ func TestNetworkSignatureDistinguishesProfilesWithTheSameAddress(t *testing.T) {
 		t.Fatal("the VPN interface affected the physical network signature")
 	}
 }
+
+func TestVirtualInterfaceNameRecognizesVirtualLANAdapters(t *testing.T) {
+	for _, name := range []string{
+		"Radmin VPN",
+		"radmin",
+		"Hamachi",
+		"LogMeIn Hamachi Virtual Ethernet Adapter",
+		"rvtun0",
+		"Tailscale",
+		"ZeroTier One",
+	} {
+		if !VirtualInterfaceName(name) {
+			t.Errorf("VirtualInterfaceName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"Ethernet", "Wi-Fi", "Беспроводная сеть", "en0", "eth0"} {
+		if VirtualInterfaceName(name) {
+			t.Errorf("VirtualInterfaceName(%q) = true, want false", name)
+		}
+	}
+}

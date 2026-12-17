@@ -246,8 +246,8 @@
       },
       "appearance": {
         "title": "Appearance",
-        "desc": "App language and color theme.",
-        "items": "• Interface language  • Theme"
+        "desc": "App language, color theme, and server list layout.",
+        "items": "• Interface language  • Theme  • Compact list"
       },
       "subscriptions": {
         "title": "Subscriptions",
@@ -334,7 +334,7 @@
     "subscription_user_agent": {
       "title": "User agent",
       "desc": "Empty — the default ResultV header.",
-      "placeholder": "ResultV/3.7.2/Windows/11_10.0.26200"
+      "placeholder": "ResultV/3.8.0/Windows/11_10.0.26200"
     },
     "dns": {
       "title": "DNS Servers",
@@ -400,6 +400,10 @@
       "dark": "Dark",
       "light": "Light",
       "system": "Follow system"
+    },
+    "compact_server_list": {
+      "title": "Compact server list",
+      "desc": "Show servers in a single compact row on the home screen and servers list."
     },
     "ping_type": {
       "title": "Ping type",
@@ -736,8 +740,8 @@
     "title": "Connect a ResultVPN subscription",
     "subtitle": "Get or connect an official ResultV subscription through Telegram.",
     "offerTitle": "ResultV Subscription",
-    "offerDescription": "If you already bought a subscription from @result_vpn_bot, click the green Telegram icon to add it. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.",
-    "connect": "Connect a subscription through Telegram",
+    "offerDescription": "If you already bought a subscription from @result_vpn_bot, click “Add from Telegram” to add it. If you don’t have a subscription yet, click “Buy in Telegram” to buy one from our bot.",
+    "connect": "Add from Telegram",
     "connecting": "Continue on the website.",
     "cancel": "Cancel login",
     "connectionErrors": {
@@ -797,7 +801,8 @@
     "itemFirewall": "Firewall rules (Kill Switch)",
     "elevTitle": "Leftovers from the previous session detected",
     "elevLead": "The app exited uncleanly last time (for example, via Task Manager) and left system settings behind:",
-    "elevTail": "Administrator rights are required to clean them up. Restart the app as administrator — cleanup will run automatically."
+    "elevTail": "Administrator rights are required to clean them up. Restart the app as administrator — cleanup will run automatically.",
+    "dontShowAgain": "Don't show again"
   },
   "configNotice": {
     "restoredTitle": "Settings restored from a backup",

@@ -621,6 +621,7 @@ export default function ServersScreen() {
           setSortAnchor((current) => (current ? null : button));
         }}
         groups={groups}
+        compact={!!settings?.compactServerList}
         reorderable={search.trim() === ""}
         onReorder={(keys) => updateSetting("groupOrder", keys)}
         empty={groups.length === 0}

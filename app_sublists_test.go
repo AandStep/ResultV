@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"resultproxy-wails/internal/config"
@@ -177,5 +178,74 @@ func TestRefreshOnceSkipsEmbedded(t *testing.T) {
 	got := a.config.GetConfig().RoutingRules.RoutingLists
 	if len(got) != 1 || got[0].LastError != "" || got[0].DomainCount != 5 {
 		t.Errorf("embedded list must be skipped by refresh, unchanged: %+v", got)
+	}
+}
+
+func TestFetchSubscriptionSkipsIconDownload(t *testing.T) {
+	var subHits, iconHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/s/test" {
+			subHits.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("vless://00000000-0000-0000-0000-000000000000@1.2.3.4:443?type=tcp&security=none#test\n"))
+			return
+		}
+		iconHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	a := newTestApp(t, t.TempDir())
+	if _, err := a.FetchSubscription(srv.URL+"/s/test", true); err != nil {
+		t.Fatalf("FetchSubscription: %v", err)
+	}
+	if subHits.Load() != 1 {
+		t.Fatalf("expected 1 subscription request, got %d", subHits.Load())
+	}
+	if iconHits.Load() != 0 {
+		t.Fatalf("preview FetchSubscription must not probe icon endpoints, got %d requests", iconHits.Load())
+	}
+}
+
+func TestRefreshSubscriptionSkipsIconWhenAlreadyInlined(t *testing.T) {
+	var subHits, iconHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/s/test" {
+			subHits.Add(1)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("vless://00000000-0000-0000-0000-000000000000@1.2.3.4:443?type=tcp&security=none#test\n"))
+			return
+		}
+		iconHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	a := newTestApp(t, t.TempDir())
+	const existingIcon = "data:image/png;base64,iVBORw0KGgo="
+	cfg := a.config.GetConfig()
+	cfg.Subscriptions = []config.Subscription{{
+		ID:            "sub-icon",
+		Name:          "IconSub",
+		URL:           srv.URL + "/s/test",
+		AllowInsecure: true,
+		IconURL:       existingIcon,
+	}}
+	if err := a.config.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.RefreshSubscription("sub-icon"); err != nil {
+		t.Fatalf("RefreshSubscription: %v", err)
+	}
+	if subHits.Load() != 1 {
+		t.Fatalf("expected 1 subscription request (no HTML page icon discovery), got %d", subHits.Load())
+	}
+	if iconHits.Load() != 0 {
+		t.Fatalf("RefreshSubscription must skip icon probes when data:image/ icon is already saved, got %d", iconHits.Load())
+	}
+	gotIcon := a.config.GetConfig().Subscriptions[0].IconURL
+	if gotIcon != existingIcon {
+		t.Fatalf("existing inlined IconURL lost: got %q, want %q", gotIcon, existingIcon)
 	}
 }

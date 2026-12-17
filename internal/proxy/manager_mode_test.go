@@ -278,7 +278,7 @@ func TestConnect_Hysteria2PostStartProbeFailure(t *testing.T) {
 	prevHY2 := pingHysteria2Probe
 	prevHTTPProxy := probeHTTPThroughProxyProbe
 	isAdminCheck = func() bool { return true }
-	pingHysteria2Probe = func(ip string, port int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(ip string, port int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 0, false, "quic timeout", "quic"
 	}
 	// HTTP-проба тоже должна упасть: только сетевая ошибка убеждает нас что QUIC сервер недоступен.

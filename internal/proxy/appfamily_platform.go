@@ -116,6 +116,7 @@ func (p *familyPlatform) ProcessPlatformOptions(option.TunPlatformOptions) error
 func (p *familyPlatform) UsePlatformDefaultInterfaceMonitor() bool               { return false }
 func (p *familyPlatform) UsePlatformNetworkInterfaces() bool                     { return false }
 func (p *familyPlatform) UnderNetworkExtension() bool                            { return false }
+func (p *familyPlatform) UnderAppStore() bool                                    { return false }
 func (p *familyPlatform) NetworkExtensionIncludeAllNetworks() bool               { return false }
 func (p *familyPlatform) ClearDNSCache()                                         {}
 func (p *familyPlatform) RequestPermissionForWIFIState() error                   { return os.ErrInvalid }

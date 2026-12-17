@@ -47,7 +47,7 @@ func TestManagerPing_TunnelUsesLANProbeForNonHysteria2(t *testing.T) {
 	pingLANProbe = func(_ string, _ int) (int64, bool, string) {
 		return 55, true, ""
 	}
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 0, false, "error", "udp"
 	}
 
@@ -76,11 +76,11 @@ func TestManagerPing_TunnelUsesLANProbeForHysteria2(t *testing.T) {
 
 	hy2Called := 0
 	hy2LANCalled := 0
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		hy2Called++
 		return 4, true, "", "tcp_fallback"
 	}
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		hy2LANCalled++
 		return -1, true, "", "udp_lan_bind"
 	}
@@ -115,7 +115,7 @@ func TestManagerPing_Hysteria2FallsBackToTCPWhenUDPProbeFails(t *testing.T) {
 
 	
 	
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 61, true, "", "tcp_fallback"
 	}
 	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
@@ -328,7 +328,7 @@ func TestProbeHealthy_TunnelEngineNotRunningFallsBackToDirectProbe(t *testing.T)
 		tunnelCalled++
 		return true, ""
 	}
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return -1, true, "", "udp_lan_bind"
 	}
 
@@ -378,11 +378,11 @@ func TestProbeProxyAlive_TunnelUsesLANProbeForHysteria2(t *testing.T) {
 
 	hy2Called := 0
 	hy2LANCalled := 0
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		hy2Called++
 		return 0, false, "timeout", "udp"
 	}
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		hy2LANCalled++
 		return -1, true, "", "udp_lan_bind"
 	}
@@ -393,5 +393,51 @@ func TestProbeProxyAlive_TunnelUsesLANProbeForHysteria2(t *testing.T) {
 	}
 	if hy2Called != 0 || hy2LANCalled != 1 {
 		t.Fatalf("unexpected calls hy2=%d hy2lan=%d", hy2Called, hy2LANCalled)
+	}
+}
+
+func TestManagerPing_AutoForwardsHysteria2SalamanderAndSNI(t *testing.T) {
+	oldHY2 := pingHysteria2Probe
+	oldH2LAN := pingHysteria2LANProbe
+	defer func() {
+		pingHysteria2Probe = oldHY2
+		pingHysteria2LANProbe = oldH2LAN
+	}()
+
+	var gotDirect, gotLAN Hysteria2QUICOptions
+	pingHysteria2Probe = func(_ string, _ int, opts Hysteria2QUICOptions) (int64, bool, string, string) {
+		gotDirect = opts
+		return 24, true, "", "quic_handshake"
+	}
+	pingHysteria2LANProbe = func(_ string, _ int, opts Hysteria2QUICOptions) (int64, bool, string, string) {
+		gotLAN = opts
+		return 27, true, "", "quic_handshake_lan_bind"
+	}
+
+	node := ProxyConfig{
+		ID:    "hy2-1",
+		IP:    "1.2.3.4",
+		Port:  443,
+		Type:  "HYSTERIA2",
+		Extra: []byte(`{"sni":"cdn.example.test","alpn":"h3","obfs_type":"salamander","obfs_password":"secret-mask"}`),
+	}
+
+	m := NewManager(nil)
+	res := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{Type: config.PingTypeAuto, Timeout: 3 * time.Second})
+	if !res.Reachable || res.LatencyMs != 24 || res.CheckType != "quic_handshake" {
+		t.Fatalf("unexpected direct ping result: %+v", res)
+	}
+	if gotDirect.SNI != "cdn.example.test" || gotDirect.ObfsType != "salamander" || gotDirect.ObfsPassword != "secret-mask" {
+		t.Fatalf("direct ping did not forward Hysteria2 options: %+v", gotDirect)
+	}
+
+	m.connected = true
+	m.mode = ProxyModeTunnel
+	resLAN := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{Type: config.PingTypeAuto, Timeout: 3 * time.Second})
+	if !resLAN.Reachable || resLAN.LatencyMs != 27 || resLAN.CheckType != "quic_handshake_lan_bind" {
+		t.Fatalf("unexpected tunnel LAN ping result: %+v", resLAN)
+	}
+	if gotLAN.SNI != "cdn.example.test" || gotLAN.ObfsType != "salamander" || gotLAN.ObfsPassword != "secret-mask" {
+		t.Fatalf("tunnel LAN ping did not forward Hysteria2 options: %+v", gotLAN)
 	}
 }

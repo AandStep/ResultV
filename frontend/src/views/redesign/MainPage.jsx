@@ -142,6 +142,7 @@ export default function MainPage({
    */
   serverGroups = [],
   serverListOpen = false,
+  compact = false,
   onToggleServerList,
   /* Серверов нет вовсе — вместо карточки и плиток скорости встаёт
      приглашение добавить сервер (фрейм 6752:4237). */
@@ -185,7 +186,12 @@ export default function MainPage({
   const powerLook = showResolving ? BY_STATUS.connecting : look;
 
   return (
-    <div className={`rv-main-page ${className}`} data-status={status} {...rest}>
+    <div
+      className={`rv-main-page ${className}`}
+      data-status={status}
+      data-compact={compact || undefined}
+      {...rest}
+    >
       {sidebar}
 
       <div ref={contentRef} className="rv-main-page__content rv-scroll">
@@ -237,9 +243,11 @@ export default function MainPage({
           ) : (
             <HomeServerList
               open={serverListOpen}
+              compact={compact}
               header={
                 <ServerItem
                   variant="header"
+                  compact={compact}
                   auto={server?.auto}
                   flag={server?.flag}
                   flagStatus={look.accent}
@@ -268,6 +276,7 @@ export default function MainPage({
                     <ServerItem
                       key={item.key}
                       variant={item.variant ?? "row"}
+                      compact={compact}
                       flag={item.flag}
                       /*
                        * Подключённый сервер подсвечен и здесь, а не только на

@@ -17,6 +17,9 @@ package proxy
 
 import (
 	"testing"
+	"time"
+
+	"resultproxy-wails/internal/logger"
 )
 
 // With the switch on, everything that no list claimed lands on the smart
@@ -80,4 +83,34 @@ func TestSmartOutboundCoversEndpointNodes(t *testing.T) {
 // registry its context was built with.
 func TestExtendedCoreAcceptsSmartOutbound(t *testing.T) {
 	assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, adaptiveTunnelConfig()))
+}
+
+func TestSmartOutboundThrottlesDeniedProbeLogs(t *testing.T) {
+	log := logger.New()
+	defer log.Close()
+
+	now := time.Date(2026, 12, 15, 23, 22, 0, 0, time.UTC)
+	s := &smartOutbound{
+		traffic: &trafficTracker{log: log},
+		now:     func() time.Time { return now },
+	}
+
+	s.logProbeDenied("a.example")
+	s.logProbeDenied("b.example")
+	s.logProbeDenied("a.example")
+	if got := log.Count(); got != 1 {
+		t.Fatalf("expected 1 denied log entry within cooldown, got %d", got)
+	}
+
+	now = now.Add(probeDeniedLogCooldown - time.Second)
+	s.logProbeDenied("c.example")
+	if got := log.Count(); got != 1 {
+		t.Fatalf("expected still 1 log entry before cooldown expires, got %d", got)
+	}
+
+	now = now.Add(time.Second)
+	s.logProbeDenied("d.example")
+	if got := log.Count(); got != 2 {
+		t.Fatalf("expected 2nd log entry after cooldown, got %d", got)
+	}
 }

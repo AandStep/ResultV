@@ -151,6 +151,7 @@ export default function SettingsScreen() {
     alwaysAdminAvailable: isWindowsHost,
     language: i18n.language?.startsWith("en") ? "en" : "ru",
     theme: settings?.theme || "dark",
+    compactServerList: !!settings?.compactServerList,
     subAutoUpdate: settings?.subscriptionAutoUpdate !== false,
     subIntervalHours: intervalHours,
     subHwid: settings?.subscriptionSendHWID !== false,
@@ -187,6 +188,8 @@ export default function SettingsScreen() {
       case "theme":
         applyTheme(value);
         return updateSetting("theme", value);
+      case "compactServerList":
+        return updateSetting("compactServerList", value);
       case "subAutoUpdate":
         return updateSetting("subscriptionAutoUpdate", value);
       case "subIntervalHours":
@@ -514,6 +517,7 @@ export default function SettingsScreen() {
             alwaysAdmin: row("always_admin"),
             language: row("language"),
             theme: row("theme"),
+            compactServerList: row("compact_server_list"),
             subAutoUpdate: row("subscription_auto_update"),
             subInterval: row("subscription_interval"),
             subHwid: row("subscription_hwid"),

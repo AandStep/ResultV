@@ -15,11 +15,30 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Globe, Server } from "lucide-react";
+
+// Bundle all 4x3 country flags locally from flag-icons so flags render
+// immediately on startup and work completely offline (no cdnjs.cloudflare.com).
+const FLAG_MODULES = import.meta.glob(
+  "../../../node_modules/flag-icons/flags/4x3/*.svg",
+  { eager: true, as: "url" },
+);
+
+const FLAG_URLS = Object.create(null);
+for (const [path, url] of Object.entries(FLAG_MODULES)) {
+  const match = /\/([a-z0-9-]+)\.svg$/i.exec(path);
+  if (match) {
+    FLAG_URLS[match[1].toLowerCase()] = url;
+  }
+}
 
 export const FlagIcon = ({ code, className = "" }) => {
   const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [code]);
 
   if (!code || code === "unknown" || code === "🌐")
     return <Globe className="w-6 h-6 text-[color:var(--rv-white-a50)] shrink-0" />;
@@ -45,10 +64,12 @@ export const FlagIcon = ({ code, className = "" }) => {
     }
   }
 
-  if (isoCode && !imgError) {
+  const flagSrc = isoCode ? FLAG_URLS[isoCode] : undefined;
+
+  if (isoCode && flagSrc && !imgError) {
     return (
       <img
-        src={`https://cdnjs.cloudflare.com/ajax/libs/flag-icons/7.2.3/flags/4x3/${isoCode}.svg`}
+        src={flagSrc}
         alt={isoCode.toUpperCase()}
         className={`block shrink-0 object-contain ${className}`}
         style={{ width: "24px", height: "18px", borderRadius: "2px" }}

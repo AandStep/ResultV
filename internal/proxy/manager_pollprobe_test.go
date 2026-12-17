@@ -93,12 +93,12 @@ func TestRunPostStartProbe_Hysteria2TunnelUsesLANBindLivenessProbe(t *testing.T)
 	}()
 
 	probeHTTPThroughProxyProbe = func(string) (bool, string) { return false, "timeout" }
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		t.Error("в режиме туннеля должна использоваться LAN-bind проба")
 		return 0, true, "", ""
 	}
 	lanCalled := false
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		lanCalled = true
 		return 0, false, "timeout", "quic_handshake_lan_bind"
 	}
@@ -126,12 +126,12 @@ func TestRunPostStartProbe_Hysteria2ProxyModeUsesPlainLivenessProbe(t *testing.T
 	}()
 
 	probeHTTPThroughProxyProbe = func(string) (bool, string) { return false, "timeout" }
-	pingHysteria2LANProbe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		t.Error("в режиме прокси LAN-bind проба не нужна")
 		return 0, false, "", ""
 	}
 	plainCalled := false
-	pingHysteria2Probe = func(_ string, _ int) (int64, bool, string, string) {
+	pingHysteria2Probe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		plainCalled = true
 		return 0, false, "timeout", "quic_handshake"
 	}
@@ -272,7 +272,7 @@ func TestRunPostStartProbe_Hysteria2CancelInterruptsLivenessProbe(t *testing.T) 
 
 	ctx, cancel := context.WithCancel(context.Background())
 	probeHTTPThroughProxyProbe = func(string) (bool, string) { return false, "timeout" }
-	pingHysteria2LANProbe = func(string, int) (int64, bool, string, string) {
+	pingHysteria2LANProbe = func(string, int, Hysteria2QUICOptions) (int64, bool, string, string) {
 		cancel()
 		time.Sleep(2 * time.Second)
 		return 0, true, "", ""

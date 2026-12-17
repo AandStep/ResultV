@@ -137,7 +137,7 @@ func TestProbeAutoNodes_UsesHysteria2ProbeForHysteria2(t *testing.T) {
 		t.Error("для HYSTERIA2 должна использоваться QUIC-проба, а не TCP")
 		return 0, false, ""
 	}
-	pingHysteria2StrictProbe = func(_ string, _ int, _ string) (int64, bool, string, string) {
+	pingHysteria2StrictProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string, string) {
 		return 25, true, "", "quic_handshake"
 	}
 

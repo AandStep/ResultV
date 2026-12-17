@@ -1,7 +1,7 @@
 {
   "name": "resultv",
   "private": true,
-  "version": "3.7.2",
+  "version": "3.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@mdi/js": "^7.4.47",
+    "flag-icons": "7.2.3",
     "i18next": "^23.10.1",
     "i18next-browser-languagedetector": "^7.2.0",
     "lucide-react": "^0.363.0",

@@ -91,6 +91,7 @@ export default function ServerItem({
      подложки флага и бейджа задают flagStatus/badgeColor, здесь — сама
      строка. */
   active = false,
+  compact = false,
   onPing,
   onSort,
   /* Подсказки к кнопкам-иконкам: в макете их нет, но кнопка без подписи без
@@ -150,6 +151,8 @@ export default function ServerItem({
       data-variant={variant}
       data-mode={mode}
       data-active={active || undefined}
+      data-accent={flagStatus !== "default" ? flagStatus : undefined}
+      data-compact={compact || undefined}
       {...rest}
     >
       <div className="rv-server-item__main">

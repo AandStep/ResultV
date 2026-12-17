@@ -224,6 +224,61 @@ func TestEnsureGeoFileUsesCacheWithoutNetwork(t *testing.T) {
 	}
 }
 
+func TestEnsureGeoFileFallsBackToPreviousCacheOnNetworkFailure(t *testing.T) {
+	dir := t.TempDir()
+	a := newTestApp(t, dir)
+	oldURL := "https://example.invalid/geosite-old.dat"
+	newURL := "https://127.0.0.1:9/geosite-new.dat" // rejected immediately by safeImageDialer
+
+	raw := geoSiteListMsgForTest("PRIVATE", "localhost")
+	if err := os.MkdirAll(a.geoDataDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geoCachePath(geoKindSite, oldURL), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	blob, err := a.ensureGeoFile(geoKindSite, newURL, false)
+	if err != nil {
+		t.Fatalf("expected fallback to previous cache, got error: %v", err)
+	}
+	if len(blob) != len(raw) {
+		t.Fatalf("fallback bytes = %d, want %d", len(blob), len(raw))
+	}
+
+	// Explicit force refresh must still report the network failure rather than
+	// silently pretending the stale cache is fresh.
+	if _, err := a.ensureGeoFile(geoKindSite, newURL, true); err == nil {
+		t.Fatal("force=true must return error when network download fails")
+	}
+}
+
+func TestRoutingProfileNeedsNetworkChecksGeoCache(t *testing.T) {
+	dir := t.TempDir()
+	a := newTestApp(t, dir)
+	geoURL := "https://example.invalid/geosite.dat"
+	p := config.RoutingProfile{
+		DirectSites: []string{"geosite:private"},
+		GeoSiteURL:  geoURL,
+	}
+	if !a.routingProfileNeedsNetwork(p) {
+		t.Fatal("uncached geo file must report needsNetwork=true")
+	}
+	if err := os.MkdirAll(a.geoDataDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geoCachePath(geoKindSite, geoURL), geoSiteListMsgForTest("PRIVATE", "localhost"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a.routingProfileNeedsNetwork(p) {
+		t.Fatal("cached geo file with no ListURLs must report needsNetwork=false")
+	}
+	p.ListURLs = map[string][]string{"proxy": {"https://example.invalid/list.txt"}}
+	if !a.routingProfileNeedsNetwork(p) {
+		t.Fatal("profile with remote ListURLs must report needsNetwork=true")
+	}
+}
+
 func TestEnsureGeoFileRefusesToCacheNonGeoContent(t *testing.T) {
 	// Reach the validator directly: an error page must never be stored, or
 	// every later compile would fail against it while looking like a cache hit.

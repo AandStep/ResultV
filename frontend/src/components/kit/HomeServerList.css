@@ -141,3 +141,41 @@
   text-align: center;
   color: var(--rv-white-a50);
 }
+
+/* --- Компактный режим ---------------------------------------------------- */
+
+/*
+ * В компактном виде карточка чуть собраннее по углам (16 px вместо 24),
+ * шапка отделяется от списка тонкой линией, а сами строки сервера разделены
+ * тонкими горизонтальными линиями в стиле карточек настроек.
+ */
+.rv-home-server-list[data-compact="true"] {
+  border-radius: 18px;
+}
+
+.rv-home-server-list[data-compact="true"] .rv-home-server-list__inner {
+  border-radius: calc(18px - var(--rv-border-width));
+}
+
+.rv-home-server-list[data-compact="true"][data-open="true"] .rv-home-server-list__rows {
+  border-top: var(--rv-border-width) solid var(--rv-white-a08);
+}
+
+.rv-home-server-list[data-compact="true"] .rv-home-server-list__rows > .rv-server-item + .rv-server-item {
+  border-top: var(--rv-border-width) solid var(--rv-white-a08);
+}
+
+.rv-home-server-list[data-compact="true"] .rv-home-server-list__group {
+  padding: var(--rv-space-12) 20px var(--rv-space-8);
+  font-size: 13px;
+  color: var(--rv-white-a40);
+}
+
+.rv-home-server-list[data-compact="true"] .rv-home-server-list__rows > .rv-server-item + .rv-home-server-list__group {
+  border-top: var(--rv-border-width) solid var(--rv-white-a08);
+}
+
+.rv-home-server-list[data-compact="true"] .rv-home-server-list__empty {
+  min-height: 68px;
+  padding: var(--rv-space-18);
+}

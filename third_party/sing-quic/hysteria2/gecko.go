@@ -154,7 +154,7 @@ func (g *GeckoPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			continue
 		}
 		out, ready := g.acceptChunk(addr, msgID, chunkIdx, totalChunks, p[payloadStart:n])
-		if !ready {
+		if !ready || len(out) > len(p) {
 			continue
 		}
 		return copy(p, out), addr, nil
@@ -361,7 +361,7 @@ func (g *GeckoConn) Read(p []byte) (int, error) {
 			continue
 		}
 		out, ready := g.acceptChunk(msgID, chunkIdx, totalChunks, p[payloadStart:n])
-		if !ready {
+		if !ready || len(out) > len(p) {
 			continue
 		}
 		return copy(p, out), nil

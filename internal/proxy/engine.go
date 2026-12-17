@@ -474,7 +474,13 @@ type SBOutbound struct {
 	ServerPorts    []string         `json:"server_ports,omitempty"`
 	HopInterval    string           `json:"hop_interval,omitempty"`
 	HopIntervalMax string           `json:"hop_interval_max,omitempty"`
-	Obfs           *SBHysteria2Obfs `json:"obfs,omitempty"`
+	// IdleTimeout/KeepAlivePeriod tune Hysteria2's QUIC liveness detection
+	// (sing-box QUICOptions). Leaving them empty falls back to sing-quic's
+	// 30s/10s defaults, which outlast the tunnel kill-switch watchdog's 24s trip
+	// window when a UDP 4-tuple is silently blackholed.
+	IdleTimeout     string           `json:"idle_timeout,omitempty"`
+	KeepAlivePeriod string           `json:"keep_alive_period,omitempty"`
+	Obfs            *SBHysteria2Obfs `json:"obfs,omitempty"`
 	Multiplex      *SBMultiplex     `json:"multiplex,omitempty"`
 
 	TLS       *SBOutboundTLS       `json:"tls,omitempty"`
@@ -496,8 +502,10 @@ type SBOutbound struct {
 }
 
 type SBHysteria2Obfs struct {
-	Type     string `json:"type,omitempty"`
-	Password string `json:"password,omitempty"`
+	Type          string `json:"type,omitempty"`
+	Password      string `json:"password,omitempty"`
+	MinPacketSize int    `json:"min_packet_size,omitempty"`
+	MaxPacketSize int    `json:"max_packet_size,omitempty"`
 }
 
 type SBMultiplex struct {
@@ -510,19 +518,33 @@ type SBMultiplex struct {
 }
 
 type SBOutboundTLS struct {
-	Enabled      bool       `json:"enabled"`
-	ServerName   string     `json:"server_name,omitempty"`
-	Insecure     bool       `json:"insecure,omitempty"`
-	ALPN         []string   `json:"alpn,omitempty"`
-	MinVersion   string     `json:"min_version,omitempty"`
-	MaxVersion   string     `json:"max_version,omitempty"`
-	CipherSuites []string   `json:"cipher_suites,omitempty"`
-	UTLS         *SBUTLS    `json:"utls,omitempty"`
-	Reality      *SBReality `json:"reality,omitempty"`
+	Enabled               bool       `json:"enabled"`
+	DisableSNI            bool       `json:"disable_sni,omitempty"`
+	ServerName            string     `json:"server_name,omitempty"`
+	Insecure              bool       `json:"insecure,omitempty"`
+	ALPN                  []string   `json:"alpn,omitempty"`
+	MinVersion            string     `json:"min_version,omitempty"`
+	MaxVersion            string     `json:"max_version,omitempty"`
+	CipherSuites          []string   `json:"cipher_suites,omitempty"`
+	CurvePreferences      []string   `json:"curve_preferences,omitempty"`
+	Fragment              bool       `json:"fragment,omitempty"`
+	FragmentFallbackDelay string     `json:"fragment_fallback_delay,omitempty"`
+	RecordFragment        bool       `json:"record_fragment,omitempty"`
+	Spoof                 string     `json:"spoof,omitempty"`
+	SpoofMethod           string     `json:"spoof_method,omitempty"`
+	ECH                   *SBOutboundECH `json:"ech,omitempty"`
+	UTLS                  *SBUTLS    `json:"utls,omitempty"`
+	Reality               *SBReality `json:"reality,omitempty"`
 	// HandshakeTimeout is set for hysteria2 only, see hysteria2HandshakeTimeout.
 	HandshakeTimeout string `json:"handshake_timeout,omitempty"`
 
 	CertificatePublicKeySHA256 [][]byte `json:"certificate_public_key_sha256,omitempty"`
+}
+
+type SBOutboundECH struct {
+	Enabled         bool     `json:"enabled,omitempty"`
+	Config          []string `json:"config,omitempty"`
+	QueryServerName string   `json:"query_server_name,omitempty"`
 }
 
 type SBEndpoint struct {
@@ -674,6 +696,7 @@ type SBOutboundTransport struct {
 	CongestionController string          `json:"congestion_controller,omitempty"`
 	CWND                 int             `json:"cwnd,omitempty"`
 	ScMaxBufferedPosts   int64           `json:"sc_max_buffered_posts,omitempty"`
+	Download             *SBXHTTPDownload `json:"download,omitempty"`
 
 	// mKCP (type "mkcp" in sing-box, "kcp" in Xray links). UDP-based, no TLS
 	// framing involved — an unmapped network used to fall through to raw TCP,
@@ -687,6 +710,43 @@ type SBOutboundTransport struct {
 	WriteBufferSize  int    `json:"write_buffer_size,omitempty"`
 	HeaderType       string `json:"header_type,omitempty"`
 	Seed             string `json:"seed,omitempty"`
+}
+
+// SBXHTTPDownload mirrors sing-box-extended's option.V2RayXHTTPDownloadOptions
+// for split uplink/downlink XHTTP profiles (Xray downloadSettings / sing-box
+// transport.download).
+type SBXHTTPDownload struct {
+	Server               string            `json:"server,omitempty"`
+	ServerPort           int               `json:"server_port,omitempty"`
+	TLS                  *SBOutboundTLS    `json:"tls,omitempty"`
+	Host                 string            `json:"host,omitempty"`
+	Path                 string            `json:"path,omitempty"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	XPaddingBytes        string            `json:"x_padding_bytes,omitempty"`
+	NoGRPCHeader         *bool             `json:"no_grpc_header,omitempty"`
+	NoSSEHeader          *bool             `json:"no_sse_header,omitempty"`
+	ScMaxEachPostBytes   json.RawMessage   `json:"sc_max_each_post_bytes,omitempty"`
+	ScMinPostsIntervalMs json.RawMessage   `json:"sc_min_posts_interval_ms,omitempty"`
+	ScMaxBufferedPosts   int64             `json:"sc_max_buffered_posts,omitempty"`
+	ScStreamUpServerSecs json.RawMessage   `json:"sc_stream_up_server_secs,omitempty"`
+	Xmux                 json.RawMessage   `json:"xmux,omitempty"`
+	XPaddingObfsMode     *bool             `json:"x_padding_obfs_mode,omitempty"`
+	XPaddingKey          string            `json:"x_padding_key,omitempty"`
+	XPaddingHeader       string            `json:"x_padding_header,omitempty"`
+	XPaddingPlacement    string            `json:"x_padding_placement,omitempty"`
+	XPaddingMethod       string            `json:"x_padding_method,omitempty"`
+	UplinkHTTPMethod     string            `json:"uplink_http_method,omitempty"`
+	SessionPlacement     string            `json:"session_placement,omitempty"`
+	SessionKey           string            `json:"session_key,omitempty"`
+	SeqPlacement         string            `json:"seq_placement,omitempty"`
+	SeqKey               string            `json:"seq_key,omitempty"`
+	UplinkDataPlacement  string            `json:"uplink_data_placement,omitempty"`
+	UplinkDataKey        string            `json:"uplink_data_key,omitempty"`
+	UplinkChunkSize      json.RawMessage   `json:"uplink_chunk_size,omitempty"`
+	SessionIDTable       string            `json:"session_id_table,omitempty"`
+	SessionIDLength      json.RawMessage   `json:"session_id_length,omitempty"`
+	CongestionController string            `json:"congestion_controller,omitempty"`
+	CWND                 int               `json:"cwnd,omitempty"`
 }
 
 // SBRoute has no DefaultDomainResolver field, and that is the decision rather
@@ -2733,9 +2793,9 @@ func PingProxy(ip string, port int) (latencyMs int64, reachable bool, reason str
 	return elapsed.Milliseconds(), true, ""
 }
 
-func PingHysteria2QUIC(ip string, port int) (latencyMs int64, reachable bool, reason, checkType string) {
+func PingHysteria2QUIC(ip string, port int, opts Hysteria2QUICOptions) (latencyMs int64, reachable bool, reason, checkType string) {
 
-	latency, ok, r := quicHandshakeProbe(ip, port, "")
+	latency, ok, r := quicHandshakeProbe(ip, port, opts)
 	if ok {
 		return latency, true, "", "quic_handshake"
 	}

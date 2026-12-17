@@ -17,13 +17,12 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
-	sbdns "github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing/service"
 
 	"resultproxy-wails/internal/logger"
@@ -66,7 +65,10 @@ func watchConfiguredDNS(boxCtx context.Context, cfg EngineConfig, log *logger.Lo
 }
 
 // configuredDNSAnswers asks the configured group alone for a name no cache
-// holds. Any rcode, NXDOMAIN included, means the resolver is alive.
+// holds. Uses Router.Exchange rather than Router.Lookup because Lookup treats
+// NXDOMAIN as RcodeError and logs "dns: lookup failed for ...: NXDOMAIN" at
+// ERROR level on every healthy connect. Any rcode the transport accepts
+// (fallback accepts NOERROR and NXDOMAIN) means the resolver is alive.
 func configuredDNSAnswers(boxCtx context.Context, tag string) bool {
 	manager := service.FromContext[adapter.DNSTransportManager](boxCtx)
 	router := service.FromContext[adapter.DNSRouter](boxCtx)
@@ -80,9 +82,14 @@ func configuredDNSAnswers(boxCtx context.Context, tag string) bool {
 	ctx, cancel := context.WithTimeout(boxCtx, configuredDNSCheckTimeout)
 	defer cancel()
 	name := fmt.Sprintf("rv%d.dnscheck.google.com", time.Now().UnixNano())
-	_, err := router.Lookup(ctx, name, adapter.DNSQueryOptions{Transport: transport})
-	var rcode sbdns.RcodeError
-	return err == nil || errors.As(err, &rcode)
+	msg := new(mDNS.Msg)
+	msg.SetQuestion(mDNS.Fqdn(name), mDNS.TypeA)
+	resp, err := router.Exchange(ctx, msg, adapter.DNSQueryOptions{
+		Transport:             transport,
+		DisableCache:          true,
+		DisableReverseMapping: true,
+	})
+	return err == nil && resp != nil
 }
 
 func tunnelResolverAddrs(resolvers []tunnelResolver) string {

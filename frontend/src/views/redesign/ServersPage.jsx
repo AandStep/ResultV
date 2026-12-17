@@ -70,6 +70,7 @@ export default function ServersPage({
      часть групп скрыта, и переставлять там нечего. */
   reorderable = false,
   onReorder,
+  compact = false,
   empty = false,
   sidebar,
   /* Узел, который прокручивается. Страница отдаёт его наружу, чтобы экран мог
@@ -86,7 +87,11 @@ export default function ServersPage({
   });
 
   return (
-    <div className={`rv-servers-page ${className}`} {...rest}>
+    <div
+      className={`rv-servers-page ${className}`}
+      data-compact={compact || undefined}
+      {...rest}
+    >
       {sidebar}
 
       <div ref={contentRef} className="rv-servers-page__content rv-scroll">
@@ -144,10 +149,12 @@ export default function ServersPage({
             >
               <HomeServerList
                 open={group.open}
+                compact={compact}
                 emptyText={text.emptyGroup}
                 header={
                   <ServerItem
                     variant={group.variant}
+                    compact={compact}
                     logo={group.logo}
                     title={group.title}
                     verified={group.verified}
@@ -173,6 +180,7 @@ export default function ServersPage({
                   <ServerItem
                     key={item.key}
                     variant={item.variant ?? "row"}
+                    compact={compact}
                     flag={item.flag}
                     flagStatus={item.accent}
                     badges={item.badges}

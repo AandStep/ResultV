@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next";
 import wailsAPI from "../utils/wailsAPI";
 import { adminRestartDialog } from "../utils/adminDialog";
 import { applyCountries, detectCountry, redetectCountries } from "../utils/network";
-import { flagEmojiCountry, mergeImportedProxies, mergeSubscriptionRefreshCountries } from "../utils/proxyParser";
+import { countryFromProxyName, mergeImportedProxies, mergeSubscriptionRefreshCountries } from "../utils/proxyParser";
 import { applyTheme } from "../lib/theme";
 
 const RULES_PUSH_DEBOUNCE_MS = 400;
@@ -31,6 +31,7 @@ const defaultSettings = {
     mode: "proxy",
     language: "ru",
     theme: "dark",
+    compactServerList: false,
     localPort: 0,
     listenLan: false,
     dnsServers: [],
@@ -499,7 +500,7 @@ export const useAppConfig = (addLog) => {
             selectAndConnect,
             setActiveTab,
         ) => {
-            let countryCode = flagEmojiCountry(proxyData.name) || (await detectCountry(proxyData.ip));
+            let countryCode = countryFromProxyName(proxyData.name) || (await detectCountry(proxyData.ip));
 
             if (
                 countryCode === "unknown" &&
@@ -551,7 +552,7 @@ export const useAppConfig = (addLog) => {
                     const type = p.type?.toUpperCase();
                     const keepType = type === "SOCKS5" || VPN_TYPES.includes(type);
                     const known = (c) => c && c !== "unknown" && c !== "\u{1F310}";
-                    const fromName = flagEmojiCountry(p.name);
+                    const fromName = countryFromProxyName(p.name);
                     // Skip country detection for AUTO entries (no real host).
                     const detected =
                         fromName ||

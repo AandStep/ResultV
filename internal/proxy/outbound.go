@@ -16,7 +16,11 @@
 package proxy
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -139,7 +143,9 @@ func fingerprintFromExtra(extra map[string]interface{}) string {
 // value crashes instance creation with "unknown uTLS fingerprint", so anything
 // outside this set (a typo or a clipped paste like "ch") is coerced to "chrome".
 var knownUTLSFingerprints = map[string]bool{
-	"chrome": true, "firefox": true, "edge": true, "safari": true,
+	"chrome": true, "chrome_pq": true, "chrome_pq_psk": true,
+	"chrome_psk": true, "chrome_psk_shuffle": true, "chrome_padding_psk_shuffle": true,
+	"firefox": true, "edge": true, "safari": true,
 	"ios": true, "android": true, "360": true, "qq": true,
 	"random": true, "randomized": true,
 }
@@ -162,8 +168,175 @@ func resolvedFingerprint(extra map[string]interface{}) string {
 	}
 }
 
+var knownTLSCurves = map[string]string{
+	"p256":           "P256",
+	"p384":           "P384",
+	"p521":           "P521",
+	"x25519":         "X25519",
+	"x25519mlkem768": "X25519MLKEM768",
+}
+
+var knownTLSSpoofMethods = map[string]bool{
+	"wrong-sequence": true,
+	"wrong-checksum": true,
+	"wrong-ack":      true,
+	"wrong-md5":      true,
+	"wrong-timestamp": true,
+}
+
+func tlsCurvePreferencesFromExtra(extra map[string]interface{}) []string {
+	var rawItems []string
+	for _, key := range []string{"curve_preferences", "curvePreferences"} {
+		v, ok := extra[key]
+		if !ok || v == nil {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			for _, p := range strings.FieldsFunc(t, func(r rune) bool {
+				return r == ',' || r == ':' || r == ';' || r == '\n' || r == '|'
+			}) {
+				if s := strings.TrimSpace(p); s != "" {
+					rawItems = append(rawItems, s)
+				}
+			}
+		case []interface{}:
+			for _, it := range t {
+				if s := strings.TrimSpace(stringFromExtraValue(it)); s != "" {
+					rawItems = append(rawItems, s)
+				}
+			}
+		case []string:
+			for _, s := range t {
+				if s = strings.TrimSpace(s); s != "" {
+					rawItems = append(rawItems, s)
+				}
+			}
+		}
+		if len(rawItems) > 0 {
+			break
+		}
+	}
+	var out []string
+	for _, item := range rawItems {
+		if canon, ok := knownTLSCurves[strings.ToLower(strings.TrimSpace(item))]; ok {
+			out = append(out, canon)
+		}
+	}
+	return out
+}
+
+// normalizeECHConfigPEM accepts either an already-PEM-encoded ECH CONFIGS block
+// or a bare base64 ECHConfigList (the Xray format) and returns a single PEM
+// string that sing-box's parseECHClientConfig accepts.
+func normalizeECHConfigPEM(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	if strings.Contains(s, "-----BEGIN ") {
+		block, rest := pem.Decode([]byte(s))
+		if block == nil || block.Type != "ECH CONFIGS" || len(bytesTrimSpace(rest)) > 0 || len(block.Bytes) == 0 {
+			return "", false
+		}
+		return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "ECH CONFIGS",
+			Bytes: block.Bytes,
+		}))), true
+	}
+	dec, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		dec, err = base64.RawStdEncoding.DecodeString(s)
+	}
+	if err != nil || len(dec) < 4 {
+		return "", false
+	}
+	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "ECH CONFIGS",
+		Bytes: dec,
+	}))), true
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+func echFromExtra(extra map[string]interface{}) *SBOutboundECH {
+	raw, ok := extra["ech"]
+	if !ok || raw == nil {
+		if s := firstNonEmpty(getStringField(extra, "echConfigList", ""), getStringField(extra, "ech_config_list", "")); s != "" {
+			raw = s
+		} else {
+			return nil
+		}
+	}
+	switch v := raw.(type) {
+	case map[string]interface{}:
+		enabled, hasEnabled := v["enabled"].(bool)
+		if hasEnabled && !enabled {
+			return nil
+		}
+		var cfgLines []string
+		switch cfg := v["config"].(type) {
+		case string:
+			if pemStr, ok := normalizeECHConfigPEM(cfg); ok {
+				cfgLines = []string{pemStr}
+			}
+		case []interface{}:
+			joined := make([]string, 0, len(cfg))
+			for _, item := range cfg {
+				if s := strings.TrimSpace(stringFromExtraValue(item)); s != "" {
+					joined = append(joined, s)
+				}
+			}
+			if len(joined) > 0 {
+				if pemStr, ok := normalizeECHConfigPEM(strings.Join(joined, "\n")); ok {
+					cfgLines = []string{pemStr}
+				}
+			}
+		}
+		qsn := strings.TrimSpace(firstNonEmpty(
+			stringFromExtraValue(v["query_server_name"]),
+			stringFromExtraValue(v["queryServerName"]),
+		))
+		if !hasEnabled && len(cfgLines) == 0 && qsn == "" {
+			return nil
+		}
+		return &SBOutboundECH{
+			Enabled:         true,
+			Config:          cfgLines,
+			QueryServerName: qsn,
+		}
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" || strings.EqualFold(s, "none") || strings.EqualFold(s, "false") || s == "0" {
+			return nil
+		}
+		if pemStr, ok := normalizeECHConfigPEM(s); ok {
+			return &SBOutboundECH{
+				Enabled: true,
+				Config:  []string{pemStr},
+			}
+		}
+		// Xray URI form: "ech=cloudflare-ech.com+https://dns.google/dns-query"
+		// or a bare query domain name. Only accept clean hostnames (no spaces).
+		qsn := s
+		if idx := strings.Index(qsn, "+"); idx > 0 {
+			qsn = strings.TrimSpace(qsn[:idx])
+		}
+		if qsn != "" && !strings.ContainsAny(qsn, " \t\r\n/\\") && strings.Contains(qsn, ".") {
+			return &SBOutboundECH{
+				Enabled:         true,
+				QueryServerName: qsn,
+			}
+		}
+	}
+	return nil
+}
+
 // applyTLSExtras applies optional TLS knobs (min_version, max_version,
-// cipher_suites) onto an already-built SBOutboundTLS.
+// cipher_suites, curve_preferences, fragment, record_fragment, disable_sni,
+// spoof, ECH, and SPKI pins) onto an already-built SBOutboundTLS.
 func applyTLSExtras(tls *SBOutboundTLS, extra map[string]interface{}) {
 	if tls == nil {
 		return
@@ -193,6 +366,47 @@ func applyTLSExtras(tls *SBOutboundTLS, extra map[string]interface{}) {
 		if len(out) > 0 {
 			tls.CipherSuites = out
 		}
+	}
+	if cp := tlsCurvePreferencesFromExtra(extra); len(cp) > 0 {
+		tls.CurvePreferences = cp
+	}
+	if getBoolField(extra, "fragment") || getBoolField(extra, "tls_fragment") {
+		tls.Fragment = true
+	}
+	if delay := hysteria2DurationFromExtra(extra, "fragment_fallback_delay", "fragmentFallbackDelay", ""); delay != "" {
+		tls.FragmentFallbackDelay = delay
+	}
+	if getBoolField(extra, "record_fragment") || getBoolField(extra, "recordFragment") {
+		tls.RecordFragment = true
+	}
+
+	isReality := tls.Reality != nil && tls.Reality.Enabled
+	if isReality {
+		return
+	}
+	if pubPins := hysteria2CertPubKeyPinsFromExtra(extra); len(pubPins) > 0 {
+		tls.Insecure = false
+		tls.CertificatePublicKeySHA256 = pubPins
+	}
+	if getBoolField(extra, "disable_sni") || getBoolField(extra, "disableSNI") {
+		tls.DisableSNI = true
+	}
+	if spoof := strings.TrimSpace(getStringField(extra, "spoof", "")); spoof != "" &&
+		!tls.DisableSNI &&
+		tls.ServerName != "" &&
+		net.ParseIP(tls.ServerName) == nil &&
+		!strings.EqualFold(spoof, tls.ServerName) {
+		method := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+			getStringField(extra, "spoof_method", ""),
+			getStringField(extra, "spoofMethod", ""),
+		)))
+		if method == "" || knownTLSSpoofMethods[method] {
+			tls.Spoof = spoof
+			tls.SpoofMethod = method
+		}
+	}
+	if ech := echFromExtra(extra); ech != nil {
+		tls.ECH = ech
 	}
 }
 
@@ -295,7 +509,16 @@ func buildProxyOutbound(proxy ProxyConfig) SBOutbound {
 
 // hysteria2HandshakeTimeout replaces sing-quic's 15 s default: a flow the
 // network drops never answers, and every connection of the session waits on it.
-const hysteria2HandshakeTimeout = "3s"
+//
+// hysteria2IdleTimeout and hysteria2KeepAlivePeriod replace sing-quic's 30 s /
+// 10 s defaults so a silently blackholed UDP 4-tuple (ISP/DPI/NAT drop) is
+// detected and replaced with a fresh QUIC session within ~15 s — before the
+// tunnel kill-switch watchdog trips at 24 s (2 probes × 12 s).
+const (
+	hysteria2HandshakeTimeout = "3s"
+	hysteria2IdleTimeout      = "15s"
+	hysteria2KeepAlivePeriod  = "5s"
+)
 
 func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 	extra := parseExtra(proxy)
@@ -303,11 +526,16 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 	switch proxy.Type {
 	case "HYSTERIA2", "hysteria2":
 		hopInterval, hopIntervalMax := hysteria2HopIntervalsFromExtra(extra)
+		serverPorts := hysteriaServerPortsFromExtra(extra)
+		serverPort := proxy.Port
+		if serverPort <= 0 && len(serverPorts) == 0 {
+			serverPort = 443
+		}
 		out := SBOutbound{
 			Type:       "hysteria2",
 			Tag:        "proxy",
 			Server:     proxy.IP,
-			ServerPort: proxy.Port,
+			ServerPort: serverPort,
 			Password: firstNonEmpty(
 				getStringField(extra, "password", ""),
 				getStringField(extra, "auth", ""),
@@ -315,11 +543,13 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 				getStringField(extra, "userpass", ""),
 				proxy.Password,
 			),
-			UpMbps:         intFromExtra(extra, "up_mbps", "upMbps"),
-			DownMbps:       intFromExtra(extra, "down_mbps", "downMbps"),
-			ServerPorts:    hysteriaServerPortsFromExtra(extra),
-			HopInterval:    hopInterval,
-			HopIntervalMax: hopIntervalMax,
+			UpMbps:          intFromExtra(extra, "up_mbps", "upMbps"),
+			DownMbps:        intFromExtra(extra, "down_mbps", "downMbps"),
+			ServerPorts:     serverPorts,
+			HopInterval:     hopInterval,
+			HopIntervalMax:  hopIntervalMax,
+			IdleTimeout:     hysteria2DurationFromExtra(extra, "idle_timeout", "idleTimeout", hysteria2IdleTimeout),
+			KeepAlivePeriod: hysteria2DurationFromExtra(extra, "keep_alive_period", "keepAlivePeriod", hysteria2KeepAlivePeriod),
 		}
 		if sni := getStringField(extra, "sni", getStringField(extra, "server_name", "")); sni != "" || getBoolField(extra, "insecure") {
 			out.TLS = &SBOutboundTLS{
@@ -345,12 +575,27 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 		if out.TLS != nil && len(out.TLS.ALPN) == 0 {
 			out.TLS.ALPN = []string{"h3", "hysteria"}
 		}
+		if pubPins := hysteria2CertPubKeyPinsFromExtra(extra); len(pubPins) > 0 && out.TLS != nil {
+			out.TLS.Insecure = false
+			out.TLS.CertificatePublicKeySHA256 = pubPins
+		}
 		out.TLS.HandshakeTimeout = hysteria2HandshakeTimeout
-		if obfsType := getStringField(extra, "obfs_type", getStringField(extra, "obfsType", "")); obfsType != "" {
-			out.Obfs = &SBHysteria2Obfs{
+		obfsType := normalizeHysteria2ObfsType(getStringField(extra, "obfs_type", getStringField(extra, "obfsType", "")))
+		obfsPass := getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", ""))
+		if (obfsType == "salamander" || obfsType == "gecko") && obfsPass != "" {
+			obfs := &SBHysteria2Obfs{
 				Type:     obfsType,
-				Password: getStringField(extra, "obfs_password", getStringField(extra, "obfsPassword", "")),
+				Password: obfsPass,
 			}
+			if obfsType == "gecko" {
+				minSz := intFromExtra(extra, "gecko_min_packet_size", "minPacketSize")
+				maxSz := intFromExtra(extra, "gecko_max_packet_size", "maxPacketSize")
+				if minSz > 0 && maxSz > 0 && minSz <= maxSz && maxSz <= 2048 {
+					obfs.MinPacketSize = minSz
+					obfs.MaxPacketSize = maxSz
+				}
+			}
+			out.Obfs = obfs
 		}
 		return out
 
@@ -587,23 +832,96 @@ func hysteriaPortSpecs(extra map[string]interface{}) []string {
 	return strings.Split(raw, ",")
 }
 
+const minHysteria2HopInterval = 5 * time.Second
+
 // Xray expresses a random interval as a range in seconds, while sing-box
-// expects separate minimum and maximum durations.
+// expects separate minimum and maximum durations. sing-quic enforces a 5 s
+// minimum on hop_interval (hysteria/hop.go); clamping sub-5 s values avoids
+// failing every dial on third-party links that specify e.g. hop-interval=3.
 func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, string) {
 	raw := firstNonEmpty(
 		getStringField(extra, "hop_interval", ""),
 		getStringField(extra, "hopInterval", ""),
 	)
+	rawMax := firstNonEmpty(
+		getStringField(extra, "hop_interval_max", ""),
+		getStringField(extra, "hopIntervalMax", ""),
+	)
 	lo, hi, ranged := strings.Cut(raw, "-")
-	interval, min := normalizeHopDuration(lo)
-	if !ranged {
-		return interval, ""
-	}
-	maxInterval, max := normalizeHopDuration(hi)
-	if min <= 0 || max < min {
+	interval, minDur := normalizeHopDuration(lo)
+	if minDur <= 0 {
 		return "", ""
 	}
+	if !ranged && rawMax == "" {
+		if minDur < minHysteria2HopInterval {
+			return "5s", ""
+		}
+		return interval, ""
+	}
+	maxRaw := hi
+	if !ranged {
+		maxRaw = rawMax
+	}
+	maxInterval, maxDur := normalizeHopDuration(maxRaw)
+	if maxDur < minDur {
+		return "", ""
+	}
+	if minDur < minHysteria2HopInterval {
+		interval = "5s"
+		minDur = minHysteria2HopInterval
+	}
+	if maxDur < minDur {
+		maxInterval = interval
+	}
 	return interval, maxInterval
+}
+
+func hysteria2CertPubKeyPinsFromExtra(extra map[string]interface{}) [][]byte {
+	raw, ok := extra["certificate_public_key_sha256"]
+	if !ok || raw == nil {
+		return nil
+	}
+	var items []string
+	switch v := raw.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			items = []string{s}
+		}
+	case []interface{}:
+		for _, item := range v {
+			if s := strings.TrimSpace(stringFromExtraValue(item)); s != "" {
+				items = append(items, s)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if s = strings.TrimSpace(s); s != "" {
+				items = append(items, s)
+			}
+		}
+	}
+	var pins [][]byte
+	for _, s := range items {
+		dec, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			dec, err = base64.RawStdEncoding.DecodeString(s)
+		}
+		if err == nil && len(dec) == sha256.Size {
+			pins = append(pins, dec)
+		}
+	}
+	return pins
+}
+
+func hysteria2DurationFromExtra(extra map[string]interface{}, snake, camel, fallback string) string {
+	raw := firstNonEmpty(
+		getStringField(extra, snake, ""),
+		getStringField(extra, camel, ""),
+	)
+	if normalized, dur := normalizeHopDuration(raw); dur > 0 {
+		return normalized
+	}
+	return fallback
 }
 
 func normalizeHopDuration(raw string) (string, time.Duration) {
@@ -713,7 +1031,7 @@ func applyTLSAndTransport(out *SBOutbound, extra map[string]interface{}, default
 		}
 	}
 
-	applyTransportOnly(out, extra)
+	applyTransportWithMLKEM(out, extra, realityMLKEM)
 	if out.TLS != nil && out.Transport != nil && (out.Transport.Type == "xhttp" || out.Transport.Type == "splithttp") {
 		// xhttp and splithttp REQUIRE h2 ALPN to function properly, even for Reality.
 		if len(out.TLS.ALPN) == 0 {
@@ -740,6 +1058,10 @@ func applyTLSAndTransport(out *SBOutbound, extra map[string]interface{}, default
 }
 
 func applyTransportOnly(out *SBOutbound, extra map[string]interface{}) {
+	applyTransportWithMLKEM(out, extra, false)
+}
+
+func applyTransportWithMLKEM(out *SBOutbound, extra map[string]interface{}, realityMLKEM bool) {
 	// Case-insensitive: the mKCP gate in parseVMessURI is case-insensitive
 	// ("net":"KCP" already stores seed/headerType into extra), but this switch
 	// used to compare against lowercase literals only, so an upper/mixed-case
@@ -838,14 +1160,10 @@ func applyTransportOnly(out *SBOutbound, extra map[string]interface{}) {
 		// whole tunnel down until a manual reconnect. 15s idle / 15s ping ack is the
 		// long-standing v2ray/xray-recommended floor: cheap on the wire, well under
 		// any server "too_many_pings" GOAWAY threshold. User-supplied values win.
-		idleTimeout := firstNonEmpty(
-			getStringField(extra, "idle_timeout", ""),
-			getStringField(extra, "idleTimeout", ""),
-			"15s",
-		)
+		idleTimeout := hysteria2DurationFromExtra(extra, "idle_timeout", "idleTimeout", "15s")
 		pingTimeout := firstNonEmpty(
-			getStringField(extra, "ping_timeout", ""),
-			getStringField(extra, "pingTimeout", ""),
+			hysteria2DurationFromExtra(extra, "ping_timeout", "pingTimeout", ""),
+			hysteria2DurationFromExtra(extra, "health_check_timeout", "healthCheckTimeout", ""),
 			"15s",
 		)
 		permit := getBoolField(extra, "permit_without_stream") || getBoolField(extra, "permitWithoutStream")
@@ -970,7 +1288,120 @@ func applyTransportOnly(out *SBOutbound, extra map[string]interface{}) {
 			CongestionController: xhttpCongestionFromExtra(extra),
 			CWND:                 positiveIntFromExtra(extra, "cwnd", "cwnd"),
 			ScMaxBufferedPosts:   int64(positiveIntFromExtra(extra, "sc_max_buffered_posts", "scMaxBufferedPosts")),
+			Download:             xhttpDownloadFromExtra(extra, mode, realityMLKEM),
 		}
+	}
+}
+
+// xhttpDownloadFromExtra translates Xray's downloadSettings or sing-box's
+// transport.download into SBXHTTPDownload. sing-box rejects `download` when
+// mode is "stream-one" (V2RayXHTTPOptions.Validate), so it is dropped there.
+func xhttpDownloadFromExtra(extra map[string]interface{}, mode string, realityMLKEM bool) *SBXHTTPDownload {
+	if mode == "stream-one" {
+		return nil
+	}
+	raw, ok := extra["download"].(map[string]interface{})
+	if !ok || len(raw) == 0 {
+		raw, ok = extra["downloadSettings"].(map[string]interface{})
+		if !ok || len(raw) == 0 {
+			return nil
+		}
+	}
+
+	server := firstNonEmpty(asString(raw["server"]), asString(raw["address"]))
+	port := asInt(raw["server_port"])
+	if port == 0 {
+		port = asInt(raw["port"])
+	}
+	if server == "" || port <= 0 {
+		return nil
+	}
+
+	dlExtra := map[string]interface{}{}
+	// Copy sing-box flat xhttp base fields first, then overlay any Xray
+	// streamSettings-style sub-objects (xhttpSettings, tlsSettings, realitySettings).
+	for k, v := range raw {
+		switch k {
+		case "server", "server_port", "address", "port", "detour", "tls", "tlsSettings", "realitySettings", "xhttpSettings", "splithttpSettings":
+			continue
+		default:
+			dlExtra[k] = v
+		}
+	}
+	if tlsMap, ok := raw["tls"].(map[string]interface{}); ok && len(tlsMap) > 0 {
+		// Reuse singBoxStreamSettings to translate sing-box's `tls` block.
+		normStream := singBoxStreamSettings(map[string]interface{}{"tls": tlsMap})
+		applyXrayStreamSettings(normStream, dlExtra)
+	}
+	applyXrayStreamSettings(raw, dlExtra)
+
+	// Build download TLS if enabled.
+	var dlTLS *SBOutboundTLS
+	tmp := SBOutbound{Server: server, ServerPort: port}
+	applyTLSAndTransport(&tmp, map[string]interface{}{
+		"security":                      dlExtra["security"],
+		"tls":                           dlExtra["tls"],
+		"sni":                           dlExtra["sni"],
+		"fp":                            dlExtra["fp"],
+		"pbk":                           dlExtra["pbk"],
+		"sid":                           dlExtra["sid"],
+		"alpn":                          dlExtra["alpn"],
+		"insecure":                      dlExtra["insecure"],
+		"min_version":                   dlExtra["min_version"],
+		"max_version":                   dlExtra["max_version"],
+		"cipher_suites":                 dlExtra["cipher_suites"],
+		"curve_preferences":             dlExtra["curve_preferences"],
+		"fragment":                      dlExtra["fragment"],
+		"fragment_fallback_delay":       dlExtra["fragment_fallback_delay"],
+		"record_fragment":               dlExtra["record_fragment"],
+		"disable_sni":                   dlExtra["disable_sni"],
+		"spoof":                         dlExtra["spoof"],
+		"spoof_method":                  dlExtra["spoof_method"],
+		"ech":                           dlExtra["ech"],
+		"certificate_public_key_sha256": dlExtra["certificate_public_key_sha256"],
+		"network":                       "xhttp",
+	}, server, realityMLKEM)
+	if tmp.TLS != nil && tmp.TLS.Enabled {
+		if len(tmp.TLS.ALPN) == 0 {
+			tmp.TLS.ALPN = []string{"h2", "http/1.1"}
+		} else {
+			tmp.TLS.ALPN = xhttpPreferH2ALPN(tmp.TLS.ALPN, false)
+		}
+		dlTLS = tmp.TLS
+	}
+
+	return &SBXHTTPDownload{
+		Server:               server,
+		ServerPort:           port,
+		TLS:                  dlTLS,
+		Host:                 getStringField(dlExtra, "host", ""),
+		Path:                 getStringField(dlExtra, "path", "/"),
+		Headers:              transportHeadersFromExtra(dlExtra),
+		XPaddingBytes:        xhttpPaddingFromExtra(dlExtra),
+		NoGRPCHeader:         boolPtrFromExtra(dlExtra, "noGRPCHeader", "no_grpc_header"),
+		NoSSEHeader:          boolPtrFromExtra(dlExtra, "noSSEHeader", "no_sse_header"),
+		ScMaxEachPostBytes:   rangeRawFromExtra(dlExtra, "scMaxEachPostBytes", "sc_max_each_post_bytes"),
+		ScMinPostsIntervalMs: xhttpMinPostsInterval(dlExtra, mode),
+		ScMaxBufferedPosts:   int64(positiveIntFromExtra(dlExtra, "sc_max_buffered_posts", "scMaxBufferedPosts")),
+		ScStreamUpServerSecs: rangeRawFromExtra(dlExtra, "scStreamUpServerSecs", "sc_stream_up_server_secs"),
+		Xmux:                 xmuxJSONFromExtra(dlExtra),
+		XPaddingObfsMode:     boolPtrFromExtra(dlExtra, "xPaddingObfsMode", "x_padding_obfs_mode"),
+		XPaddingKey:          firstNonEmpty(getStringField(dlExtra, "x_padding_key", ""), getStringField(dlExtra, "xPaddingKey", "")),
+		XPaddingHeader:       firstNonEmpty(getStringField(dlExtra, "x_padding_header", ""), getStringField(dlExtra, "xPaddingHeader", "")),
+		XPaddingPlacement:    xhttpPaddingPlacementFromExtra(dlExtra),
+		XPaddingMethod:       xhttpPaddingMethodFromExtra(dlExtra),
+		UplinkHTTPMethod:     xhttpUplinkHTTPMethodFromExtra(dlExtra, mode),
+		SessionPlacement:     xhttpSessionPlacementFromExtra(dlExtra, "session_placement", "sessionPlacement"),
+		SessionKey:           firstNonEmpty(getStringField(dlExtra, "session_key", ""), getStringField(dlExtra, "sessionKey", "")),
+		SeqPlacement:         xhttpSessionPlacementFromExtra(dlExtra, "seq_placement", "seqPlacement"),
+		SeqKey:               firstNonEmpty(getStringField(dlExtra, "seq_key", ""), getStringField(dlExtra, "seqKey", "")),
+		UplinkDataPlacement:  xhttpUplinkDataPlacementFromExtra(dlExtra, mode),
+		UplinkDataKey:        firstNonEmpty(getStringField(dlExtra, "uplink_data_key", ""), getStringField(dlExtra, "uplinkDataKey", "")),
+		SessionIDTable:       firstNonEmpty(getStringField(dlExtra, "session_id_table", ""), getStringField(dlExtra, "sessionIdTable", "")),
+		SessionIDLength:      rangeRawFromExtra(dlExtra, "sessionIdLength", "session_id_length"),
+		UplinkChunkSize:      rangeRawFromExtra(dlExtra, "uplinkChunkSize", "uplink_chunk_size"),
+		CongestionController: xhttpCongestionFromExtra(dlExtra),
+		CWND:                 positiveIntFromExtra(dlExtra, "cwnd", "cwnd"),
 	}
 }
 

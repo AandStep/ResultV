@@ -344,3 +344,262 @@
 .rv-server-item[data-mode="hover"] .rv-server-item__chevron {
   color: var(--rv-white-a80);
 }
+
+/* --- Компактный режим --------------------------------------------------- */
+
+/*
+ * Компактная строка — в одну линию: флаг, название, пилюли протоколов сразу
+ * за названием, справа пинг и действия. Работает на странице серверов и в
+ * карточке на главной.
+ */
+.rv-server-item[data-compact="true"] {
+  position: relative;
+  height: auto;
+  min-height: 62px;
+  padding: var(--rv-space-16) 20px;
+  gap: var(--rv-space-24);
+}
+
+.rv-server-item[data-compact="true"][data-variant="header"] {
+  height: 76px;
+  min-height: 76px;
+  padding: var(--rv-space-16) 20px var(--rv-space-16) var(--rv-space-16);
+}
+
+.rv-server-item[data-compact="true"][data-variant="subitem"] {
+  min-height: 76px;
+  padding: var(--rv-space-16) 20px;
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) {
+  height: 58px;
+  min-height: 58px;
+  padding: 0 20px;
+  /* В плотном списке 70 % прозрачности замыливают текст и флаги —
+     вместо этого в покое чуть приглушён только заголовок, а флаги и бейджи
+     остаются чёткими. */
+  opacity: 1;
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]):is([data-active="true"], [data-accent="success"]) {
+  background:
+    linear-gradient(90deg, var(--rv-main-a10) 0%, transparent 45%),
+    var(--server-row-highlight, var(--rv-dark-grey));
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])[data-accent="warning"] {
+  background:
+    linear-gradient(90deg, var(--rv-warning-a08) 0%, transparent 45%),
+    var(--server-row-highlight, var(--rv-dark-grey));
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__main {
+  flex: 1;
+  min-width: 0;
+  gap: var(--rv-space-16);
+}
+
+/* В шапке на главной флаг сохраняет статусную подложку (для волны подключения),
+   но в уменьшенном размере. В строках списка и у лого подписок — чистые знаки без квадрата. */
+.rv-server-item[data-compact="true"][data-variant="header"] .rv-flag,
+.rv-server-item[data-compact="true"][data-variant="header"] .rv-server-item__badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.rv-server-item[data-compact="true"][data-variant="header"] .rv-server-item__badge .rv-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.rv-server-item[data-compact="true"][data-variant="subitem"] .rv-server-item__badge,
+:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="subitem"] .rv-server-item__badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 5px;
+  background: transparent;
+}
+
+.rv-server-item[data-compact="true"][data-variant="subitem"] .rv-server-item__logo {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.rv-server-item[data-compact="true"][data-variant="subitem"] .rv-server-item__badge .rv-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.rv-server-item[data-compact="true"][data-variant="row"] .rv-flag {
+  width: 28px;
+  height: 20px;
+  border-radius: 3px;
+  background: transparent;
+}
+
+:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="row"] .rv-flag,
+:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="row"]:is(:hover:not([data-mode]), [data-mode="hover"], [data-active="true"]) .rv-flag {
+  background: transparent;
+}
+
+.rv-server-item[data-compact="true"] .rv-flag .rv-flag__img,
+.rv-server-item[data-compact="true"] .rv-flag .rv-flag__inner {
+  width: 26px !important;
+  height: 20px !important;
+  border-radius: 3px !important;
+}
+
+.rv-server-item[data-compact="true"][data-variant="row"] .rv-flag svg {
+  width: 20px;
+  height: 20px;
+}
+
+.rv-server-item[data-compact="true"][data-variant="autoserver"] .rv-server-item__badge,
+:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="autoserver"] .rv-server-item__badge,
+:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="autoserver"]:is(:hover:not([data-mode]), [data-mode="hover"], [data-active="true"]) .rv-server-item__badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 0;
+  background: transparent;
+}
+
+.rv-server-item[data-compact="true"][data-variant="autoserver"] .rv-server-item__badge .rv-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__details {
+  flex: 1;
+  min-width: 0;
+  gap: var(--rv-space-4);
+}
+
+/* В строках и шапке сервера название и бейджи протоколов встают в одну линию:
+   сначала название, сразу за ним — бейджи. Длинные имена обрезаются многоточием,
+   не выталкивая бейджи и пинг. */
+.rv-server-item[data-compact="true"]:not([data-variant="subitem"]):not([data-variant="myitem"]) .rv-server-item__details {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--rv-space-12);
+}
+
+.rv-server-item[data-compact="true"]:not([data-variant="subitem"]):not([data-variant="myitem"]) .rv-server-item__title {
+  order: 1;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-left: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rv-server-item[data-compact="true"]:not([data-variant="subitem"]):not([data-variant="myitem"]) .rv-server-item__tags {
+  order: 2;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--rv-space-8);
+}
+
+.rv-server-item[data-compact="true"][data-variant="header"] .rv-server-item__title,
+.rv-server-item[data-compact="true"][data-variant="subitem"] .rv-server-item__title,
+.rv-server-item[data-compact="true"][data-variant="myitem"] .rv-server-item__title {
+  font-size: var(--rv-title-sm-size);
+  line-height: 1.3;
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-server-item__title {
+  font-size: var(--rv-btn-size);
+  line-height: 1.3;
+  color: var(--rv-white-a80);
+  transition: color var(--rv-transition);
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]):is(:hover:not([data-mode]), [data-mode="hover"], [data-active="true"], [data-accent]) .rv-server-item__title {
+  color: var(--rv-white);
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__title-row {
+  min-width: 0;
+  max-width: 100%;
+  gap: var(--rv-space-8);
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__title-row .rv-server-item__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__title-verified {
+  align-items: center;
+  min-width: 0;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__title-verified img {
+  flex-shrink: 0;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__count {
+  flex-shrink: 0;
+  padding: 4px var(--rv-space-10);
+  font-size: 13px;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__subtitle {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.25;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Компактные пилюли протоколов — чуть ниже стандартных, но с хорошей читаемостью. */
+.rv-server-item[data-compact="true"] .rv-badge {
+  height: 26px;
+  padding: 0 var(--rv-space-10) 1px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.rv-server-item[data-compact="true"] .rv-badge[data-color="default"] {
+  box-shadow: inset 0 0 0 1px var(--rv-white-a08);
+}
+
+.rv-server-item[data-compact="true"] .rv-badge[data-color="default"][data-variant="second"] {
+  --badge-bg: var(--rv-white-a05);
+}
+
+:root[data-theme="light"] .rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"])
+  .rv-badge[data-color="default"][data-variant="second"] {
+  --badge-bg: var(--rv-light-gray);
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__actions {
+  flex-shrink: 0;
+  gap: 20px;
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-server-item__actions {
+  gap: var(--rv-space-18);
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__ping {
+  font-size: var(--rv-chip-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.rv-server-item[data-compact="true"] .rv-server-item__icon-btn .rv-icon,
+.rv-server-item[data-compact="true"] .rv-server-item__chevron {
+  width: 22px;
+  height: 22px;
+}
+
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-server-item__icon-btn .rv-icon {
+  width: 20px;
+  height: 20px;
+}
