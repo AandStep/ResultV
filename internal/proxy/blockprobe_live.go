@@ -26,8 +26,11 @@ const (
 	// Give direct traffic half a second to answer cleanly before a working
 	// VPN probe takes over on a slow or stalled site.
 	probeDirectGrace = 500 * time.Millisecond
-	// The browser needs a route before it commits to a TLS session.
-	probeRouteTimeout = 1500 * time.Millisecond
+	// The browser needs a route before it commits to a TLS session. Three
+	// seconds gives mobile VPN probes room to finish before falling back to
+	// a direct-first TCP race, without adding latency when direct or VPN
+	// answers sooner.
+	probeRouteTimeout = 3 * time.Second
 	// Keep waiting briefly for a busy gate slot so the next visit learns.
 	probeAdmissionTimeout = 2 * time.Second
 	// Keep measuring a slow path after choosing a route for the browser.
@@ -155,6 +158,11 @@ func compareAdmittedHTTPSProbe(ctx context.Context, key string, gate *probeGate,
 			}
 			if !r.viaNode && direct.usable() {
 				sendReady(verdict.Direct)
+			} else if !r.viaNode && direct.failsDirect() && !nodeDone {
+				// Direct already failed definitively: send the waiting browser
+				// connection through the VPN right away while the node probe
+				// finishes confirming the verdict for the store.
+				sendReady(verdict.Proxy)
 			} else if graceExpired && nodeDone && viaNode.usable() && !directDone {
 				sendReady(verdict.Proxy)
 			}

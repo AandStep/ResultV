@@ -142,8 +142,11 @@ func fetchHTTPSProbe(ctx context.Context, url string, viaNode bool, dial probeDi
 	transport := &http.Transport{
 		// Never reuse a connection that may have been opened over the other
 		// path: the whole measurement is about which path was used.
-		DisableKeepAlives:  true,
-		DisableCompression: true,
+		DisableKeepAlives: true,
+		// Count raw wire bytes on the direct path so a 16 KB TSPU throttle
+		// cannot hide behind gzip compression. Through the VPN node we only
+		// need a usable 2xx response, so allowing gzip cuts mobile probe time.
+		DisableCompression: !viaNode,
 		DialContext:        dial,
 	}
 	if !viaNode && transport.DialContext == nil {

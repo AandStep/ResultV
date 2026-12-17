@@ -125,3 +125,43 @@ func TestProbeHostTeachesNothingWhenTheNodeIsDown(t *testing.T) {
 		t.Fatalf("got %v, want unknown", got)
 	}
 }
+
+func TestProbeHostPublishesProxyImmediatelyOnDefiniteDirectFailure(t *testing.T) {
+	releaseNode := make(chan struct{})
+	withStubbedProbeFetch(t, func(ctx context.Context, _ string, viaNode bool) probeOutcome {
+		if viaNode {
+			select {
+			case <-releaseNode:
+				return probeOutcome{Status: 200, Bytes: 4096}
+			case <-ctx.Done():
+				return probeOutcome{Err: ctx.Err()}
+			}
+		}
+		return probeOutcome{Err: errors.New("connection reset by peer")}
+	})
+	route := make(chan verdict.Decision, 1)
+	final := make(chan verdict.Decision, 1)
+	go func() {
+		final <- probeHost(context.Background(), "fish.audio", testGate(), &probeObserver{
+			ready:    func(d verdict.Decision) { route <- d },
+			fallback: func(verdict.Decision) {},
+		})
+	}()
+	select {
+	case got := <-route:
+		if got != verdict.Proxy {
+			t.Fatalf("ready route = %v, want Proxy", got)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("definite direct failure waited for the node probe before publishing Proxy")
+	}
+	close(releaseNode)
+	select {
+	case got := <-final:
+		if got != verdict.Proxy {
+			t.Fatalf("final verdict = %v, want Proxy", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("probeHost did not finish after node completed")
+	}
+}

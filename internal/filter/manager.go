@@ -82,6 +82,10 @@ type Manager struct {
 	// reinstalled app recreates the exact CA already trusted by the system.
 	// Guarded by mu. Set once at startup via SetCASeed before any CA access.
 	caSeed string
+
+	// retryOnError, when non-nil, is passed to mitm.Config.RetryOnError.
+	// Guarded by mu.
+	retryOnError func(host string, err error) bool
 }
 
 // Status is exposed to the Android UI via the gomobile bind (Task 4).
@@ -293,6 +297,7 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 	// every later EnsureRoot then reloads — defeating reinstall reproduction).
 	m.mu.RLock()
 	seed := m.caSeed
+	retryOnError := m.retryOnError
 	m.mu.RUnlock()
 	root, err := ca.EnsureRoot(m.FilterDir(), seed)
 	if err != nil {
@@ -314,6 +319,7 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 		ScriptletIndex: scriptletIndex,
 		CosmeticIndex:  cosmeticIndex,
 		UpstreamDial:   upstreamDial,
+		RetryOnError:   retryOnError,
 		OnBlocked: func(cosmetic bool) {
 			if cosmetic {
 				m.cosmeticBlocked.Add(1)
@@ -521,6 +527,14 @@ func (m *Manager) IsMITMRunning() bool {
 func (m *Manager) SetCASeed(seed string) {
 	m.mu.Lock()
 	m.caSeed = seed
+	m.mu.Unlock()
+}
+
+// SetRetryOnError installs the optional upstream retry predicate forwarded to
+// mitm.Config.RetryOnError on the next StartMITM call.
+func (m *Manager) SetRetryOnError(fn func(host string, err error) bool) {
+	m.mu.Lock()
+	m.retryOnError = fn
 	m.mu.Unlock()
 }
 

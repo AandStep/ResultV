@@ -71,4 +71,11 @@ type Config struct {
 	// OnError is called if there's an issue with retrieving
 	// the response from the remote server.
 	OnError func(session *Session, err error)
+
+	// RetryOnError, when non-nil, is called after an idempotent (GET/HEAD)
+	// upstream failure (RoundTrip transport error or upstream HTML body read
+	// failure) before returning 502 Bad Gateway. Returning true causes the
+	// proxy to drop idle upstream connections and retry the request once on a
+	// fresh socket. ResultV fork addition.
+	RetryOnError func(host string, err error) bool
 }

@@ -108,6 +108,9 @@ type SmartRelay struct {
 	learnMu   sync.Mutex
 	persistMu sync.Mutex
 
+	directMu     sync.Mutex
+	activeDirect map[string]map[net.Conn]struct{}
+
 	dirty  chan struct{}
 	closed chan struct{}
 	wg     sync.WaitGroup
@@ -152,17 +155,18 @@ func StartSmartRelay(opts SmartRelayOptions) (*SmartRelay, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &SmartRelay{
-		opts:      opts,
-		listener:  ln,
-		store:     store,
-		health:    newDirectHealth(nil),
-		probes:    newProbeGate(nil),
-		webAssets: newSmartWebAssets(ctx, store),
-		ctx:       ctx,
-		cancel:    cancel,
-		probe:     probeHost,
-		dirty:     make(chan struct{}, 1),
-		closed:    make(chan struct{}),
+		opts:         opts,
+		listener:     ln,
+		store:        store,
+		health:       newDirectHealth(nil),
+		probes:       newProbeGate(nil),
+		webAssets:    newSmartWebAssets(ctx, store),
+		ctx:          ctx,
+		cancel:       cancel,
+		probe:        probeHost,
+		activeDirect: make(map[string]map[net.Conn]struct{}),
+		dirty:        make(chan struct{}, 1),
+		closed:       make(chan struct{}),
 	}
 	setProbeInboundPort(opts.TunnelPort)
 
@@ -377,6 +381,11 @@ func (r *SmartRelay) pipeVia(client net.Conn, buffered io.Reader, target string,
 		return
 	}
 	defer up.Close()
+	if tunnelPort == smartRelayDirect {
+		if host, _, splitErr := net.SplitHostPort(target); splitErr == nil {
+			defer r.trackDirectConn(host, up)()
+		}
+	}
 	splice(client, buffered, up)
 }
 
@@ -440,6 +449,9 @@ func (r *SmartRelay) relaySmartOpening(client net.Conn, buffered *bufio.Reader, 
 		return
 	}
 	defer res.Conn.Close()
+	if !res.ViaProxy && !addr.IsValid() && host != "" {
+		defer r.trackDirectConn(host, res.Conn)()
+	}
 
 	if !learnedDirect && raceTeaches(res) {
 		if namedHTTPS && r.health.healthy() {
@@ -518,19 +530,22 @@ func (r *SmartRelay) recheckInScope(host string, scope context.Context, backgrou
 	}
 	go func() {
 		defer r.inflight.CompareAndDelete(host, probe)
-		var publish sync.Once
-		publishRoute := func(d verdict.Decision) {
-			publish.Do(func() {
-				probe.route = d
-				close(probe.ready)
-			})
-		}
 		probeCtx, cancel := context.WithCancel(r.ctx)
 		stopScope := context.AfterFunc(scope, cancel)
 		defer func() {
 			stopScope()
 			cancel()
 		}()
+		var publish sync.Once
+		publishRoute := func(d verdict.Decision) {
+			publish.Do(func() {
+				probe.route = d
+				close(probe.ready)
+				if d == verdict.Proxy && probeCtx.Err() == nil && scope.Err() == nil {
+					r.closeActiveDirect(host)
+				}
+			})
+		}
 		obs := &probeObserver{
 			ready:      publishRoute,
 			fallback:   func(d verdict.Decision) { probe.fallback.Store(uint32(d)) },
@@ -543,10 +558,103 @@ func (r *SmartRelay) recheckInScope(host string, scope context.Context, backgrou
 			if r.store.LearnInScope(scope, host, d) {
 				r.markDirty()
 			}
+			if d == verdict.Proxy {
+				r.closeActiveDirect(host)
+			}
 		}
 		publishRoute(d)
 	}()
 	return probe
+}
+
+func (r *SmartRelay) trackDirectConn(host string, c net.Conn) func() {
+	key := verdict.NormalizeHost(host)
+	if key == "" || c == nil {
+		return func() {}
+	}
+	r.directMu.Lock()
+	if r.activeDirect == nil {
+		r.activeDirect = make(map[string]map[net.Conn]struct{})
+	}
+	set := r.activeDirect[key]
+	if set == nil {
+		set = make(map[net.Conn]struct{})
+		r.activeDirect[key] = set
+	}
+	set[c] = struct{}{}
+	r.directMu.Unlock()
+	return func() {
+		r.directMu.Lock()
+		if set := r.activeDirect[key]; set != nil {
+			delete(set, c)
+			if len(set) == 0 {
+				delete(r.activeDirect, key)
+			}
+		}
+		r.directMu.Unlock()
+	}
+}
+
+func (r *SmartRelay) closeActiveDirect(host string) {
+	key := verdict.NormalizeHost(host)
+	if key == "" {
+		return
+	}
+	r.directMu.Lock()
+	set := r.activeDirect[key]
+	delete(r.activeDirect, key)
+	r.directMu.Unlock()
+	for c := range set {
+		_ = c.Close()
+	}
+}
+
+// WaitForProxyVerdict reports whether host should now be retried through the
+// VPN after an upstream failure on the MITM proxy. If a comparative probe is
+// already running (or can be started for an unknown / stale-direct host), it
+// waits up to ctx's deadline for the probe to decide.
+func (r *SmartRelay) WaitForProxyVerdict(ctx context.Context, host string) bool {
+	if r == nil || r.ctx.Err() != nil {
+		return false
+	}
+	key := verdict.NormalizeHost(host)
+	if key == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(key); err == nil && addr.IsValid() {
+		return false
+	}
+	scope := r.store.ProbeScope()
+	rec, known := lookupSmart(r.store, key, netip.Addr{})
+	if known && rec.Decision == verdict.Proxy {
+		return true
+	}
+	if known && rec.Source != verdict.SourceLearned {
+		// Explicit user/builtin direct rule: never override with a VPN retry.
+		return false
+	}
+	if known && rec.Decision == verdict.Direct && rec.Source == verdict.SourceLearned {
+		r.store.InvalidateDirectInScope(scope, key, netip.Addr{}, rec)
+		r.markDirty()
+	}
+	var probe *smartRelayProbe
+	if active, ok := r.inflight.Load(key); ok {
+		if existing, ok := active.(*smartRelayProbe); ok && existing.scope == scope {
+			probe = existing
+		}
+	}
+	if probe == nil && r.health.healthy() {
+		probe = r.recheckInScope(key, scope, false)
+	}
+	if probe == nil {
+		rec, known = lookupSmart(r.store, key, netip.Addr{})
+		return known && rec.Decision == verdict.Proxy
+	}
+	if probe.await(ctx) == chooseProxy {
+		return true
+	}
+	rec, known = lookupSmart(r.store, key, netip.Addr{})
+	return known && rec.Decision == verdict.Proxy
 }
 
 func (r *SmartRelay) dialDirect(ctx context.Context, target string) (net.Conn, error) {

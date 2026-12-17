@@ -291,6 +291,7 @@ func (p *Proxy) handleRequest(ctx *Context) error {
 		return p.handleAPIRequest(session)
 	}
 
+	responseHandled := false
 	if !customRes {
 		// check proxy authorization
 		if p.Username != "" {
@@ -317,34 +318,75 @@ func (p *Proxy) handleRequest(ctx *Context) error {
 		}
 
 		// not a CONNECT request, processing HTTP request
-		// res body is closed below (see session.res.body.Close())
-		// nolint:bodyclose
-		res, err := p.transport.RoundTrip(session.req)
-		if err != nil {
-			log.Error("id=%s: failed to round trip: %v", session.ID(), err)
-			p.raiseOnError(session, err)
-			// res body is closed below (see session.res.body.Close())
+		var retried bool
+		for {
+			session.SetUpstreamBodyError(nil)
+			// res body is closed below (see session.res.Body.Close())
 			// nolint:bodyclose
-			res = proxyutil.NewErrorResponse(session.req, err)
+			res, err := p.transport.RoundTrip(session.req)
+			if err != nil {
+				if !retried && p.shouldRetryUpstream(session.req, err) {
+					retried = true
+					session.req.Body = http.NoBody
+					p.closeIdleUpstream()
+					continue
+				}
+				log.Error("id=%s: failed to round trip: %v", session.ID(), err)
+				p.raiseOnError(session, err)
+				// res body is closed below (see session.res.Body.Close())
+				// nolint:bodyclose
+				res = proxyutil.NewErrorResponse(session.req, err)
 
-			if strings.Contains(err.Error(), "x509: ") ||
-				strings.Contains(err.Error(), errClientCertRequested.Error()) {
-				log.Printf("id=%s: adding %s to invalid TLS hosts due to: %v", session.ID(), session.req.Host, err)
-				p.invalidTLSHostsMu.Lock()
-				p.invalidTLSHosts[session.req.Host] = true
-				p.invalidTLSHostsMu.Unlock()
+				if strings.Contains(err.Error(), "x509: ") ||
+					strings.Contains(err.Error(), errClientCertRequested.Error()) {
+					log.Printf("id=%s: adding %s to invalid TLS hosts due to: %v", session.ID(), session.req.Host, err)
+					p.invalidTLSHostsMu.Lock()
+					p.invalidTLSHosts[session.req.Host] = true
+					p.invalidTLSHostsMu.Unlock()
+				}
+				log.Debug("id=%s: received response %s", session.ID(), res.Status)
+				removeHopByHopHeaders(res.Header)
+				session.res = res
+				break
 			}
-		}
 
-		log.Debug("id=%s: received response %s", session.ID(), res.Status)
-		removeHopByHopHeaders(res.Header)
-		session.res = res
+			log.Debug("id=%s: received response %s", session.ID(), res.Status)
+			removeHopByHopHeaders(res.Header)
+			session.res = res
+
+			if p.OnResponse != nil {
+				override := p.OnResponse(session)
+				if override != nil {
+					if override != session.res && session.res != nil && session.res.Body != nil {
+						_ = session.res.Body.Close()
+					}
+					log.Debug("id=%s: response was overridden by: %s", session.ID(), override.Status)
+					session.res = override
+				}
+			}
+			if bodyErr := session.UpstreamBodyError(); bodyErr != nil && !retried && p.shouldRetryUpstream(session.req, bodyErr) {
+				if session.res != nil && session.res.Body != nil {
+					_ = session.res.Body.Close()
+				}
+				session.res = nil
+				retried = true
+				session.req.Body = http.NoBody
+				p.closeIdleUpstream()
+				continue
+			}
+			responseHandled = true
+			break
+		}
 	}
 
 	// Make sure response body is always closed
 	defer session.res.Body.Close()
 
-	err = p.writeResponse(session)
+	if responseHandled {
+		err = p.writePreparedResponse(session)
+	} else {
+		err = p.writeResponse(session)
+	}
 	if err != nil {
 		return err
 	}
@@ -481,31 +523,17 @@ func (p *Proxy) handleTunnel(session *Session) error {
 func (p *Proxy) handleConnect(session *Session) error {
 	log.Debug("id=%s: connecting to host: %s", session.ID(), session.req.URL.Host)
 
-	remoteConn, err := p.connect(session, "tcp", session.RemoteAddr())
-	if remoteConn != nil {
-		defer remoteConn.Close()
-		// ResultV fork: register the upstream socket so Close() unblocks the
-		// passthrough io.Copy pair below even when both ends are idle.
-		p.trackConn(remoteConn)
-		defer p.untrackConn(remoteConn)
-	}
-	if err != nil {
-		log.Error("id=%s: failed to connect to %s: %v", session.ID(), session.req.URL.Host, err)
-		p.raiseOnError(session, err)
-		// nolint:bodyclose
-		// body is actually closed
-		session.res = proxyutil.NewErrorResponse(session.req, err)
-		_ = p.writeResponse(session)
-		session.res.Body.Close()
-		return err
-	}
-
+	// ResultV fork: when MITM is enabled for this host, remoteConn from
+	// p.connect is never read or written — actual upstream traffic goes
+	// through p.transport.RoundTrip. Skipping the unused dial avoids opening a
+	// silent dummy socket through the tunnel/Adaptive Smart relay on every
+	// HTTPS site.
 	if p.canMITM(session.req.URL.Host) {
 		log.Debug("id=%s: attempting MITM for connection", session.ID())
 		// nolint:bodyclose
 		// body is actually closed
 		session.res = proxyutil.NewResponse(http.StatusOK, nil, session.req)
-		err = p.writeResponse(session)
+		err := p.writeResponse(session)
 		session.res.Body.Close()
 		if err != nil {
 			return err
@@ -550,6 +578,25 @@ func (p *Proxy) handleConnect(session *Session) error {
 		newCtx := newContext(pc, newLocalRW, session)
 		p.handleLoop(newCtx)
 		return errClose
+	}
+
+	remoteConn, err := p.connect(session, "tcp", session.RemoteAddr())
+	if remoteConn != nil {
+		defer remoteConn.Close()
+		// ResultV fork: register the upstream socket so Close() unblocks the
+		// passthrough io.Copy pair below even when both ends are idle.
+		p.trackConn(remoteConn)
+		defer p.untrackConn(remoteConn)
+	}
+	if err != nil {
+		log.Error("id=%s: failed to connect to %s: %v", session.ID(), session.req.URL.Host, err)
+		p.raiseOnError(session, err)
+		// nolint:bodyclose
+		// body is actually closed
+		session.res = proxyutil.NewErrorResponse(session.req, err)
+		_ = p.writeResponse(session)
+		session.res.Body.Close()
+		return err
 	}
 
 	// nolint:bodyclose
@@ -639,6 +686,10 @@ func (p *Proxy) writeResponse(session *Session) error {
 		}
 	}
 
+	return p.writePreparedResponse(session)
+}
+
+func (p *Proxy) writePreparedResponse(session *Session) error {
 	var err error
 	if err = session.res.Write(session.ctx.localRW); err != nil {
 		log.Error("id=%s: got error while writing response back to client: %v", session.ID(), err)
@@ -647,6 +698,51 @@ func (p *Proxy) writeResponse(session *Session) error {
 		log.Error("id=%s: got error while flushing response back to client: %v", session.ID(), err)
 	}
 	return err
+}
+
+func (p *Proxy) shouldRetryUpstream(req *http.Request, err error) bool {
+	if p.RetryOnError == nil || p.Closing() || !isRetryableRequest(req) || !isRetryableUpstreamErr(err) {
+		return false
+	}
+	host := req.URL.Hostname()
+	if host == "" {
+		if h, _, splitErr := net.SplitHostPort(req.Host); splitErr == nil {
+			host = h
+		} else {
+			host = req.Host
+		}
+	}
+	if host == "" {
+		return false
+	}
+	return p.RetryOnError(host, err)
+}
+
+func (p *Proxy) closeIdleUpstream() {
+	if t, ok := p.transport.(*http.Transport); ok {
+		t.CloseIdleConnections()
+	}
+}
+
+func isRetryableRequest(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		return false
+	}
+	return req.ContentLength == 0 && len(req.TransferEncoding) == 0
+}
+
+func isRetryableUpstreamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "x509: ") || strings.Contains(msg, errClientCertRequested.Error()) {
+		return false
+	}
+	return true
 }
 
 // connect opens a network connection to the specified remote address

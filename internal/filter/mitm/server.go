@@ -46,6 +46,11 @@ type Config struct {
 	// inbound so upstream traffic re-enters the tunnel. Nil = direct dial
 	// (desktop, where the process is not tunnel-excluded).
 	UpstreamDial func(network, addr string) (net.Conn, error)
+	// RetryOnError, when non-nil, decides whether an idempotent (GET/HEAD)
+	// upstream failure should be retried once on a fresh connection instead of
+	// immediately returning 502 Bad Gateway (used to recover when Adaptive Smart
+	// switches a host to the VPN during its first visit).
+	RetryOnError func(host string, err error) bool
 }
 
 // BuildEngine builds (and lets the caller cache) a urlfilter engine from the
@@ -110,7 +115,8 @@ func NewServer(cfg Config) (*Server, error) {
 			MITMExceptions: defaultMITMExceptions(),
 			// Route upstream through the tunnel (see UpstreamDial doc). Nil
 			// leaves gomitmproxy's default direct dialer in place.
-			Dial: cfg.UpstreamDial,
+			Dial:         cfg.UpstreamDial,
+			RetryOnError: cfg.RetryOnError,
 		},
 	})
 	if err != nil {

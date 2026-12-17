@@ -43,6 +43,11 @@ type Session struct {
 	req *http.Request  // http request
 	res *http.Response // http response
 
+	// upstreamBodyErr records an upstream I/O failure encountered while an
+	// OnResponse handler (such as HTML filtering) read the response body,
+	// allowing handleRequest to retry idempotent requests before sending 502.
+	upstreamBodyErr error
+
 	// props is a map with custom properties that can be used
 	// by gomitmproxy to store session properties
 	props map[string]interface{}
@@ -148,6 +153,17 @@ func (s *Session) GetProp(key string) (interface{}, bool) {
 // SetProp sets the session property
 func (s *Session) SetProp(key string, val interface{}) {
 	s.props[key] = val
+}
+
+// SetUpstreamBodyError records an upstream response-body read failure so
+// handleRequest can decide whether to retry before emitting 502 Bad Gateway.
+func (s *Session) SetUpstreamBodyError(err error) {
+	s.upstreamBodyErr = err
+}
+
+// UpstreamBodyError returns the last upstream response-body read failure.
+func (s *Session) UpstreamBodyError() error {
+	return s.upstreamBodyErr
 }
 
 // RemoteAddr returns this session's remote address

@@ -85,18 +85,21 @@ func (s *Server) onResponse(sess *gomitmproxy.Session) (res *http.Response) {
 		return newBlockedResponse(session, rule)
 	}
 
-	return s.applyHTMLFiltering(session)
+	return s.applyHTMLFiltering(sess, session)
 }
 
 // applyHTMLFiltering applies HTML filtering to documents and subdocuments.
 // It Returns a modified response if filtering was applied, nil otherwise.
 // session must not be nil.
-func (s *Server) applyHTMLFiltering(session *Session) (resp *http.Response) {
+func (s *Server) applyHTMLFiltering(sess *gomitmproxy.Session, session *Session) (resp *http.Response) {
 	rt := session.Request.RequestType
 	if (rt == rules.TypeDocument || rt == rules.TypeSubdocument) &&
 		session.Result.GetCosmeticOption() != rules.CosmeticOptionNone {
 		err := s.filterHTML(session)
 		if err != nil {
+			if sess != nil && isUpstreamBodyReadError(err) {
+				sess.SetUpstreamBodyError(err)
+			}
 			return proxyutil.NewErrorResponse(session.HTTPRequest, err)
 		}
 

@@ -116,10 +116,27 @@ func StartFilterProxy(dataDir string, listenPort int) (string, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return "", fmt.Errorf("dataDir is required")
 	}
-	if err := getFilterManager(dataDir).StartMITM(listenPort, browserAdBlockUpstreamDial); err != nil {
+	m := getFilterManager(dataDir)
+	m.SetRetryOnError(browserAdBlockRetryOnError)
+	if err := m.StartMITM(listenPort, browserAdBlockUpstreamDial); err != nil {
 		return "", err
 	}
 	return `{"started":true}`, nil
+}
+
+// browserAdBlockRetryOnError lets the MITM proxy retry an idempotent GET/HEAD
+// once when Adaptive Smart has just switched host to the VPN (or finishes its
+// in-flight probe with a Proxy verdict) instead of surfacing 502 Bad Gateway.
+func browserAdBlockRetryOnError(host string, _ error) bool {
+	smartRelayMu.Lock()
+	relay := smartRelay
+	smartRelayMu.Unlock()
+	if relay == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return relay.WaitForProxyVerdict(ctx, host)
 }
 
 // browserAdBlockUpstreamDial dials origin servers through the engine's loopback

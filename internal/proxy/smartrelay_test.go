@@ -508,3 +508,79 @@ func TestSmartRelayKeepsSelectedAppExitOnTheTunnelLeg(t *testing.T) {
 		t.Fatalf("got %q, err %v", response, err)
 	}
 }
+
+func TestSmartRelayWaitForProxyVerdict_LearnedInflightAndUserDirect(t *testing.T) {
+	r, err := StartSmartRelay(SmartRelayOptions{DataDir: t.TempDir(), MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Already learned Proxy returns immediately.
+	r.store.Learn("fish.audio", verdict.Proxy)
+	if !r.WaitForProxyVerdict(context.Background(), "FISH.AUDIO") {
+		t.Fatal("expected true for already-learned Proxy host")
+	}
+
+	// Explicit user Direct rule must not be overridden.
+	r.store.Seed("local.example", verdict.Direct, verdict.SourceUser)
+	if r.WaitForProxyVerdict(context.Background(), "local.example") {
+		t.Fatal("expected false for explicit user Direct host")
+	}
+
+	// Unknown host waits for the comparative probe and follows its outcome.
+	gate := make(chan struct{})
+	r.probe = func(_ context.Context, host string, _ *probeGate, obs *probeObserver) verdict.Decision {
+		<-gate
+		if host == "blocked.example" {
+			return verdict.Proxy
+		}
+		return verdict.Direct
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		close(gate)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if !r.WaitForProxyVerdict(ctx, "blocked.example") {
+		t.Fatal("expected WaitForProxyVerdict to return true once probe decided Proxy")
+	}
+	if r.WaitForProxyVerdict(ctx, "healthy.example") {
+		t.Fatal("expected WaitForProxyVerdict to return false when probe decided Direct")
+	}
+}
+
+func TestSmartRelayClosesActiveDirectWhenProbeLearnsProxy(t *testing.T) {
+	r, err := StartSmartRelay(SmartRelayOptions{DataDir: t.TempDir(), MemoryOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	serverSide, relaySide := net.Pipe()
+	defer serverSide.Close()
+	defer relaySide.Close()
+
+	untrack := r.trackDirectConn("fish.audio", relaySide)
+	defer untrack()
+
+	r.probe = func(_ context.Context, _ string, _ *probeGate, _ *probeObserver) verdict.Decision {
+		return verdict.Proxy
+	}
+	probe := r.recheckInScope("fish.audio", r.store.ProbeScope(), false)
+	if probe == nil {
+		t.Fatal("expected probe to start")
+	}
+	select {
+	case <-probe.ready:
+	case <-time.After(time.Second):
+		t.Fatal("probe did not finish")
+	}
+
+	_ = serverSide.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 1)
+	if _, readErr := serverSide.Read(buf); readErr == nil {
+		t.Fatal("expected active direct connection to be closed when probe learned Proxy")
+	}
+}

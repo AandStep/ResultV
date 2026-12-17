@@ -20,6 +20,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"math"
 	"regexp"
@@ -28,6 +29,18 @@ import (
 	"github.com/AdguardTeam/golibs/log"
 	"github.com/AdguardTeam/gomitmproxy/proxyutil"
 )
+
+type upstreamBodyReadError struct {
+	err error
+}
+
+func (e *upstreamBodyReadError) Error() string { return e.err.Error() }
+func (e *upstreamBodyReadError) Unwrap() error { return e.err }
+
+func isUpstreamBodyReadError(err error) bool {
+	var target *upstreamBodyReadError
+	return errors.As(err, &target)
+}
 
 // headBufferSize is the count of bytes where we'll be looking for one of injections points
 const headBufferSize = 16 * 1024
@@ -52,7 +65,7 @@ func (s *Server) filterHTML(session *Session) error {
 	_ = res.Body.Close()
 	if err != nil {
 		log.Error("urlfilter id=%s: could not read the full body: %v", session.ID, err)
-		return err
+		return &upstreamBodyReadError{err: err}
 	}
 
 	// Use latin1 before modifying the body
