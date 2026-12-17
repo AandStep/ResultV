@@ -176,3 +176,50 @@ test("parses Hysteria2 URIs with omitted port, port 80, obfs=none, authority por
     assert.equal(v6.extra.mport, "443,24000-24031");
     assert.equal(v6.extra.password, "user:pw");
 });
+
+test("parses VLESS URIs with aliases, insecure, pinSHA256, anti-DPI knobs, port 80/default 443, and IPv6", () => {
+    const uri =
+        "vless://af815621-b245-4149-89da-dd184cfc4b3d@[2001:db8::2]?" +
+        "network=xhttp&security=tls&serverName=edge.example.com&client-fingerprint=chrome_pq_psk&" +
+        "allowInsecure=1&pinSHA256=deadbeef&spx=%2F&fragment=1&fragment_fallback_delay=300ms&" +
+        "record_fragment=1&disable_sni=0&spoof=fake.example.org&spoof_method=wrong-sequence&" +
+        "packetEncoding=xudp&ech=cloudflare-ech.com#VLESS%20V6";
+    const [p] = parseProxies(uri);
+    assert.equal(p.type, "VLESS");
+    assert.equal(p.ip, "2001:db8::2");
+    assert.equal(p.port, 443);
+    assert.equal(p.name, "VLESS V6");
+    assert.equal(p.extra.network, "xhttp");
+    assert.equal(p.extra.security, "tls");
+    assert.equal(p.extra.sni, "edge.example.com");
+    assert.equal(p.extra.fp, "chrome_pq_psk");
+    assert.equal(p.extra.insecure, true);
+    assert.equal(p.extra.pinnedPeerCertSha256, "deadbeef");
+    assert.equal(p.extra.spx, "/");
+    assert.equal(p.extra.fragment, true);
+    assert.equal(p.extra.fragment_fallback_delay, "300ms");
+    assert.equal(p.extra.record_fragment, true);
+    assert.equal(p.extra.disable_sni, false);
+    assert.equal(p.extra.spoof, "fake.example.org");
+    assert.equal(p.extra.spoof_method, "wrong-sequence");
+    assert.equal(p.extra.packet_encoding, "xudp");
+    assert.equal(p.extra.ech, "cloudflare-ech.com");
+
+    const [p80] = parseProxies("vless://uuid@example.com:80?type=ws&security=none#Port80");
+    assert.equal(p80.port, 80);
+});
+
+test("parses Trojan URIs with percent-encoded password, pinSHA256, default 443, and IPv6", () => {
+    const [p] = parseProxies(
+        "trojan://p%40ss%3A1@[2001:db8::3]?network=grpc&serviceName=tr&pcs=cafebabe&client-fingerprint=chrome_pq&fragment=1#Trojan%20V6",
+    );
+    assert.equal(p.type, "TROJAN");
+    assert.equal(p.ip, "2001:db8::3");
+    assert.equal(p.port, 443);
+    assert.equal(p.password, "p@ss:1");
+    assert.equal(p.extra.network, "grpc");
+    assert.equal(p.extra.serviceName, "tr");
+    assert.equal(p.extra.pinnedPeerCertSha256, "cafebabe");
+    assert.equal(p.extra.fp, "chrome_pq");
+    assert.equal(p.extra.fragment, true);
+});

@@ -477,37 +477,115 @@ const applyMKCPQueryParams = (params, extra) => {
     else if (["0", "false", "no", "off"].includes(congestion)) extra.congestion = false;
 };
 
+const safeDecodeURIComponent = (s) => {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+};
+
+const parseBoolQueryValue = (raw) => {
+    const v = String(raw || "").trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(v)) return true;
+    if (["0", "false", "no", "off"].includes(v)) return false;
+    return null;
+};
+
+const applyTLSQueryParams = (params, extra) => {
+    const insecureAliases = ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"];
+    if (insecureAliases.some((key) => params.has(key))) {
+        const insecureRaw = firstNonEmpty(
+            params.get("insecure"),
+            params.get("allowInsecure"),
+            params.get("allow_insecure"),
+            params.get("skip-cert-verify"),
+            params.get("skip_cert_verify"),
+        ).toLowerCase();
+        extra.insecure = ["1", "true", "yes", "on"].includes(insecureRaw);
+    }
+    const pin = firstNonEmpty(
+        params.get("pinnedPeerCertSha256"),
+        params.get("pinned_peer_cert_sha256"),
+        params.get("pinSHA256"),
+        params.get("pinsha256"),
+        params.get("pin_sha256"),
+        params.get("pcs"),
+    );
+    if (pin) extra.pinnedPeerCertSha256 = pin;
+
+    const ech = firstNonEmpty(params.get("ech"), params.get("echConfigList"), params.get("ech_config_list"));
+    if (ech) extra.ech = ech;
+
+    const fragment = parseBoolQueryValue(firstNonEmpty(params.get("fragment"), params.get("tls-fragment"), params.get("tls_fragment")));
+    if (fragment !== null) extra.fragment = fragment;
+
+    const fragmentFallbackDelay = firstNonEmpty(params.get("fragment_fallback_delay"), params.get("fragmentFallbackDelay"));
+    if (fragmentFallbackDelay) extra.fragment_fallback_delay = fragmentFallbackDelay;
+
+    const recordFragment = parseBoolQueryValue(firstNonEmpty(params.get("record_fragment"), params.get("recordFragment"), params.get("record-fragment")));
+    if (recordFragment !== null) extra.record_fragment = recordFragment;
+
+    const disableSNI = parseBoolQueryValue(firstNonEmpty(params.get("disable_sni"), params.get("disableSNI"), params.get("disable-sni")));
+    if (disableSNI !== null) extra.disable_sni = disableSNI;
+
+    const spoof = (params.get("spoof") || "").trim();
+    if (spoof) extra.spoof = spoof;
+
+    const spoofMethod = firstNonEmpty(params.get("spoof_method"), params.get("spoofMethod"), params.get("spoof-method"));
+    if (spoofMethod) extra.spoof_method = spoofMethod;
+
+    const packetEncoding = firstNonEmpty(params.get("packetEncoding"), params.get("packet_encoding"), params.get("packet-encoding"));
+    if (packetEncoding) extra.packet_encoding = packetEncoding;
+};
+
 const parseVLESS = (uri) => {
     try {
-        const urlStr = uri.replace("vless://", "http://");
+        // Use https:// so default port 443 maps cleanly when omitted and :80 is preserved.
+        const urlStr = uri.replace("vless://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
 
         const extra = {};
         mergeVLESSURLEmbeddedExtra(extra, params.get("extra"));
 
-        extra.uuid = url.username;
+        extra.uuid = safeDecodeURIComponent(url.username || "");
         // A default here must not overwrite what ?extra={...} already
         // provided: fall back to it only when neither the query nor the
         // embedded extra carries the key. This is the fix for the
         // reality-collapses-to-none bug — the old unconditional assignment
         // ran after the embedded-extra merge and beat it with the plain-TLS
         // default every time security= was absent from the query.
-        const networkParam = params.get("type");
-        if (networkParam) extra.network = networkParam;
+        const networkParam = firstNonEmpty(params.get("type"), params.get("network"));
+        if (networkParam) extra.network = networkParam.toLowerCase();
         else applyDefaultIfAbsent(extra, "network", "tcp");
         const securityParam = params.get("security");
         if (securityParam) extra.security = securityParam;
         else applyDefaultIfAbsent(extra, "security", "none");
 
+        const sni = firstNonEmpty(
+            params.get("sni"),
+            params.get("serverName"),
+            params.get("servername"),
+            params.get("server_name"),
+            params.get("peer"),
+        );
+        const fp = firstNonEmpty(
+            params.get("fp"),
+            params.get("client-fingerprint"),
+            params.get("clientFingerprint"),
+            params.get("client_fingerprint"),
+        );
+
         // Every other query knob only overwrites the embedded-extra value
         // when the query actually carries it non-empty — an absent query
         // param must not stomp a value ?extra={...} already supplied.
         applyQueryOverrides(extra, {
-            sni: params.get("sni"),
-            fp: params.get("fp"),
+            sni,
+            fp,
             pbk: params.get("pbk"),
             sid: params.get("sid"),
+            spx: params.get("spx"),
             flow: params.get("flow"),
             path: params.get("path"),
             host: params.get("host"),
@@ -517,6 +595,7 @@ const parseVLESS = (uri) => {
         });
         const encryption = params.get("encryption");
         if (encryption) extra.encryption = encryption;
+        applyTLSQueryParams(params, extra);
 
         const grpcServiceName = firstNonEmpty(
             params.get("grpc-service-name"),
@@ -538,10 +617,10 @@ const parseVLESS = (uri) => {
         applyMKCPQueryParams(params, extra);
 
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[|\]$/g, ""),
+            port: parseInt(url.port || "443", 10),
             type: "VLESS",
-            name: decodeURIComponent(url.hash.replace("#", "") || "VLESS"),
+            name: safeDecodeURIComponent(url.hash.replace("#", "") || "VLESS"),
             username: "",
             password: "",
             extra,
@@ -554,7 +633,7 @@ const parseVLESS = (uri) => {
 
 const parseTrojan = (uri) => {
     try {
-        const urlStr = uri.replace("trojan://", "http://");
+        const urlStr = uri.replace("trojan://", "https://");
         const url = new URL(urlStr);
         const params = url.searchParams;
 
@@ -592,12 +671,19 @@ const parseTrojan = (uri) => {
         if (securityParam) extra.security = securityParam;
         else applyDefaultIfAbsent(extra, "security", "tls");
 
+        const fp = firstNonEmpty(
+            params.get("fp"),
+            params.get("client-fingerprint"),
+            params.get("clientFingerprint"),
+            params.get("client_fingerprint"),
+        );
+
         // Every other query knob only overwrites the embedded-extra value
         // when the query actually carries it non-empty — an absent query
         // param must not stomp a value ?extra={...} already supplied.
         applyQueryOverrides(extra, {
             sni,
-            fp: params.get("fp"),
+            fp,
             path: params.get("path"),
             host: params.get("host"),
             mode: params.get("mode"),
@@ -609,23 +695,7 @@ const parseTrojan = (uri) => {
             flow: params.get("flow"),
         });
 
-        // insecure is only stored when at least one of its aliases is
-        // actually present in the query, regardless of the value it
-        // carries — an absent alias must not stomp a value ?extra={...}
-        // already supplied. Otherwise allowInsecure=0 would stop being
-        // distinguishable from "no alias at all" and clobber the embedded
-        // value.
-        const insecureAliases = ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify", "skip_cert_verify"];
-        if (insecureAliases.some((key) => params.has(key))) {
-            const insecureRaw = firstNonEmpty(
-                params.get("insecure"),
-                params.get("allowInsecure"),
-                params.get("allow_insecure"),
-                params.get("skip-cert-verify"),
-                params.get("skip_cert_verify"),
-            ).toLowerCase();
-            extra.insecure = ["1", "true", "yes", "on"].includes(insecureRaw);
-        }
+        applyTLSQueryParams(params, extra);
 
         const grpcServiceName = firstNonEmpty(
             params.get("grpc-service-name"),
@@ -647,26 +717,18 @@ const parseTrojan = (uri) => {
         applyMKCPQueryParams(params, extra);
 
         return {
-            ip: url.hostname,
-            port: parseInt(url.port, 10),
+            ip: url.hostname.replace(/^\[|\]$/g, ""),
+            port: parseInt(url.port || "443", 10),
             type: "TROJAN",
-            name: decodeURIComponent(url.hash.replace("#", "") || "Trojan"),
+            name: safeDecodeURIComponent(url.hash.replace("#", "") || "Trojan"),
             username: "",
-            password: url.username,
+            password: safeDecodeURIComponent(url.username || ""),
             extra,
         };
     } catch (e) {
         console.error("Trojan parse error", e);
     }
     return null;
-};
-
-const safeDecodeURIComponent = (s) => {
-    try {
-        return decodeURIComponent(s);
-    } catch {
-        return s;
-    }
 };
 
 const parseHysteriaMbps = (raw) => {
