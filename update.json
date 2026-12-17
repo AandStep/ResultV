@@ -1,8 +1,8 @@
 {
   "version": "3.8.0",
   "releaseTitle": {
-    "ru": "Компактный список, быстрые подписки и улучшения Hysteria2",
-    "en": "Compact list, faster subscriptions, and Hysteria2 improvements"
+    "ru": "Компактный список, быстрые подписки и улучшения VLESS, Trojan и Hysteria2",
+    "en": "Compact list, faster subscriptions, and VLESS, Trojan & Hysteria2 improvements"
   },
   "releaseNotes": [
     {
@@ -19,6 +19,11 @@
       "type": "improve",
       "ru": "Обновлено ядро sing-box-extended (v1.14.9-extended-2.7.5) и усилена поддержка Hysteria2: импорт всех параметров (user:pass, mport, pinSHA256, Salamander/Gecko, sing-box JSON), точный QUIC-пинг и быстрое восстановление при обрывах UDP.",
       "en": "Updated sing-box-extended core (v1.14.9-extended-2.7.5) and strengthened Hysteria2 support: full import parameters (user:pass, mport, pinSHA256, Salamander/Gecko, sing-box JSON), accurate QUIC ping, and faster UDP recovery."
+    },
+    {
+      "type": "improve",
+      "ru": "Расширена поддержка VLESS и Trojan: полный импорт URI и sing-box JSON, XHTTP download, постквантовый uTLS и anti-DPI параметры TLS.",
+      "en": "Expanded VLESS and Trojan support: full URI and sing-box JSON import, XHTTP download, post-quantum uTLS, and anti-DPI TLS options."
     },
     {
       "type": "fix",
