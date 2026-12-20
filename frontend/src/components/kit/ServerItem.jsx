@@ -114,7 +114,10 @@ export default function ServerItem({
 }) {
   const isGroup = variant === "subitem" || variant === "myitem";
   const isAuto = auto || variant === "autoserver";
-  const hasFlag = (variant === "header" || variant === "row") && !isAuto;
+  const showAutoBadge = isAuto && !flag;
+  const hasFlag =
+    (variant === "header" || variant === "row" || variant === "autoserver") &&
+    !showAutoBadge;
   const showsFavorite = variant === "row" || variant === "autoserver";
 
   /*
@@ -157,12 +160,12 @@ export default function ServerItem({
     >
       <div className="rv-server-item__main">
         {hasFlag && (
-          <Flag size={variant === "row" ? "sm" : "md"} status={flagStatus}>
+          <Flag size={variant === "header" ? "md" : "sm"} status={flagStatus}>
             {flag}
           </Flag>
         )}
         {variant === "subitem" && <span className="rv-server-item__badge">{logo}</span>}
-        {isAuto && (
+        {showAutoBadge && (
           /* Подложка окрашивается под состояние так же, как подложка флага —
              иначе шапка с авто-группой теряет цвет подключения. */
           <span className="rv-server-item__badge" data-status={flagStatus}>

@@ -230,6 +230,13 @@ func startPingProbeEngine(ctx context.Context, proxy ProxyConfig, port int, bind
 // waiting on. Starting the engine is NOT in the figure: that is our cost, not
 // the node's.
 func pingThroughNode(ctx context.Context, proxy ProxyConfig, method, testURL, bindIPv4 string) (latencyMs int64, reachable bool, reason string) {
+	return withPingTransport(ctx, proxy, bindIPv4, func(t *http.Transport) (int64, bool, string) {
+		t.DisableKeepAlives = true
+		return fetchPingVia(ctx, t, method, testURL)
+	})
+}
+
+func withPingTransport(ctx context.Context, proxy ProxyConfig, bindIPv4 string, run func(*http.Transport) (int64, bool, string)) (int64, bool, string) {
 	port := getFreeLocalPort(0)
 	_, stop, reason := startPingProbeEngine(ctx, proxy, port, bindIPv4)
 	if reason != "" {
@@ -241,10 +248,9 @@ func pingThroughNode(ctx context.Context, proxy ProxyConfig, method, testURL, bi
 	if err != nil {
 		return 0, false, "engine_config_failed"
 	}
-	return fetchPingVia(ctx, &http.Transport{
-		Proxy:             http.ProxyURL(proxyURL),
-		DisableKeepAlives: true,
-	}, method, testURL)
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	defer transport.CloseIdleConnections()
+	return run(transport)
 }
 
 // fetchPingVia times testURL fetched over transport.

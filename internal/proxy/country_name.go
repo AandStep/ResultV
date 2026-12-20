@@ -75,11 +75,18 @@ func countryHintFromHostname(hostname string) string {
 	return ""
 }
 
-func countryFromNameAndHost(displayName, hostname string) string {
+// CountryFromDisplayName infers a two-letter country/region code from a display
+// name (leading flag emoji first, then country name tokens). Returns "" when no
+// country is indicated.
+func CountryFromDisplayName(displayName string) string {
 	if c := countryFromLeadingFlagEmoji(displayName); c != "" {
 		return c
 	}
-	if c := countryFromDisplayName(displayName); c != "" {
+	return countryFromDisplayName(displayName)
+}
+
+func countryFromNameAndHost(displayName, hostname string) string {
+	if c := CountryFromDisplayName(displayName); c != "" {
 		return c
 	}
 	return countryHintFromHostname(hostname)

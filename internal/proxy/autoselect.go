@@ -164,7 +164,11 @@ func autoSweepCacheKey(members []config.ProxyEntry, previousKey string) string {
 	keys := make([]string, 0, len(members))
 	for _, m := range members {
 		if isProbeableNode(m) {
-			keys = append(keys, AutoNodeKey(m))
+			key := AutoNodeKey(m)
+			if isCascadeEntry(m) {
+				key = "cascade:" + key
+			}
+			keys = append(keys, key)
 		}
 	}
 	sort.Strings(keys)
@@ -642,11 +646,20 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	shortlist := selectPhase2Shortlist(alive, byKey, previousKey)
 
 	tPhase2 := time.Now()
-	full := probeAutoNodesResolved(ctx, shortlist, DepthFull, resolved)
+	prior := make(map[string]AutoProbeResult)
+	for _, r := range alive {
+		if r.Stage == cascadeStage {
+			prior[r.Key] = r
+		}
+	}
+	full := probeNodesWithPrior(ctx, shortlist, DepthFull, resolved, prior)
 	diag.Phase2Dur = time.Since(tPhase2)
 	full = dropEmptyKeyResults(full)
 	diag.Phase2 = full
 	for _, r := range full {
+		if r.Stage == cascadeStage {
+			continue // already recorded in phase 1
+		}
 		nodeStats().RecordProbe(r.Key, r.RTTms, r.JitterMs, r.OK, r.Reason)
 	}
 	scored := make([]AutoProbeResult, 0, len(full))

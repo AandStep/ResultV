@@ -43,6 +43,8 @@ const (
 )
 
 type ProxyConfig struct {
+	cascadePing bool // Local ping metadata only, never serialized.
+
 	ID       string `json:"id,omitempty"`
 	IP       string `json:"ip"`
 	Port     int    `json:"port"`

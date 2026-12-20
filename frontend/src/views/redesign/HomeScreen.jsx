@@ -29,6 +29,7 @@ import { useConfigContext } from "../../context/ConfigContext";
 import { useConnectionContext } from "../../context/ConnectionContext";
 import { FlagIcon } from "../../components/ui/FlagIcon";
 import {
+  countryFromProxyName,
   formatProxyDisplayName,
   isEndpointProtocol,
 } from "../../utils/proxyParser";
@@ -79,6 +80,14 @@ function protocolBadges(proxy, t) {
 
 function isAuto(proxy) {
   return proxy?.type?.toUpperCase() === "AUTO";
+}
+
+function autoFlagCode(proxy, overrideCountry) {
+  const code = overrideCountry ?? proxy?.country;
+  if (code && code !== "unknown" && code !== "Unknown" && code !== "🌐") {
+    return code;
+  }
+  return countryFromProxyName(proxy?.name);
 }
 
 function formatUptime(totalSeconds) {
@@ -322,13 +331,16 @@ export default function HomeScreen() {
   const proxyCountry =
     proxy && (proxies.find((p) => String(p.id) === String(proxy.id)) ?? proxy).country;
 
+  const headerFlagCode = proxy && isAuto(proxy) ? autoFlagCode(proxy, proxyCountry) : proxyCountry;
   const server = proxy && {
     auto: isAuto(proxy),
-    flag: isAuto(proxy) ? undefined : (
-      <FlagIcon code={proxyCountry} className="rv-flag__img" />
-    ),
+    flag: isAuto(proxy)
+      ? headerFlagCode
+        ? <FlagIcon code={headerFlagCode} className="rv-flag__img" />
+        : undefined
+      : <FlagIcon code={proxyCountry} className="rv-flag__img" />,
     badges: protocolBadges(proxy, t),
-    title: formatProxyDisplayName(proxy.name, proxyCountry) || proxy.name,
+    title: formatProxyDisplayName(proxy.name, headerFlagCode) || proxy.name,
     ping: rowPing(proxy),
     pingBusy: isPingPending(proxy),
   };
@@ -389,12 +401,17 @@ export default function HomeScreen() {
     const current = isConnected && target;
     const accent = !target ? "default" : busy ? "warning" : current ? "success" : "default";
 
+    const rowFlagCode = isAuto(p) ? autoFlagCode(p) : p.country;
     return {
       key: String(p.id),
       variant: isAuto(p) ? "autoserver" : "row",
-      flag: isAuto(p) ? undefined : <FlagIcon code={p.country} className="rv-flag__img" />,
+      flag: isAuto(p)
+        ? rowFlagCode
+          ? <FlagIcon code={rowFlagCode} className="rv-flag__img" />
+          : undefined
+        : <FlagIcon code={p.country} className="rv-flag__img" />,
       badges: protocolBadges(p, t),
-      title: formatProxyDisplayName(p.name, p.country) || p.name,
+      title: formatProxyDisplayName(p.name, rowFlagCode) || p.name,
       ping: rowPing(p),
       /* Задержку ещё меряют — на её месте спиннер, а не пустота. */
       pingBusy: isPingPending(p),

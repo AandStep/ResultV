@@ -432,15 +432,15 @@
   height: 28px;
 }
 
-.rv-server-item[data-compact="true"][data-variant="row"] .rv-flag {
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-flag {
   width: 28px;
   height: 20px;
   border-radius: 3px;
   background: transparent;
 }
 
-:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="row"] .rv-flag,
-:root[data-theme="light"] .rv-server-item[data-compact="true"][data-variant="row"]:is(:hover:not([data-mode]), [data-mode="hover"], [data-active="true"]) .rv-flag {
+:root[data-theme="light"] .rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-flag,
+:root[data-theme="light"] .rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]):is(:hover:not([data-mode]), [data-mode="hover"], [data-active="true"]) .rv-flag {
   background: transparent;
 }
 
@@ -451,7 +451,7 @@
   border-radius: 3px !important;
 }
 
-.rv-server-item[data-compact="true"][data-variant="row"] .rv-flag svg {
+.rv-server-item[data-compact="true"]:is([data-variant="row"], [data-variant="autoserver"]) .rv-flag svg {
   width: 20px;
   height: 20px;
 }

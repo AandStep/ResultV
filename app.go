@@ -1483,17 +1483,7 @@ func nodeByID(entries []config.ProxyEntry, id string) (proxy.ProxyConfig, bool) 
 			continue
 		}
 		e := entries[i]
-		return proxy.ProxyConfig{
-			ID:              e.ID,
-			IP:              e.IP,
-			Port:            e.Port,
-			Type:            e.Type,
-			Username:        e.Username,
-			Password:        e.Password,
-			URI:             e.URI,
-			Extra:           e.Extra,
-			SubscriptionURL: e.SubscriptionURL,
-		}, true
+		return proxy.PingConfigFromEntry(e), true
 	}
 	return proxy.ProxyConfig{}, false
 }
@@ -2649,10 +2639,9 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 	entries = proxy.FinalizeSubscriptionEntries(entries)
 
 	autoCreated := false
-	var individualMembers []config.ProxyEntry
 	if groups, indv, splitOK := proxy.SplitAutoEntries(entries); splitOK && len(groups) > 0 {
-		individualMembers = indv
-		heads := make([]config.ProxyEntry, 0, len(groups))
+		headByGroup := make(map[string]config.ProxyEntry, len(groups))
+		memberGroup := make(map[string]string, len(entries)-len(indv))
 		grouped := make([]config.ProxyEntry, 0, len(entries)-len(indv))
 		for _, g := range groups {
 			// Rename auto members to "<flag> TYPE #N" labels. N restarts in
@@ -2668,6 +2657,7 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 					g.Members[i].Name = fmt.Sprintf("%s #%d", typeName, i+1)
 				}
 				memberIDs[i] = g.Members[i].ID
+				memberGroup[g.Members[i].ID] = g.Name
 			}
 
 			membersJSON, _ := json.Marshal(map[string]interface{}{"members": memberIDs})
@@ -2675,21 +2665,35 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 			// reordering its sections must not shuffle head IDs, which the
 			// frontend uses for favourites and last-selected.
 			autoID := fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(subURL+"auto:"+g.Name)))
-			heads = append(heads, config.ProxyEntry{
+			headByGroup[g.Name] = config.ProxyEntry{
 				ID:              autoID,
 				Name:            g.Name,
 				Type:            "AUTO",
+				Country:         proxy.CountryFromDisplayName(g.Name),
 				SubscriptionURL: subURL,
 				Provider:        providerName,
 				Extra:           json.RawMessage(membersJSON),
-			})
+			}
 			grouped = append(grouped, g.Members...)
 		}
-		// AUTO entries first, then auto members (hidden), then individual entries.
-		entries = make([]config.ProxyEntry, 0, len(heads)+len(grouped)+len(individualMembers))
-		entries = append(entries, heads...)
+		// Preserve the provider's original display order: emit each AUTO head
+		// at the position of its first member alongside SECTION headers and
+		// individual servers, followed by the hidden auto members at the tail.
+		visible := make([]config.ProxyEntry, 0, len(groups)+len(indv))
+		emittedHead := make(map[string]bool, len(groups))
+		for _, e := range entries {
+			if gName, isMember := memberGroup[e.ID]; isMember {
+				if !emittedHead[gName] {
+					visible = append(visible, headByGroup[gName])
+					emittedHead[gName] = true
+				}
+				continue
+			}
+			visible = append(visible, e)
+		}
+		entries = make([]config.ProxyEntry, 0, len(visible)+len(grouped))
+		entries = append(entries, visible...)
 		entries = append(entries, grouped...)
-		entries = append(entries, individualMembers...)
 		autoCreated = true
 	}
 
@@ -2713,6 +2717,7 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 				ID:              autoID,
 				Name:            sharedName,
 				Type:            "AUTO",
+				Country:         proxy.CountryFromDisplayName(sharedName),
 				SubscriptionURL: subURL,
 				Provider:        providerName,
 				Extra:           json.RawMessage(membersJSON),
