@@ -336,6 +336,10 @@ func ProbeAutoNodes(ctx context.Context, nodes []config.ProxyEntry, depth AutoPr
 // than phase 1 measured, so the median TLS figure could belong to a machine
 // other than the one DepthFast ranked.
 func probeAutoNodesResolved(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth, resolved map[string]string) []AutoProbeResult {
+	return probeNodesWithPrior(ctx, nodes, depth, resolved, nil)
+}
+
+func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth, resolved map[string]string, prior map[string]AutoProbeResult) []AutoProbeResult {
 	targets := make([]config.ProxyEntry, 0, len(nodes))
 	for _, n := range nodes {
 		if isProbeableNode(n) {
@@ -373,6 +377,28 @@ func probeAutoNodesResolved(ctx context.Context, nodes []config.ProxyEntry, dept
 			dialHost := strings.TrimSpace(targets[i].IP)
 			if ip, ok := resolved[probeHostKey(dialHost)]; ok {
 				dialHost = ip
+			}
+			if isCascadeEntry(targets[i]) {
+				// A completed HTTPS exchange already verifies the full path.
+				// Keep its latency in phase two instead of timing the ingress.
+				key := AutoNodeKey(targets[i])
+				if r, ok := prior[key]; ok {
+					out[i] = r
+					continue
+				}
+				node := PingConfigFromEntry(targets[i])
+				if dialHost != node.IP {
+					node.ResolvedIP = dialHost
+				}
+				bind := ""
+				if !isLoopbackProbeHost(dialHost) {
+					if ip, err := pickLANBindIPv4(); err == nil && ip != nil {
+						bind = ip.String()
+					}
+				}
+				r := measureCascade(ctx, node, bind, 3*time.Second)
+				out[i] = AutoProbeResult{Key: key, RTTms: r.LatencyMs, OK: r.Reachable, Stage: r.CheckType, Reason: r.Reason}
+				continue
 			}
 			out[i] = probeOne(targets[i], depth, dialHost)
 		}

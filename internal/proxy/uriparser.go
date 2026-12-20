@@ -275,21 +275,34 @@ func parseJSONOutbound(outbound map[string]interface{}, name string) (config.Pro
 
 	switch protocol {
 	case "vless", "vmess":
-		vnext, ok := asSlice(settings["vnext"])
-		if !ok || len(vnext) == 0 {
-			return config.ProxyEntry{}, false
-		}
-		node, ok := asMap(vnext[0])
-		if !ok {
-			return config.ProxyEntry{}, false
+		// Compact Xray VLESS puts the server and user in settings itself.
+		// An explicit vnext always uses the original nested representation.
+		node, user := settings, settings
+		if raw, nested := settings["vnext"]; nested {
+			vnext, ok := asSlice(raw)
+			if !ok || len(vnext) == 0 {
+				return config.ProxyEntry{}, false
+			}
+			node, ok = asMap(vnext[0])
+			if !ok {
+				return config.ProxyEntry{}, false
+			}
+			user = nil
+			if users, _ := asSlice(node["users"]); len(users) > 0 {
+				user, _ = asMap(users[0])
+			}
+		} else {
+			addr, _ := settings["address"].(string)
+			id, _ := settings["id"].(string)
+			if protocol != "vless" || strings.TrimSpace(addr) == "" || strings.TrimSpace(id) == "" {
+				return config.ProxyEntry{}, false
+			}
+			if _, err := strconv.ParseUint(asString(settings["port"]), 10, 16); err != nil {
+				return config.ProxyEntry{}, false
+			}
 		}
 		host := asString(node["address"])
 		port := asInt(node["port"])
-		users, _ := asSlice(node["users"])
-		user := map[string]interface{}{}
-		if len(users) > 0 {
-			user, _ = asMap(users[0])
-		}
 		if name == "" {
 			name = strings.ToUpper(protocol)
 		}
@@ -666,10 +679,19 @@ func applyXrayStreamSettings(stream map[string]interface{}, extra map[string]int
 			for k, v := range innerExtra {
 				extra[k] = v
 			}
-			normalizeVLESSExtraPadding(extra)
-		} else if method := asString(xhttp["uplinkHTTPMethod"]); method != "" {
-			extra["uplinkHTTPMethod"] = method
+		} else {
+			// A nested extra replaces direct options as a unit. Only read
+			// allowlisted transport keys when there is no such object.
+			for _, key := range []string{
+				"xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod",
+				"uplinkHTTPMethod", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "xmux",
+			} {
+				if value := xhttp[key]; value != nil {
+					extra[key] = value
+				}
+			}
 		}
+		normalizeVLESSExtraPadding(extra)
 	}
 	applyKCPSettings(stream, extra)
 	if reality, ok := asMap(stream["realitySettings"]); ok {

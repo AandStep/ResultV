@@ -2536,10 +2536,10 @@ func (m *Manager) GetMode() ProxyMode {
 
 // Ping measures latency to one node the way the user asked for.
 //
-// node carries the full entry because the http_* types have to build a real
+// node carries the full entry because HTTP and cascade auto probes build a real
 // outbound, which needs URI/Extra/credentials — ip/port/proxyType alone
 // cannot describe a VLESS node. The direct probes still use ip/port, so a
-// missing node only costs the HTTP types.
+// missing node cannot be identified as a cascade.
 func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, opts PingOptions) PingResultDTO {
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -2550,6 +2550,9 @@ func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, 
 	case config.PingTypeHTTPGet, config.PingTypeHTTPHead:
 		return m.pingViaNode(node, proxyType, opts, timeout)
 	case config.PingTypeAuto:
+		if node.cascadePing {
+			return measureCascade(context.Background(), node, m.pingBindIPv4(), timeout)
+		}
 		if isWireGuardType(proxyType) && strings.TrimSpace(node.IP) != "" {
 			return m.pingWireGuardAuto(ip, port, proxyType, node, opts, timeout)
 		}

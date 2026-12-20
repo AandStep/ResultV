@@ -145,11 +145,94 @@ func TestFetchSubscriptionBuildsOneAutoHeadPerBalancerSection(t *testing.T) {
 		}
 	}
 
-	// Heads first, then hidden members, then the individual servers.
+	// Heads lead because they appeared first in the provider payload; hidden
+	// members sit at the tail after the visible rows.
 	if entries[0].Type != "AUTO" || entries[1].Type != "AUTO" {
 		t.Errorf("AUTO heads must lead the slice, got %s/%s", entries[0].Type, entries[1].Type)
 	}
 	if got := visibleSubscriptionCount(entries); got != 4 {
 		t.Errorf("visible = %d, want 4 (2 AUTO + 2 servers)", got)
+	}
+}
+
+func TestFetchSubscriptionPreservesOrderAndCountryForAutoGroups(t *testing.T) {
+	node := func(tag, host string, port int) string {
+		return `{"tag":"` + tag + `","protocol":"vless","settings":{"vnext":[{"address":"` + host +
+			`","port":` + strconv.Itoa(port) +
+			`,"users":[{"id":"af815621-b245-4149-89da-dd184cfc4b3d","encryption":"none"}]}]},` +
+			`"streamSettings":{"network":"tcp","security":"none"}}`
+	}
+	svc := `{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}`
+	bal := func(remarks string, nodes ...string) string {
+		return `{"remarks":"` + remarks + `","routing":{"balancers":[{"tag":"auto","selector":["vless"]}],"rules":[{"type":"field","network":"tcp,udp","balancerTag":"auto"}]},"outbounds":[` + strings.Join(nodes, ",") + `,` + svc + `]}`
+	}
+	plain := func(remarks, host string, port int) string {
+		return `{"remarks":"` + remarks + `","routing":{"rules":[]},"outbounds":[` + node("proxy", host, port) + `,` + svc + `]}`
+	}
+
+	body := "[" + strings.Join([]string{
+		bal("🇪🇺 Автовыбор", node("vless-1", "a.example", 443), node("vless-2", "b.example", 443)),
+		bal("🇳🇱 Нидерланды", node("vless-1", "nl1.example", 443), node("vless-2", "nl2.example", 443)),
+		plain("🇷🇺 Россия", "ru.example", 443),
+		plain("Раздел белых списков", "0.0.0.0", 443),
+		bal("📶 LTE", node("vless-1", "lte1.example", 443), node("vless-2", "lte2.example", 443)),
+		plain("🇩🇪 Германия | Запасной", "de.example", 443),
+	}, ",") + "]"
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	res, err := NewApp().fetchSubscriptionFromURL(ts.URL, true)
+	if err != nil {
+		t.Fatalf("fetchSubscriptionFromURL: %v", err)
+	}
+
+	// Collect visible entries (everything not referenced in any AUTO.members).
+	members := map[string]bool{}
+	for _, e := range res.Entries {
+		if e.Type != "AUTO" {
+			continue
+		}
+		var extra struct {
+			Members []string `json:"members"`
+		}
+		if err := json.Unmarshal(e.Extra, &extra); err == nil {
+			for _, id := range extra.Members {
+				members[id] = true
+			}
+		}
+	}
+
+	type row struct {
+		typ     string
+		name    string
+		country string
+	}
+	var got []row
+	for _, e := range res.Entries {
+		if members[e.ID] {
+			continue
+		}
+		got = append(got, row{typ: e.Type, name: e.Name, country: e.Country})
+	}
+
+	want := []row{
+		{"AUTO", "🇪🇺 Автовыбор", "eu"},
+		{"AUTO", "🇳🇱 Нидерланды", "nl"},
+		{"VLESS", "🇷🇺 Россия", "ru"},
+		{"SECTION", "Раздел белых списков", ""},
+		{"AUTO", "📶 LTE", ""},
+		{"VLESS", "🇩🇪 Германия | Запасной", "de"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("visible rows = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row[%d] = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

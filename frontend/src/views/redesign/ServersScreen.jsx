@@ -35,6 +35,7 @@ import { useConnectionContext } from "../../context/ConnectionContext";
 import { useToast } from "../../context/ToastContext";
 import { FlagIcon } from "../../components/ui/FlagIcon";
 import {
+  countryFromProxyName,
   formatProxyDisplayName,
   mergeSubscriptionRefreshCountries,
 } from "../../utils/proxyParser";
@@ -62,6 +63,14 @@ import ReorderGuide from "./ReorderGuide";
 import { formatTraffic, protocolLabel } from "./format";
 
 const isAuto = (proxy) => proxy?.type?.toUpperCase() === "AUTO";
+
+const autoFlagCode = (proxy) => {
+  const code = proxy?.country;
+  if (code && code !== "unknown" && code !== "Unknown" && code !== "🌐") {
+    return code;
+  }
+  return countryFromProxyName(proxy?.name);
+};
 
 /*
  * Подтверждение на удаление своего сервера спрашиваем один раз за запуск:
@@ -291,12 +300,17 @@ export default function ServersScreen() {
           title: t("proxyList.udpRelayFailTooltip"),
         });
       }
+      const rowFlagCode = isAuto(p) ? autoFlagCode(p) : p.country;
       return {
         key: String(p.id),
         variant: isAuto(p) ? "autoserver" : "row",
-        flag: isAuto(p) ? undefined : <FlagIcon code={p.country} className="rv-flag__img" />,
+        flag: isAuto(p)
+          ? rowFlagCode
+            ? <FlagIcon code={rowFlagCode} className="rv-flag__img" />
+            : undefined
+          : <FlagIcon code={p.country} className="rv-flag__img" />,
         badges,
-        title: formatProxyDisplayName(p.name, p.country) || p.name,
+        title: formatProxyDisplayName(p.name, rowFlagCode) || p.name,
         ping: rowPing(p),
         pingBusy: isPingPending(p),
         favorite: favorites.has(String(p.id)),

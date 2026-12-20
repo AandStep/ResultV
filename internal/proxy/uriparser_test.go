@@ -329,6 +329,75 @@ func TestXHTTPUserXmuxOverridesDefaults(t *testing.T) {
 	}
 }
 
+func TestParseSubscriptionFlatVLESS(t *testing.T) {
+	const body = `[{"remarks":"EU","routing":{"balancers":[{"tag":"bal","selector":["edge"]}]},
+		"outbounds":[{"protocol":"vless","tag":"edge-1",
+			"settings":{"address":"eu.example","port":443,"id":"example-id","flow":"xtls-rprx-vision","encryption":"none","level":0},
+			"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"sni.example","publicKey":"key","shortId":"ab12"}}},
+			{"protocol":"freedom"},{"protocol":"blackhole"}]}]`
+	for _, input := range []string{body, base64.StdEncoding.EncodeToString([]byte(body))} {
+		entries, err := ParseSubscriptionBody(input)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("flat VLESS: got %d entries, err %v", len(entries), err)
+		}
+		e := entries[0]
+		if e.Type != "VLESS" || e.IP != "eu.example" || e.Port != 443 || e.Name != "EU" || e.AutoGroup != "EU" {
+			t.Fatalf("wrong endpoint or group: %+v", e)
+		}
+		var extra map[string]any
+		if err := json.Unmarshal(e.Extra, &extra); err != nil {
+			t.Fatal(err)
+		}
+		if extra["uuid"] != "example-id" || extra["flow"] != "xtls-rprx-vision" || extra["encryption"] != "none" ||
+			extra["security"] != "reality" || extra["sni"] != "sni.example" || extra["pbk"] != "key" || extra["sid"] != "ab12" {
+			t.Fatalf("incorrect VLESS/Reality options: %v", extra)
+		}
+	}
+}
+
+func TestParseSubscriptionFlatVLESSValidation(t *testing.T) {
+	const body = `{"outbounds":[
+		{"protocol":"vless","settings":{"address":"flat.example","port":"443","id":"one"}},
+		{"protocol":"vless","settings":{"address":"missing.example","port":443}},
+		{"protocol":"vless","settings":{"address":"empty.example","port":443,"id":" "}},
+		{"protocol":"vless","settings":{"address":"bad.example","port":65536,"id":"bad"}},
+		{"protocol":"vless","settings":{"address":"partial.example","port":443.5,"id":"bad"}},
+		{"protocol":"vless","settings":{"address":"invalid.example","port":443,"id":{}}},
+		{"protocol":"vless","settings":{"address":"shadow.example","port":443,"id":"flat","vnext":[
+			{"address":"nested.example","port":8443,"users":[{"id":"nested"}]}]}},
+		{"protocol":"vmess","settings":{"address":"vmess.example","port":443,"id":"other"}}
+	]}`
+	entries, err := ParseSubscriptionBody(body)
+	if err != nil || len(entries) != 2 || entries[0].IP != "flat.example" || entries[0].Port != 443 ||
+		entries[1].IP != "nested.example" || !strings.Contains(string(entries[1].Extra), `"uuid":"nested"`) {
+		t.Fatalf("unexpected entries: %+v, err %v", entries, err)
+	}
+}
+
+func TestParseSubscriptionDirectXHTTPSettings(t *testing.T) {
+	const body = `{"protocol":"vless","settings":{"vnext":[{"address":"node.example","port":443,"users":[{"id":"example-id"}]}]},
+		"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"sni.example"},
+			"xhttpSettings":{"path":"/api","host":"cdn.example","mode":"packet-up","uplinkHTTPMethod":"GET",
+				"uplinkDataPlacement":"header","uplinkDataKey":"X-Data","uplinkChunkSize":"200-400",
+				"xPaddingObfsMode":true,"xPaddingHeader":"X-Pad","xPaddingKey":"pad","xPaddingPlacement":"header",
+				"xPaddingMethod":"tokenish","xPaddingBytes":"200-500","xmux":{"maxConcurrency":"2-4"},
+				"uuid":"ignored","security":"none"}}}`
+	entries, err := ParseSubscriptionBody(body)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("got %d entries, err %v", len(entries), err)
+	}
+	e := entries[0]
+	out := buildProxyOutbound(ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Extra: e.Extra})
+	tr := out.Transport
+	if out.UUID != "example-id" || out.TLS == nil || tr == nil || tr.Type != "xhttp" ||
+		tr.UplinkHTTPMethod != "GET" || tr.UplinkDataPlacement != "header" || tr.UplinkDataKey != "X-Data" ||
+		string(tr.UplinkChunkSize) != `"200-400"` || tr.XPaddingObfsMode == nil || !*tr.XPaddingObfsMode ||
+		tr.XPaddingHeader != "X-Pad" || tr.XPaddingKey != "pad" || tr.XPaddingPlacement != "header" ||
+		tr.XPaddingMethod != "tokenish" || tr.XPaddingBytes != "200-500" || !strings.Contains(string(tr.Xmux), "2-4") {
+		t.Fatalf("wrong outbound: uuid=%q tls=%v transport=%+v", out.UUID, out.TLS, tr)
+	}
+}
+
 func TestParseJSONOutboundXhttpSettingsVLESS(t *testing.T) {
 	body := `[{"outbounds":[{"tag":"xhttp-node","protocol":"vless","settings":{"vnext":[{"address":"cdn.example.com","port":443,"users":[{"id":"af815621-b245-4149-89da-dd184cfc4b3d","encryption":"none","flow":""}]}]},"streamSettings":{"network":"xhttp","security":"tls","tlsSettings":{"serverName":"cdn.example.com","fingerprint":"chrome"},"xhttpSettings":{"path":"/api/v2","host":"cdn.example.com","mode":"stream-one","method":"POST","extra":{"xPaddingBytes":"200-800"}}}}],"remarks":"XHTTP Node"}]`
 	entries, err := ParseSubscriptionBody(body)
