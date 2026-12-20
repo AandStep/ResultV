@@ -687,19 +687,20 @@ func applyXrayStreamSettings(stream map[string]interface{}, extra map[string]int
 		} else if dl, ok := asMap(xhttp["download"]); ok && len(dl) > 0 {
 			extra["download"] = dl
 		}
-		// Xray also accepts these transport options directly on xhttpSettings.
-		// Keep nested extra authoritative and never copy unrelated root keys.
-		for _, key := range []string{
-			"xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod",
-			"uplinkHTTPMethod", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "xmux",
-		} {
-			if value := xhttp[key]; value != nil {
-				extra[key] = value
-			}
-		}
 		if innerExtra, ok := asMap(xhttp["extra"]); ok {
 			for k, v := range innerExtra {
 				extra[k] = v
+			}
+		} else {
+			// A nested extra replaces direct options as a unit. Only read
+			// allowlisted transport keys when there is no such object.
+			for _, key := range []string{
+				"xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader", "xPaddingPlacement", "xPaddingMethod",
+				"uplinkHTTPMethod", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "xmux",
+			} {
+				if value := xhttp[key]; value != nil {
+					extra[key] = value
+				}
 			}
 		}
 		normalizeVLESSExtraPadding(extra)
