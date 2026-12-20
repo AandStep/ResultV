@@ -570,7 +570,6 @@ func fetchSubscription(subURL, dataDir string, opts SubscriptionFetchOptions) (s
 	if subURL == "" {
 		return subscriptionResult{}, fmt.Errorf("subscription URL is empty")
 	}
-	subURL = normalizeSubscriptionURL(subURL)
 
 	sendHWID := true
 	if opts.SendHWID != nil {
@@ -604,7 +603,15 @@ func fetchSubscription(subURL, dataDir string, opts SubscriptionFetchOptions) (s
 	primaryRes, primaryErr := fetchSubscriptionWithUA(subURL, userAgent, hwid, headers, opts.Preview)
 
 	if primaryErr != nil {
-		return subscriptionResult{}, primaryErr
+		alt := impioAlternateSubscriptionURL(subURL)
+		if alt == "" || errors.Is(primaryErr, errHWIDRequired) || errors.Is(primaryErr, errHWIDLimit) {
+			return subscriptionResult{}, primaryErr
+		}
+		var retryErr error
+		primaryRes, retryErr = fetchSubscriptionWithUA(alt, userAgent, hwid, headers, opts.Preview)
+		if retryErr != nil {
+			return subscriptionResult{}, primaryErr
+		}
 	}
 	entries := primaryRes.Entries
 	rawCount := len(entries)
@@ -623,9 +630,7 @@ func fetchSubscription(subURL, dataDir string, opts SubscriptionFetchOptions) (s
 		)
 	}
 
-	// Mirror desktop: collapse N "<name> Auto" copies into one virtual AUTO
-	// entry whose Extra carries the member entries inline. mobile picks
-	// members[0] at connect time (latency-based selection comes later).
+	// Mobile keeps members inline on their AUTO row.
 	visible := buildAutoAwareEntries(entries)
 
 	// Маршрутизация провайдера сворачивается в один профиль здесь, а не на
@@ -661,21 +666,8 @@ type subscriptionResult struct {
 	Routing    string
 }
 
-// buildAutoAwareEntries reproduces app.go's auto-bundling and extends it
-// with multi-group support: subscriptions that ship several "<region>
-// Auto" clusters (one per country) emit one AUTO virtual entry per
-// cluster instead of being silently flattened.
-//
-// Resolution order:
-//  1. SplitAutoEntriesMulti — partitions auto entries by flag emoji and
-//     creates one AutoGroup per partition with ≥2 members that share a
-//     recoverable group name.
-//  2. ExtractAutoGroupName on the whole list — fallback for the
-//     no-individual case where every entry shares a single name (e.g.
-//     "🇨🇦 impVPN Auto" repeated N times with no other entries).
-//
-// AUTO entries land first in the output (preserving the order in which
-// each group first appeared), individuals afterwards.
+// Each AUTO row replaces its first member in the provider's original order.
+// A standalone server may share both its address and name with a pool member.
 func buildAutoAwareEntries(entries []config.ProxyEntry) []config.ProxyEntry {
 	if len(entries) <= 1 {
 		return entries
@@ -683,28 +675,50 @@ func buildAutoAwareEntries(entries []config.ProxyEntry) []config.ProxyEntry {
 
 	groups, individuals, _ := proxy.SplitAutoEntries(entries)
 	if len(groups) > 0 {
-		out := make([]config.ProxyEntry, 0, len(groups)+len(individuals))
-		for _, g := range groups {
-			out = append(out, config.ProxyEntry{
-				Name:  g.Name,
-				Type:  "AUTO",
-				Extra: marshalAutoMembers(g.Members),
-			})
+		// SplitAutoEntries groups by declared pool or, for plain links, by
+		// display name. Android profile IDs are assigned only after import.
+		type memberKey struct{ group, name string }
+		pool := make(map[memberKey]int, len(entries)-len(individuals))
+		for i, g := range groups {
+			for _, m := range g.Members {
+				pool[memberKey{m.AutoGroup, m.Name}] = i
+			}
 		}
-		out = append(out, individuals...)
+		out := make([]config.ProxyEntry, 0, len(groups)+len(individuals))
+		emitted := make([]bool, len(groups))
+		for _, e := range entries {
+			i, member := pool[memberKey{e.AutoGroup, e.Name}]
+			if !member {
+				out = append(out, e)
+			} else if !emitted[i] {
+				out = append(out, autoEntry(groups[i].Name, groups[i].Members))
+				emitted[i] = true
+			}
+		}
 		return out
 	}
 
-	if sharedName, ok := proxy.ExtractAutoGroupName(entries); ok && len(entries) > 1 {
-		auto := config.ProxyEntry{
-			Name:  sharedName,
-			Type:  "AUTO",
-			Extra: marshalAutoMembers(entries),
-		}
-		return []config.ProxyEntry{auto}
+	if sharedName, ok := proxy.ExtractAutoGroupName(entries); ok {
+		return []config.ProxyEntry{autoEntry(sharedName, entries)}
 	}
 
 	return entries
+}
+
+func autoEntry(name string, members []config.ProxyEntry) config.ProxyEntry {
+	country := proxy.CountryFromDisplayName(name)
+	// The plain-link heuristic strips flags from the shared name. Restore
+	// the flag only if all the members advertise the same country.
+	if country == "" && len(members) > 0 {
+		country = proxy.CountryFromDisplayName(members[0].Name)
+		for _, m := range members[1:] {
+			if country == "" || proxy.CountryFromDisplayName(m.Name) != country {
+				country = ""
+				break
+			}
+		}
+	}
+	return config.ProxyEntry{Name: name, Type: "AUTO", Country: country, Extra: marshalAutoMembers(members)}
 }
 
 func marshalAutoMembers(members []config.ProxyEntry) json.RawMessage {
@@ -748,6 +762,11 @@ func subscriptionDeviceHeaders(opts SubscriptionFetchOptions) map[string]string 
 	return out
 }
 
+var (
+	errHWIDRequired = errors.New("subscription_hwid_required")
+	errHWIDLimit    = errors.New("subscription_hwid_limit_reached")
+)
+
 // fetchSubscriptionWithUA returns the parsed result + diag string for
 // telemetry. diag is a short human-readable summary used when the
 // caller wants to surface why a fetch produced zero usable entries.
@@ -777,9 +796,9 @@ func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[st
 	// A successful HTTP response can contain provider notices about a device refusal.
 	var hwidError error
 	if strings.EqualFold(resp.Header.Get("X-Hwid-Not-Supported"), "true") {
-		hwidError = errors.New("subscription_hwid_required")
+		hwidError = errHWIDRequired
 	} else if strings.EqualFold(resp.Header.Get("X-Hwid-Max-Devices-Reached"), "true") {
-		hwidError = errors.New("subscription_hwid_limit_reached")
+		hwidError = errHWIDLimit
 	}
 	if hwidError != nil && (!allowNotices || resp.StatusCode != http.StatusOK) {
 		return subscriptionFetchResult{}, hwidError
@@ -834,22 +853,22 @@ func fetchSubscriptionWithUA(subURL, userAgent, hwid string, extraHeaders map[st
 	return result, nil
 }
 
-// normalizeSubscriptionURL applies provider-specific URL tweaks. impio.space
-// only returns the rich Xray JSON config when the path ends in /json — without
-// the suffix it serves a thin Shadowsocks-only list.
-func normalizeSubscriptionURL(subURL string) string {
-	if u, err := url.Parse(subURL); err == nil && u.Host == "my.impio.space" {
-		// /api/sub/raw/<token> links already serve the full config and
-		// reject a /json suffix with HTTP 400 — leave them untouched.
-		if strings.Contains(u.Path, "/raw/") {
-			return subURL
-		}
-		if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/json") {
-			u.Path = strings.TrimRight(u.Path, "/") + "/json"
-			return u.String()
-		}
+// Old and new impio links disagree about /json. Try the other form only
+// after the supplied URL fails, keeping the query and escaped path intact.
+func impioAlternateSubscriptionURL(subURL string) string {
+	u, err := url.Parse(subURL)
+	if err != nil || !strings.EqualFold(u.Host, "my.impio.space") {
+		return ""
 	}
-	return subURL
+	path := strings.TrimRight(u.EscapedPath(), "/")
+	if strings.HasSuffix(path, "/json") {
+		path = strings.TrimSuffix(path, "/json")
+	} else {
+		path += "/json"
+	}
+	u.RawPath = path
+	u.Path, _ = url.PathUnescape(path)
+	return u.String()
 }
 
 // BuildOptions controls optional knobs on the mobile config builder.

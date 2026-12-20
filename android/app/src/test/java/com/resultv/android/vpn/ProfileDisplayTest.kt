@@ -83,6 +83,12 @@ class ProfileDisplayTest {
         assertEquals(emptyList<String>(), p.badges)
     }
 
+    @Test fun autoCountryUsesStoredCodeThenLeadingFlag() {
+        assertEquals("nl", Profile.fromEntryJson("🇪🇺 Auto", """{"type":"AUTO","country":"nl"}""").country)
+        assertEquals("eu", Profile.fromEntryJson("🇪🇺 Auto", """{"type":"AUTO"}""").country)
+        assertEquals(null, Profile.fromEntryJson("⚡ Auto", """{"type":"AUTO"}""").country)
+    }
+
     @Test fun sectionHasNoBadges() {
         assertEquals(emptyList<String>(), Profile.section("Выберите ниже", "sub1").badges)
     }

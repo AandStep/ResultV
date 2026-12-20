@@ -250,7 +250,7 @@ fun ProfileTile(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            isAuto -> Icon(
+            isAuto && countryCode == null -> Icon(
                 imageVector = Icons.Filled.Bolt,
                 contentDescription = null,
                 tint = if (accent == HomeLook.Idle) RvColor.Second else RvColor.Main,

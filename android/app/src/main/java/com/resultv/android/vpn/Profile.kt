@@ -42,12 +42,13 @@ data class Profile(
     /** Raw `type` from entryJson (e.g. "VLESS", "AUTO"). Empty if no entry. */
     val rawType: String = parsedEntry?.optString("type").orEmpty()
 
-    /** ISO-2 country code from entryJson, or null for sections / URI-only. */
-    val country: String? = if (isSection) null
-        else parsedEntry?.optString("country")?.takeIf { it.length == 2 }
-
     /** True when this is an AUTO multi-target entry. */
     val isAuto: Boolean = rawType.equals("AUTO", ignoreCase = true)
+
+    /** Older AUTO entries only carried their flag in the display name. */
+    val country: String? = if (isSection) null
+        else parsedEntry?.optString("country")?.takeIf { it.length == 2 }
+            ?: if (isAuto) leadingFlagCode(name) else null
 
     /** Normalised protocol code for the filter chips (SS→SHADOWSOCKS, WG/AWG aliases collapsed, AUTO→""). */
     val protocol: String = computeProtocol(isSection, rawType, uri)
@@ -132,6 +133,12 @@ private fun protocolFromUri(uri: String): String? {
  * руками собирать не нужно.
  */
 private val FLAG_EMOJI_PREFIX = Regex("^[\\x{1F1E6}-\\x{1F1FF}]{2}\\s*")
+
+private fun leadingFlagCode(name: String): String? {
+    val flag = FLAG_EMOJI_PREFIX.find(name.trimStart())?.value ?: return null
+    fun letter(offset: Int) = 'a' + (flag.codePointAt(offset) - 0x1F1E6)
+    return "${letter(0)}${letter(2)}"
+}
 
 /**
  * Имя сервера так, как оно показывается в списке: без ведущего флага и без
