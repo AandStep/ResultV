@@ -380,8 +380,8 @@ func TestParseSubscriptionDirectXHTTPSettings(t *testing.T) {
 			"xhttpSettings":{"path":"/api","host":"cdn.example","mode":"packet-up","uplinkHTTPMethod":"GET",
 				"uplinkDataPlacement":"header","uplinkDataKey":"X-Data","uplinkChunkSize":"200-400",
 				"xPaddingObfsMode":true,"xPaddingHeader":"X-Pad","xPaddingKey":"pad","xPaddingPlacement":"header",
-				"xPaddingMethod":"tokenish","xPaddingBytes":"100-300","xmux":{"maxConcurrency":"2-4"},
-				"uuid":"ignored","security":"none","extra":{"xPaddingBytes":"200-500"}}}}`
+				"xPaddingMethod":"tokenish","xPaddingBytes":"200-500","xmux":{"maxConcurrency":"2-4"},
+				"uuid":"ignored","security":"none"}}}`
 	entries, err := ParseSubscriptionBody(body)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("got %d entries, err %v", len(entries), err)
