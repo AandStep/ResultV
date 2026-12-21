@@ -74,7 +74,7 @@ func TestPingEntryWhileTunnelActiveSkipsHandshakeProbe(t *testing.T) {
 	}
 }
 
-func TestPingEntryWhileTunnelIdleUsesHandshakeProbe(t *testing.T) {
+func TestPingEntryWhileTunnelIdleUsesEchoOrHandshake(t *testing.T) {
 	if testing.Short() {
 		t.Skip("probes an unroutable host; costs a few seconds of timeouts")
 	}
@@ -89,7 +89,7 @@ func TestPingEntryWhileTunnelIdleUsesHandshakeProbe(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
 		t.Fatalf("unmarshal result: %v", err)
 	}
-	if res.CheckType != "wg_handshake" {
-		t.Errorf("checkType = %q, want %q", res.CheckType, "wg_handshake")
+	if res.CheckType != "wg_handshake" && !(res.CheckType == "icmp" && res.Reachable && res.LatencyMs > 0) {
+		t.Errorf("want ICMP RTT or handshake, got %+v", res)
 	}
 }

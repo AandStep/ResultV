@@ -72,6 +72,10 @@ object PingRepository {
     ) {
         /** Stable key used inside the results map for per-target storage. */
         val key: String get() = "$type|$ip|$port"
+
+        internal fun useLiveTunnel(active: Target?, mode: String) =
+            mode != "icmp" && (type == "AMNEZIAWG" || type == "WIREGUARD") &&
+                active != null && ip == active.ip && port == active.port && type == active.type
     }
 
     private val _results = MutableStateFlow<Map<String, Sample>>(emptyMap())
@@ -242,11 +246,22 @@ object PingRepository {
         publishProfileBest(profile.id, targets, samples)
     }
 
+    private fun liveWireGuardTarget(): Target? {
+        if (VpnState.status.value !is VpnStatus.Connected) return null
+        val profile = ProfileRepository.state.value.active ?: return null
+        if (!profile.isAuto) return targetsFor(profile).singleOrNull()
+        val selected = AutoSelection.currentFor(profile)?.entryJson ?: return null
+        val member = JSONObject(selected)
+        return Target(member.optString("ip"), member.optInt("port"), member.optString("type").uppercase())
+    }
+
     private suspend fun probeOne(t: Target): Sample = withContext(Dispatchers.IO) {
+        val wg = t.type == "WIREGUARD" || t.type == "AMNEZIAWG"
+        val live = wg && t.useLiveTunnel(liveWireGuardTarget(), SettingsRepository.state.value.pingType)
         // 5s freshness cache absorbs duplicate refreshes — the sort menu
         // recompose, manual refresh, and poll tick can all collide.
         val cached = _targetResults.value[t.key]
-        if (cached != null && System.currentTimeMillis() - cached.timestamp < 5_000L) {
+        if (!wg && cached != null && System.currentTimeMillis() - cached.timestamp < 5_000L) {
             return@withContext cached
         }
         val raw = try {
@@ -258,7 +273,9 @@ object PingRepository {
             // Настройки читаются на каждый замер, а не кэшируются: человек
             // меняет тип в настройках и ждёт, что следующий же обход списка
             // померит по-новому.
-            Mobile.pingEntry(t.entryJson, SettingsRepository.pingOptionsJson())
+            val options = SettingsRepository.pingOptionsJson()
+            if (live) BoxModule.pingActiveWireGuard(t.ip, options)
+            else Mobile.pingEntry(t.entryJson, options)
         } catch (e: Throwable) {
             Log.w(TAG, "ping ${t.ip}:${t.port} (${t.type}) failed: ${e.message}")
             return@withContext Sample(latencyMs = 0, reachable = false, reason = "probe_error")

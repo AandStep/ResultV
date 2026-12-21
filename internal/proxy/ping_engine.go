@@ -237,6 +237,12 @@ func pingThroughNode(ctx context.Context, proxy ProxyConfig, method, testURL str
 		},
 	}
 
+	return PingHTTPClient(ctx, client, method, testURL)
+}
+
+// PingHTTPClient measures an HTTPS request over a caller-provided transport.
+// The Android live endpoint and the disposable probe share timing and retries.
+func PingHTTPClient(ctx context.Context, client *http.Client, method, testURL string) (int64, bool, string) {
 	if _, err := http.NewRequestWithContext(ctx, method, testURL, nil); err != nil {
 		return 0, false, "bad_test_url"
 	}

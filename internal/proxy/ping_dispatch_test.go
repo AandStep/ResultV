@@ -147,6 +147,39 @@ func TestPingNodeAutoKeepsProtocolProbes(t *testing.T) {
 	}
 }
 
+func TestPingNodeAutoWireGuardPrefersEcho(t *testing.T) {
+	orig := pingICMPProbe
+	defer func() { pingICMPProbe = orig }()
+	pingICMPProbe = func(host, source string, timeout time.Duration) (int64, bool) {
+		if host != "203.0.113.7" || source != "" || timeout != 500*time.Millisecond {
+			t.Fatalf("unexpected probe %s %s %v", host, source, timeout)
+		}
+		return 68, true
+	}
+	ms, ok, _, kind := PingNode(pingDispatchEntry(t, "AMNEZIAWG"), PingOptions{Type: config.PingTypeAuto, Timeout: 1500 * time.Millisecond}, true)
+	if !ok || ms != 68 || kind != "icmp" {
+		t.Fatalf("auto: %d %v %s", ms, ok, kind)
+	}
+}
+
+func TestPingNodeAutoWireGuardFallbackUsesHandshake(t *testing.T) {
+	origEcho, origHandshake := pingICMPProbe, wgHandshakeProbe
+	defer func() { pingICMPProbe, wgHandshakeProbe = origEcho, origHandshake }()
+	pingICMPProbe = func(string, string, time.Duration) (int64, bool) { return 0, false }
+	wgHandshakeProbe = func(string, string) (int64, bool, string) { return 81, true, "" }
+	raw, err := json.Marshal(config.ProxyEntry{
+		IP: "192.0.2.1", Port: 51820, Type: "AMNEZIAWG",
+		Extra: []byte(`{"private_key":"` + b64key(1) + `","public_key":"` + b64key(2) + `"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, ok, _, kind := PingNode(string(raw), PingOptions{Type: config.PingTypeAuto}, true)
+	if !ok || ms != 81 || kind != "wg_handshake" {
+		t.Fatalf("fallback: %d %v %s", ms, ok, kind)
+	}
+}
+
 // Гейт keyed-пробы WG остаётся за вызывающим: при поднятом туннеле она била бы
 // по живой сессии.
 func TestPingNodeKeyedWGGate(t *testing.T) {

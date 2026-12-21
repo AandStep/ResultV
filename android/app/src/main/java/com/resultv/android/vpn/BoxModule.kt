@@ -230,6 +230,11 @@ object BoxModule {
         return mobile.Mobile.checkSocks5Exit(server)
     }
 
+    fun pingActiveWireGuard(host: String, options: String): String {
+        val server = synchronized(this) { commandServer } ?: error("VPN is disconnected")
+        return mobile.Mobile.pingActiveWireGuard(server, host, options)
+    }
+
     @Synchronized
     fun stop() {
         val server = commandServer ?: return
@@ -252,12 +257,8 @@ object BoxModule {
     }
 }
 
-/**
- * Implementation of libbox.PlatformInterface. The interesting method is
- * [openTun]; the rest are stubs that return safe defaults so libbox
- * stops asking us about features we do not support in the PoC.
- */
 private class BoxPlatform(private val service: ResultVpnService) : PlatformInterface {
+    private val networkMonitor = AndroidNetworkMonitor(checkNotNull(service.getSystemService(ConnectivityManager::class.java)))
 
     override fun openTun(options: TunOptions): Int {
         // Use explicit getters to side-step Kotlin's ambiguous bean-name
@@ -553,7 +554,7 @@ private class BoxPlatform(private val service: ResultVpnService) : PlatformInter
             ?: throw UnsupportedOperationException("no packages for uid $uid")
         val owner = ConnectionOwner()
         owner.userId = uid
-        owner.setAndroidPackageNames(PackageNameIterator(packages))
+        owner.setAndroidPackageNames(BoxStrings(packages))
         return owner
     }
 
@@ -577,9 +578,9 @@ private class BoxPlatform(private val service: ResultVpnService) : PlatformInter
         return packageCache.putIfAbsent(uid, packages) ?: packages
     }
 
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {}
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {}
-    override fun getInterfaces(): NetworkInterfaceIterator = EmptyIterator
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) = networkMonitor.start(listener)
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) = networkMonitor.close()
+    override fun getInterfaces(): NetworkInterfaceIterator = networkMonitor.interfaces()
     override fun underNetworkExtension(): Boolean = false
     override fun includeAllNetworks(): Boolean = false
     override fun readWIFIState(): WIFIState? = null
@@ -594,8 +595,7 @@ private class BoxPlatform(private val service: ResultVpnService) : PlatformInter
     // самих операций оно тогда не дойдёт. Там, где спросить не у кого, метод
     // отвечает отказом, а не пустышкой: молчаливый null или пустая строка
     // выглядели бы для ядра рабочим ответом, и отказ всплыл бы позже и не там.
-    // Мониторы соседей — исключение: это парные подписки, и пустая подписка
-    // здесь означает ровно то же, что пустая подписка на интерфейсы выше.
+    // Мониторы соседей пока не используются.
     override fun usePlatformShell(): Boolean = false
     override fun checkPlatformShell() =
         throw UnsupportedOperationException("платформенная оболочка не поддерживается")
@@ -633,12 +633,7 @@ private class BoxPlatform(private val service: ResultVpnService) : PlatformInter
     override fun cancelNotification(identifier: String?, typeID: Int) {}
 }
 
-private object EmptyIterator : NetworkInterfaceIterator {
-    override fun hasNext(): Boolean = false
-    override fun next() = throw NoSuchElementException()
-}
-
-private class PackageNameIterator(private val names: Array<String>) : StringIterator {
+internal class BoxStrings(private val names: Array<String>) : StringIterator {
     private var i = 0
     override fun hasNext(): Boolean = i < names.size
     override fun next(): String = names[i++]

@@ -64,8 +64,18 @@ func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyM
 	case config.PingTypeICMP:
 		return pingViaICMP(entry, timeout)
 	default:
+		if keyedWGAllowed && (strings.EqualFold(entry.Type, "WIREGUARD") || strings.EqualFold(entry.Type, "AMNEZIAWG")) {
+			if ms, ok := WireGuardEcho(entry.IP, timeout); ok {
+				return ms, true, "", "icmp"
+			}
+		}
 		return pingByProtocol(entry, keyedWGAllowed)
 	}
+}
+
+// WireGuardEcho reserves the same share of the automatic ping budget as desktop.
+func WireGuardEcho(host string, timeout time.Duration) (int64, bool) {
+	return pingICMPProbe(host, "", min(timeout/3, time.Second))
 }
 
 // pingViaNode fetches the test URL through the node itself.
