@@ -1,0 +1,176 @@
+package mobile
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"resultproxy-wails/internal/config"
+	"resultproxy-wails/internal/proxy"
+)
+
+const (
+	mobileRelayCacheTTL       = 3 * time.Minute
+	mobileRelayConnectTimeout = 2500 * time.Millisecond
+)
+
+type mobileRelayCacheEntry struct {
+	order     []int
+	rtts      []int64
+	reachable bool
+	at        time.Time
+}
+
+var (
+	mobileRelayCacheMu sync.Mutex
+	mobileRelayCache   = map[string]mobileRelayCacheEntry{}
+	mobileRelayPingFn  = defaultMobileRelayPing
+)
+
+func defaultMobileRelayPing(ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
+	raw, err := json.Marshal(ep)
+	if err != nil {
+		return PingResult{Reason: "probe_error"}
+	}
+	latency, reachable, reason, checkType := proxy.PingNode(string(raw), opts, keyedWGProbeAllowed())
+	return PingResult{
+		Reachable: reachable,
+		LatencyMs: latency,
+		Reason:    reason,
+		CheckType: checkType,
+	}
+}
+
+func mobileRelayCacheKey(endpoints []config.ProxyEntry) string {
+	parts := make([]string, len(endpoints))
+	for i, ep := range endpoints {
+		parts[i] = fmt.Sprintf("%s:%d:%s", ep.IP, ep.Port, strings.ToUpper(ep.Type))
+	}
+	return strings.Join(parts, "|")
+}
+
+func pingRelayPairMobile(endpoints []config.ProxyEntry, opts proxy.PingOptions) (PingResult, []int, []int64) {
+	n := len(endpoints)
+	if n == 0 {
+		return PingResult{}, nil, nil
+	}
+	results := make([]PingResult, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = mobileRelayPingFn(endpoints[idx], opts)
+		}(i)
+	}
+	wg.Wait()
+
+	order := make([]int, n)
+	rtts := make([]int64, n)
+	for i := range order {
+		order[i] = i
+		if results[i].Reachable {
+			rtts[i] = results[i].LatencyMs
+		} else {
+			rtts[i] = -1
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		ri, rj := results[order[i]], results[order[j]]
+		if ri.Reachable != rj.Reachable {
+			return ri.Reachable
+		}
+		if ri.Reachable && rj.Reachable && ri.LatencyMs != rj.LatencyMs {
+			if ri.LatencyMs < 0 {
+				return false
+			}
+			if rj.LatencyMs < 0 {
+				return true
+			}
+			return ri.LatencyMs < rj.LatencyMs
+		}
+		return false
+	})
+
+	key := mobileRelayCacheKey(endpoints)
+	mobileRelayCacheMu.Lock()
+	mobileRelayCache[key] = mobileRelayCacheEntry{
+		order:     order,
+		rtts:      rtts,
+		reachable: results[order[0]].Reachable,
+		at:        time.Now(),
+	}
+	mobileRelayCacheMu.Unlock()
+
+	return results[order[0]], order, rtts
+}
+
+func resolveRelayPairCandidatesMobile(entry config.ProxyEntry, timeoutMs int) (string, error) {
+	endpoints := proxy.RelayEntriesFromEntry(entry)
+	if len(endpoints) < 2 {
+		return "", fmt.Errorf("resolve relay pair: fewer than 2 endpoints")
+	}
+
+	key := mobileRelayCacheKey(endpoints)
+	mobileRelayCacheMu.Lock()
+	cached, ok := mobileRelayCache[key]
+	mobileRelayCacheMu.Unlock()
+
+	var order []int
+	var rtts []int64
+	if ok && cached.reachable && len(cached.order) == len(endpoints) && time.Since(cached.at) < mobileRelayCacheTTL {
+		order = cached.order
+		rtts = cached.rtts
+	} else {
+		timeout := mobileRelayConnectTimeout
+		if timeoutMs > 0 && time.Duration(timeoutMs)*time.Millisecond < timeout {
+			timeout = time.Duration(timeoutMs) * time.Millisecond
+		}
+		opts := proxy.PingOptions{
+			Type:    config.PingTypeAuto,
+			TestURL: config.DefaultPingTestURL,
+			Timeout: timeout,
+		}
+		_, order, rtts = pingRelayPairMobile(endpoints, opts)
+	}
+
+	if len(order) != len(endpoints) {
+		order = make([]int, len(endpoints))
+		rtts = make([]int64, len(endpoints))
+		for i := range order {
+			order[i] = i
+			rtts[i] = -1
+		}
+	}
+
+	out := autoResolveResult{Candidates: make([]autoCandidate, 0, len(endpoints))}
+	for _, idx := range order {
+		if idx < 0 || idx >= len(endpoints) {
+			continue
+		}
+		ep := endpoints[idx]
+		raw, err := json.Marshal(ep)
+		if err != nil {
+			continue
+		}
+		rttMs := int64(-1)
+		if idx < len(rtts) {
+			rttMs = rtts[idx]
+		}
+		out.Candidates = append(out.Candidates, autoCandidate{
+			Key:      proxy.AutoNodeKey(ep),
+			Name:     ep.Name,
+			RTTms:    rttMs,
+			RTTKnown: rttMs >= 0,
+			Entry:    raw,
+		})
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", fmt.Errorf("resolve relay pair: marshaling result: %w", err)
+	}
+	return string(b), nil
+}

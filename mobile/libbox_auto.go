@@ -90,6 +90,9 @@ func ResolveAutoCandidates(entryJSON, dataDir string, timeoutMs int, engineRunni
 		return "", fmt.Errorf("resolve auto: parsing entry: %w", err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(entry.Type), "AUTO") {
+		if proxy.HasRelayEndpoints(entry) {
+			return resolveRelayPairCandidatesMobile(entry, timeoutMs)
+		}
 		return "", fmt.Errorf("resolve auto: entry is %q, not AUTO", entry.Type)
 	}
 	members, err := decodeAutoMembers(entry.Extra)

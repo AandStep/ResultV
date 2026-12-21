@@ -112,7 +112,23 @@ object AppRoutingRepository {
         )
     }
 
-    fun engineIntoVpn(mode: RoutingMode): Set<String> = _state.value.forMode(mode).intoVpn - ownPackage
+    fun engineIntoVpn(mode: RoutingMode, dataDir: String = ""): Set<String> {
+        val rules = _state.value.forMode(mode)
+        val manual = rules.intoVpn - ownPackage
+        if (mode != RoutingMode.Smart || dataDir.isBlank()) return manual
+        val candidates = AppInventory.cachedOrLoadCandidates()
+        if (candidates.isEmpty()) return manual
+        val matched = SmartAppMembership.matchedPackages(dataDir, candidates)
+        val browsers = AppInventory.cachedOrLoadBrowsers()
+        val auto = AppTunnelMembership.smartAutoIntoVpn(
+            matched = matched,
+            browsers = browsers,
+            outOfVpn = rules.outOfVpn,
+            blocked = rules.blocked,
+            ownPackage = ownPackage,
+        )
+        return manual + auto
+    }
 
     fun engineBlocked(mode: RoutingMode): Set<String> = _state.value.forMode(mode).blocked - ownPackage
 

@@ -85,7 +85,7 @@ object AutoSelection {
      * carries traffic. The caller falls back to the group head.
      */
     fun resolve(profile: Profile, dataDir: String, timeoutMs: Int = 8_000): Candidate? {
-        if (!profile.isAuto || profile.entryJson.isBlank()) return null
+        if (!profile.supportsFailover || profile.entryJson.isBlank()) return null
         val raw = try {
             // BoxModule.isRunning, not VpnState — VpnState.set(Connecting) fires
             // before this coroutine starts (ResultVpnService.kt), so the

@@ -26,6 +26,29 @@ object AppTunnelMembership {
         return allow
     }
 
+    /**
+     * Non-browser auto-matched apps that should route ALL traffic (including
+     * raw-IP / no-SNI connections such as WhatsApp media/chat IPs) through
+     * `proxy` in Smart mode. Browsers are excluded here so their traffic stays
+     * governed by domain rules (`smart.srs` -> proxy, domestic sites -> direct).
+     */
+    fun smartAutoIntoVpn(
+        matched: Set<String>,
+        browsers: Set<String>,
+        outOfVpn: Set<String>,
+        blocked: Set<String>,
+        ownPackage: String,
+    ): Set<String> {
+        if (matched.isEmpty()) return emptySet()
+        val out = HashSet<String>(matched.size)
+        for (pkg in matched) {
+            if (pkg == ownPackage) continue
+            if (pkg in browsers || pkg in outOfVpn || pkg in blocked) continue
+            out.add(pkg)
+        }
+        return out
+    }
+
     fun isAuto(pkg: String, matched: Set<String>, browsers: Set<String>): Boolean =
         pkg in matched || pkg in browsers
 

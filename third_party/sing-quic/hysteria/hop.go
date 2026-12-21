@@ -168,6 +168,8 @@ func (c *HopConn) hop() {
 		return
 	}
 
+	qtls.SetDesiredBufferSizes(newConn)
+
 	var oldPrevConn net.Conn
 	c.access.Lock()
 	if c.done {
@@ -175,6 +177,9 @@ func (c *HopConn) hop() {
 		_ = newConn.Close()
 		return
 	}
+	// Start receiving on the new socket before switching Write() to it so
+	// immediate server responses on the new port are never lost or delayed.
+	go c.recvLoop(newConn)
 	oldPrevConn = c.prevConn
 	c.prevConn = c.currentConn
 	c.currentConn = newConn
@@ -183,8 +188,6 @@ func (c *HopConn) hop() {
 	if oldPrevConn != nil {
 		_ = oldPrevConn.Close()
 	}
-	qtls.SetDesiredBufferSizes(newConn)
-	go c.recvLoop(newConn)
 }
 
 func (c *HopConn) Read(b []byte) (n int, err error) {

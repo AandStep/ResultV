@@ -54,4 +54,15 @@ class AppTunnelMembershipTest {
         assertFalse(AppTunnelMembership.isInSmart("x", setOf("x"), emptySet(), rules)) // excluded wins
         assertFalse(AppTunnelMembership.isInSmart("none", emptySet(), emptySet(), rules))
     }
+
+    @Test fun smartAutoIntoVpn_excludesBrowsersExclusionsBlockedAndOwn() {
+        val result = AppTunnelMembership.smartAutoIntoVpn(
+            matched = setOf("com.whatsapp", "com.android.chrome", "com.excluded", "com.blocked", own),
+            browsers = setOf("com.android.chrome"),
+            outOfVpn = setOf("com.excluded"),
+            blocked = setOf("com.blocked"),
+            ownPackage = own,
+        )
+        assertEquals(setOf("com.whatsapp"), result)
+    }
 }

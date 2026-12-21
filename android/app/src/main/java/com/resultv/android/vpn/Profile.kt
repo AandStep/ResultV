@@ -45,6 +45,13 @@ data class Profile(
     /** True when this is an AUTO multi-target entry. */
     val isAuto: Boolean = rawType.equals("AUTO", ignoreCase = true)
 
+    /** True when this concrete server carries failover relay endpoints (dual-relay cascade). */
+    val hasRelayEndpoints: Boolean = !isAuto &&
+        (parsedEntry?.optJSONObject("extra")?.optJSONArray("relay_endpoints")?.length() ?: 0) >= 2
+
+    /** True when connect can pick between multiple endpoints and fail over on error. */
+    val supportsFailover: Boolean get() = isAuto || hasRelayEndpoints
+
     /** Older AUTO entries only carried their flag in the display name. */
     val country: String? = if (isSection) null
         else parsedEntry?.optString("country")?.takeIf { it.length == 2 }

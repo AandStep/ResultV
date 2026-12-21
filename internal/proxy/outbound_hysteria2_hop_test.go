@@ -26,8 +26,9 @@ func TestHysteria2Hop_FromXraySubscription(t *testing.T) {
 	for _, tc := range []struct {
 		name, maskKey, interval, wantInterval, wantMax string
 	}{
-		{"fixed", "finalmask", "10", "10s", ""},
-		{"range", "finalMask", `"5-10"`, "5s", "10s"},
+		{"fixed below floor clamped", "finalmask", "10", "30s", ""},
+		{"fixed above floor", "finalmask", "45", "45s", ""},
+		{"range clamped", "finalMask", `"5-40"`, "30s", "40s"},
 		{"invalid range uses default", "finalmask", `"10-5"`, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

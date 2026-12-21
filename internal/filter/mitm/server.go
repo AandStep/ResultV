@@ -134,11 +134,17 @@ func NewServer(cfg Config) (*Server, error) {
 // attempting MITM on them cannot succeed and would only break sign-in.
 // Banking domains are excluded out of caution: breaking a bank's TLS for a
 // user who happens to browse it in Chrome has no upside for an ad blocker.
+// Messaging/social apps (WhatsApp, Meta, Telegram) are also excluded: Android's
+// VpnService.Builder.setHttpProxy is network-wide, so apps that honor it send
+// CONNECTs to the MITM proxy too, and their native clients enforce certificate
+// pinning / system-only trust anchors (MITM causes immediate TLS drop).
 func defaultMITMExceptions() []string {
 	return []string{
 		"google.com", "googleapis.com", "gstatic.com", "youtube.com", "ytimg.com", "googlevideo.com",
 		"apple.com", "icloud.com", "mzstatic.com",
 		"microsoft.com", "windows.com", "windowsupdate.com",
+		"whatsapp.com", "whatsapp.net", "fbcdn.net", "facebook.com", "instagram.com", "cdninstagram.com",
+		"telegram.org", "t.me",
 		"gosuslugi.ru", "sberbank.ru", "vtb.ru", "tinkoff.ru",
 	}
 }

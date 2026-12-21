@@ -336,8 +336,20 @@ func decodePingOptions(optionsJSON string) proxy.PingOptions {
 // on failure so the UI can render "Timeout"/"No ICMP"/… instead of an endless
 // spinner.
 func PingEntry(entryJSON string, optionsJSON string) (string, error) {
+	opts := decodePingOptions(optionsJSON)
+	var parsed config.ProxyEntry
+	if err := json.Unmarshal([]byte(entryJSON), &parsed); err == nil {
+		if endpoints := proxy.RelayEntriesFromEntry(parsed); len(endpoints) >= 2 {
+			res, _, _ := pingRelayPairMobile(endpoints, opts)
+			b, err := json.Marshal(res)
+			if err != nil {
+				return "", fmt.Errorf("marshaling ping result: %w", err)
+			}
+			return string(b), nil
+		}
+	}
 	latency, reachable, reason, checkType := proxy.PingNode(
-		entryJSON, decodePingOptions(optionsJSON), keyedWGProbeAllowed())
+		entryJSON, opts, keyedWGProbeAllowed())
 	if checkType == "" && reason == "probe_error" {
 		// The dispatcher could not even read the entry — that is a caller
 		// error, not a node verdict, and the binding says so.
@@ -691,7 +703,11 @@ func buildAutoAwareEntries(entries []config.ProxyEntry) []config.ProxyEntry {
 			if !member {
 				out = append(out, e)
 			} else if !emitted[i] {
-				out = append(out, autoEntry(groups[i].Name, groups[i].Members))
+				if proxy.IsRelayFailoverGroup(groups[i]) {
+					out = append(out, proxy.BuildRelayPairEntry(groups[i], "", "", ""))
+				} else {
+					out = append(out, autoEntry(groups[i].Name, groups[i].Members))
+				}
 				emitted[i] = true
 			}
 		}
@@ -1034,6 +1050,8 @@ func BuildSingBoxConfigFromEntryV2(entryJson, dataDir, optionsJson string) (stri
 			return "", fmt.Errorf("auto profile has no members")
 		}
 		entry = members[0]
+	} else if endpoints := proxy.RelayEntriesFromEntry(entry); len(endpoints) >= 2 {
+		entry = endpoints[0]
 	}
 	return buildSingBoxConfigFromEntry(entry, dataDir, decodeOptions(optionsJson))
 }

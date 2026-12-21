@@ -24,6 +24,7 @@ object AppInventory {
 
     @Volatile private var cachedSmartCandidates: List<String>? = null
     @Volatile private var cachedBrowsers: Set<String>? = null
+    @Volatile private var appCtx: Context? = null
     @Volatile private var receiverRegistered = false
 
     /**
@@ -57,6 +58,7 @@ object AppInventory {
      */
     @Synchronized
     fun init(ctx: Context) {
+        if (appCtx == null) appCtx = ctx.applicationContext
         if (receiverRegistered) return
         try {
             val filter = IntentFilter().apply {
@@ -153,4 +155,10 @@ object AppInventory {
         cachedBrowsers = found
         return found
     }
+
+    fun cachedOrLoadCandidates(): List<String> =
+        cachedSmartCandidates ?: appCtx?.let { smartDomainCandidates(it) }.orEmpty()
+
+    fun cachedOrLoadBrowsers(): Set<String> =
+        cachedBrowsers ?: appCtx?.let { browserPackages(it) }.orEmpty()
 }

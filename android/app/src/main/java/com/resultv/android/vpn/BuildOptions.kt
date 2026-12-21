@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 internal object BuildOptionsBuilder {
 
-    fun currentOptionsJson(panic: Boolean = false): String {
+    fun currentOptionsJson(panic: Boolean = false, dataDir: String = ""): String {
         val settings = SettingsRepository.state.value
         val rules = RoutingRulesRepository.state.value
         val routingProfiles = RoutingProfileRepository.state.value
@@ -24,7 +24,7 @@ internal object BuildOptionsBuilder {
             .put("excludedDomains", rules.domains.outOfVpn.joinToString(","))
             .put("intoVpnDomains", rules.domains.intoVpn.joinToString(","))
             .put("blockedDomains", rules.domains.blocked.joinToString(","))
-            .put("intoVpnApps", AppRoutingRepository.engineIntoVpn(rules.mode).joinToString(","))
+            .put("intoVpnApps", AppRoutingRepository.engineIntoVpn(rules.mode, dataDir).joinToString(","))
             .put("blockedApps", AppRoutingRepository.engineBlocked(rules.mode).joinToString(","))
             // Honour the IPv6 toggle only when the underlying (non-VPN) network
             // actually routes IPv6. On carriers that advertise a v6 address but
@@ -85,7 +85,7 @@ internal object BuildOptionsBuilder {
 
     /** Build a sing-box config for the given profile using the live settings. */
     fun buildConfig(active: Profile, dataDir: String, panic: Boolean = false): String? {
-        val opts = currentOptionsJson(panic)
+        val opts = currentOptionsJson(panic, dataDir)
         return try {
             when {
                 active.entryJson.isNotBlank() ->
@@ -111,7 +111,7 @@ internal object BuildOptionsBuilder {
     fun buildConfigFromEntry(entryJson: String, dataDir: String, panic: Boolean = false): String? {
         if (entryJson.isBlank()) return null
         return try {
-            Mobile.buildSingBoxConfigFromEntryV2(entryJson, dataDir, currentOptionsJson(panic))
+            Mobile.buildSingBoxConfigFromEntryV2(entryJson, dataDir, currentOptionsJson(panic, dataDir))
         } catch (t: Throwable) {
             reportCertificatePinFailure(t)
             null

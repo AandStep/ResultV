@@ -212,7 +212,7 @@ class ResultVpnService : VpnService() {
      */
     private fun buildConfigFromActiveProfile(active: Profile): String? {
         warnAboutUnsupportedAwgKnobs(active)
-        if (!active.isAuto) {
+        if (!active.supportsFailover) {
             AutoSelection.reset()
             return buildConfigForReload(active)
         }
@@ -222,14 +222,16 @@ class ResultVpnService : VpnService() {
                 // Nothing reachable in the sweep. Fall back to the group head rather
                 // than refusing to connect: a probe that saw nothing is not proof
                 // the tunnel would not come up.
-                Log.w(TAG, "AUTO resolve returned no candidates — falling back to the group head")
+                Log.w(TAG, "AUTO/relay resolve returned no candidates — falling back to primary")
                 return buildConfigForReload(active)
             }
-            // rttMs is Go's "reachable but could not time it" sentinel (-1) when
-            // rttKnown is false; formatting it as a number here is exactly the bug
-            // this task fixes, so render a dash instead.
-            val rttText = if (member.rttKnown) "${member.rttMs} ms" else "—"
-            AppLog.info(getString(R.string.log_auto_selected, member.name, rttText))
+            if (active.isAuto) {
+                // rttMs is Go's "reachable but could not time it" sentinel (-1) when
+                // rttKnown is false; formatting it as a number here is exactly the bug
+                // this task fixes, so render a dash instead.
+                val rttText = if (member.rttKnown) "${member.rttMs} ms" else "—"
+                AppLog.info(getString(R.string.log_auto_selected, member.name, rttText))
+            }
         }
         return buildConfigForReload(active)
     }
@@ -259,7 +261,7 @@ class ResultVpnService : VpnService() {
      * deliberately overrides it.
      */
     private fun buildConfigForReload(active: Profile, panic: Boolean = VpnState.killSwitchEngaged.value): String? {
-        if (active.isAuto) {
+        if (active.supportsFailover) {
             AutoSelection.currentFor(active)?.let { member ->
                 return BuildOptionsBuilder.buildConfigFromEntry(member.entryJson, filesDir.absolutePath, panic)
             }
@@ -337,13 +339,13 @@ class ResultVpnService : VpnService() {
             }
             Log.e(TAG, "VPN startup failed", t)
             val msg = t.message ?: t.javaClass.simpleName
-            AutoSelection.recordOutcome(ok = false, reason = "connect_failed")
-            // AUTO: a dead member is a reason to move, not to stop — the group
-            // still has other members, and the one that just failed has already
-            // been penalised in the node stats, so it sinks on its own without a
-            // separate blacklist. advance() returns null once the ranked list is
-            // exhausted, which is a real connect failure.
-            val next = if (active.isAuto) AutoSelection.advance() else null
+            if (active.isAuto) {
+                AutoSelection.recordOutcome(ok = false, reason = "connect_failed")
+            }
+            // AUTO / dual-relay: a dead member is a reason to move, not to stop —
+            // the group/pair still has another endpoint. advance() returns null once
+            // the ranked list is exhausted, which is a real connect failure.
+            val next = if (active.supportsFailover) AutoSelection.advance() else null
             if (next != null) {
                 AppLog.warning(getString(R.string.log_auto_failover, next.name))
                 worker.execute {

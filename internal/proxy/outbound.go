@@ -829,12 +829,13 @@ func hysteriaPortSpecs(extra map[string]interface{}) []string {
 	return strings.Split(raw, ",")
 }
 
-const minHysteria2HopInterval = 5 * time.Second
+const minHysteria2HopInterval = 30 * time.Second
 
 // Xray expresses a random interval as a range in seconds, while sing-box
-// expects separate minimum and maximum durations. sing-quic enforces a 5 s
-// minimum on hop_interval (hysteria/hop.go); clamping sub-5 s values avoids
-// failing every dial on third-party links that specify e.g. hop-interval=3.
+// expects separate minimum and maximum durations. Enforce a 30 s floor
+// (matching sing-quic's defaultHopInterval): sub-30 s hopping (e.g. 5 s)
+// triggers constant QUIC path migrations and NAT/conntrack churn, causing
+// Discord UDP voice dropouts and false kill-switch trips.
 func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, string) {
 	raw := firstNonEmpty(
 		getStringField(extra, "hop_interval", ""),
@@ -851,7 +852,7 @@ func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, strin
 	}
 	if !ranged && rawMax == "" {
 		if minDur < minHysteria2HopInterval {
-			return "5s", ""
+			return "30s", ""
 		}
 		return interval, ""
 	}
@@ -864,7 +865,7 @@ func hysteria2HopIntervalsFromExtra(extra map[string]interface{}) (string, strin
 		return "", ""
 	}
 	if minDur < minHysteria2HopInterval {
-		interval = "5s"
+		interval = "30s"
 		minDur = minHysteria2HopInterval
 	}
 	if maxDur < minDur {

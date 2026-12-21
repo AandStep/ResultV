@@ -316,8 +316,8 @@ func TestParseSubscriptionJSON_Hysteria2XrayAllowInsecureAndPin(t *testing.T) {
 		t.Fatalf("pinnedPeerCertSha256 = %v", ex["pinnedPeerCertSha256"])
 	}
 	out := buildProxyOutbound(ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra})
-	if out.HopInterval != "5s" || out.HopIntervalMax != "8s" {
-		t.Fatalf("HopInterval/Max = %q/%q, want 5s/8s (clamped from 3-8)", out.HopInterval, out.HopIntervalMax)
+	if out.HopInterval != "30s" || out.HopIntervalMax != "30s" {
+		t.Fatalf("HopInterval/Max = %q/%q, want 30s/30s (clamped from 3-8)", out.HopInterval, out.HopIntervalMax)
 	}
 	assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{
 		Proxy: ProxyConfig{IP: e.IP, Port: e.Port, Type: e.Type, Password: e.Password, Extra: e.Extra},
@@ -369,8 +369,8 @@ func TestParseSubscriptionJSON_SingBoxHysteria2(t *testing.T) {
 	if out.UpMbps != 50 || out.DownMbps != 200 {
 		t.Fatalf("UpMbps/DownMbps = %d/%d", out.UpMbps, out.DownMbps)
 	}
-	if out.HopInterval != "5s" || out.HopIntervalMax != "12s" {
-		t.Fatalf("HopInterval/Max = %q/%q, want 5s/12s", out.HopInterval, out.HopIntervalMax)
+	if out.HopInterval != "30s" || out.HopIntervalMax != "30s" {
+		t.Fatalf("HopInterval/Max = %q/%q, want 30s/30s", out.HopInterval, out.HopIntervalMax)
 	}
 	if out.Obfs == nil || out.Obfs.Type != "gecko" || out.Obfs.Password != "gecko-secret" || out.Obfs.MinPacketSize != 600 || out.Obfs.MaxPacketSize != 1100 {
 		t.Fatalf("Obfs = %+v", out.Obfs)
