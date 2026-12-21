@@ -136,6 +136,12 @@ type App struct {
 	autoCandidatesMu sync.Mutex
 	autoCandidates   map[string][]config.ProxyEntry
 
+	// Per-entry relay failover ping cache (dual-relay cascade servers that do
+	// not use AUTO groups).
+	relayCacheMu      sync.Mutex
+	relayCache        map[string]relayPairCacheEntry
+	relayPingOverride func(ep config.ProxyEntry, opts proxy.PingOptions) proxy.PingResultDTO
+
 	// How many consecutive mid-session evaluations have agreed that a rival
 	// beats the node in use (see autoRecheckOnce). No mutex: the only writer
 	// and reader is runAutoRecheckLoop's single goroutine, ticking every
@@ -1508,21 +1514,39 @@ func pingOptionsFromSettings(s config.AppSettings) proxy.PingOptions {
 }
 
 func (a *App) PingProxy(id string, ip string, port int, proxyType string) proxy.PingResultDTO {
-	if a.proxy == nil {
+	if a.proxy == nil && a.relayPingOverride == nil {
 		return proxy.PingResultDTO{}
 	}
 	var (
-		opts proxy.PingOptions
-		node proxy.ProxyConfig
+		opts  proxy.PingOptions
+		node  proxy.ProxyConfig
+		entry config.ProxyEntry
+		found bool
 	)
 	if a.config != nil {
 		cfg := a.config.GetConfig()
 		opts = pingOptionsFromSettings(cfg.Settings)
 		// Copy the entry out immediately: GetConfig hands back shared slices
 		// and holding one past this call is not safe.
-		node, _ = nodeByID(cfg.Proxies, id)
+		for i := range cfg.Proxies {
+			if cfg.Proxies[i].ID == strings.TrimSpace(id) {
+				entry = cfg.Proxies[i]
+				node = proxy.PingConfigFromEntry(entry)
+				found = true
+				break
+			}
+		}
 	} else {
 		opts = pingOptionsFromSettings(config.AppSettings{})
+	}
+	if found {
+		if endpoints := proxy.RelayEntriesFromEntry(entry); len(endpoints) >= 2 {
+			res, _ := a.pingRelayPair(entry.ID, endpoints, opts)
+			return res
+		}
+	}
+	if a.proxy == nil {
+		return proxy.PingResultDTO{}
 	}
 	return a.proxy.Ping(ip, port, proxyType, node, opts)
 }
@@ -2644,6 +2668,18 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 		memberGroup := make(map[string]string, len(entries)-len(indv))
 		grouped := make([]config.ProxyEntry, 0, len(entries)-len(indv))
 		for _, g := range groups {
+			// Derived from the group name, not from its position: a provider
+			// reordering its sections must not shuffle head IDs, which the
+			// frontend uses for favourites and last-selected.
+			autoID := fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(subURL+"auto:"+g.Name)))
+			if proxy.IsRelayFailoverGroup(g) {
+				for i := range g.Members {
+					memberGroup[g.Members[i].ID] = g.Name
+				}
+				headByGroup[g.Name] = proxy.BuildRelayPairEntry(g, autoID, subURL, providerName)
+				continue
+			}
+
 			// Rename auto members to "<flag> TYPE #N" labels. N restarts in
 			// every group: the numbers are per-pool labels, and members are
 			// hidden behind their head anyway.
@@ -2661,10 +2697,6 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 			}
 
 			membersJSON, _ := json.Marshal(map[string]interface{}{"members": memberIDs})
-			// Derived from the group name, not from its position: a provider
-			// reordering its sections must not shuffle head IDs, which the
-			// frontend uses for favourites and last-selected.
-			autoID := fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(subURL+"auto:"+g.Name)))
 			headByGroup[g.Name] = config.ProxyEntry{
 				ID:              autoID,
 				Name:            g.Name,
@@ -3713,6 +3745,9 @@ func (a *App) resolveAutoCandidatesWithDiag(proxyID string) ([]config.ProxyEntry
 		return nil, noDiag, nil
 	}
 	if !strings.EqualFold(head.Type, "AUTO") {
+		if relayCandidates := a.resolveRelayPairCandidates(*head); len(relayCandidates) > 0 {
+			return relayCandidates, noDiag, head
+		}
 		return []config.ProxyEntry{*head}, noDiag, head
 	}
 
@@ -4051,7 +4086,11 @@ func (a *App) connectCandidates(proxyID string, isAuto bool, candidates []config
 	for i, candidate := range candidates {
 		if i > 0 {
 			if a.log != nil {
-				a.log.Info(fmt.Sprintf("[%s] AUTO: узел не поднялся, пробуем следующий — %s", origin, proxyLogLabel(candidate)))
+				if isAuto {
+					a.log.Info(fmt.Sprintf("[%s] AUTO: узел не поднялся, пробуем следующий — %s", origin, proxyLogLabel(candidate)))
+				} else {
+					a.log.Info(fmt.Sprintf("[%s] Основной релей не поднялся, пробуем резервный — %s", origin, proxyLogLabel(candidate)))
+				}
 			}
 			// Tear down only the engine here, NOT a.Disconnect(): that also
 			// disables the kill switch (app.go's Disconnect, ~line 733-736),

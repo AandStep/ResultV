@@ -54,6 +54,42 @@ func TestBuildProxyOutbound_Hysteria2DefaultQUICLivenessTimeouts(t *testing.T) {
 	}
 }
 
+func TestBuildProxyOutbound_Hysteria2ObfsHonorsIdleTimeout(t *testing.T) {
+	// With ChromeParrot enabled, quic-go overrides even a correctly decoded
+	// idle_timeout with 30s. Two 12s health checks can fail before redial.
+	for _, tc := range []struct {
+		name        string
+		extra       string
+		wantDisable bool
+		wantIdle    time.Duration
+	}{
+		{"salamander", `{"obfs_type":"salamander","obfs_password":"pw"}`, true, 15 * time.Second},
+		{"custom timeout", `{"obfs_type":"salamander","obfs_password":"pw","idle_timeout":"9s"}`, true, 9 * time.Second},
+		{"gecko", `{"obfs_type":"gecko","obfs_password":"pw"}`, true, 15 * time.Second},
+		{"plain", `{}`, false, 15 * time.Second},
+		{"missing password", `{"obfs_type":"salamander"}`, false, 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := buildProxyOutbound(ProxyConfig{
+				Type: "hysteria2", IP: "203.0.113.10", Port: 24000,
+				Password: "secret", Extra: json.RawMessage(tc.extra),
+			})
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var opts option.Hysteria2OutboundOptions
+			if err := sbjson.Unmarshal(raw, &opts); err != nil {
+				t.Fatal(err)
+			}
+			if opts.DisableChromeParrot != tc.wantDisable || opts.IdleTimeout.Build() != tc.wantIdle {
+				t.Fatalf("disable_chrome_parrot=%t idle_timeout=%v, want %t and %v",
+					opts.DisableChromeParrot, opts.IdleTimeout.Build(), tc.wantDisable, tc.wantIdle)
+			}
+		})
+	}
+}
+
 func TestBuildProxyOutbound_Hysteria2ExtraOverridesAndGuardsInvalidDurations(t *testing.T) {
 	custom := buildProxyOutbound(ProxyConfig{
 		Type:     "HYSTERIA2",

@@ -290,10 +290,21 @@ func TestDefaultPublicSourceTemplatesRU(t *testing.T) {
 			t.Errorf("ru sources must not include citizenlab test-lists, got %q", s)
 		}
 	}
+	// UA uses the exact same curated RU lists (e.g. Crimea/Donbas ISPs that
+	// GeoIP-resolve as UA while sitting behind RU censorship).
+	uaSources := defaultPublicSourceTemplates("UA")
+	if len(uaSources) != len(sources) {
+		t.Fatalf("ua sources length %d != ru sources length %d", len(uaSources), len(sources))
+	}
+	for i := range sources {
+		if uaSources[i] != sources[i] {
+			t.Errorf("ua source[%d] = %q, want %q", i, uaSources[i], sources[i])
+		}
+	}
 	// Other countries have no registry source of their own — citizenlab stays
-	// their only input, so dropping it for RU must not touch them.
+	// their only input, so dropping it for RU/UA must not touch them.
 	if got := defaultPublicSourceTemplates("de"); len(got) != 2 {
-		t.Errorf("non-ru countries keep citizenlab only, got %v", got)
+		t.Errorf("non-ru/ua countries keep citizenlab only, got %v", got)
 	}
 }
 

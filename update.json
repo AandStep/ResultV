@@ -1,19 +1,24 @@
 {
-  "version": "3.8.1",
+  "version": "3.8.2",
   "releaseTitle": {
-    "ru": "Улучшены разбор серверов и автоматический пинг",
-    "en": "Improved server parsing and automatic ping"
+    "ru": "Быстрый выбор каскадных релеев и стабильность Hysteria2",
+    "en": "Faster cascade relay failover and Hysteria2 stability"
   },
   "releaseNotes": [
     {
       "type": "improve",
-      "ru": "Улучшен разбор серверов в подписках. ResultV распознаёт компактный формат VLESS, сохраняет настройки XHTTP, порядок серверов и флаги групп «Авто».",
-      "en": "Improved subscription parsing. ResultV recognizes compact VLESS configurations and preserves XHTTP settings, server order and flags for Auto groups."
+      "ru": "Двойные каскадные релеи больше не отображаются как автогруппы: пинг измеряется параллельно по обоим релеям, подключение происходит без лишнего ожидания, а при сбое одного релея автоматически используется резервный.",
+      "en": "Dual-relay cascade profiles are no longer treated as Auto groups: both relays are pinged in parallel, connections start without extra probing delay, and failover to the backup relay happens automatically."
     },
     {
-      "type": "improve",
-      "ru": "Автоматический пинг и автовыбор сервера теперь учитывают задержку по всему маршруту через каскад.",
-      "en": "Automatic ping and server selection now account for latency along the entire cascade route."
+      "type": "fix",
+      "ru": "Повышена стабильность Hysteria2 при смене портов: увеличен минимальный интервал прыжков и устранена потеря первых ответных пакетов при переключении сокета.",
+      "en": "Improved Hysteria2 port-hopping stability by raising the minimum hop interval and eliminating early response packet loss during socket switches."
+    },
+    {
+      "type": "fix",
+      "ru": "Локальные, приватные и Teredo-адреса в режиме Smart теперь сразу идут напрямую, без лишних ошибок EOF и ложного отключения Adaptive Smart.",
+      "en": "Local, private, and Teredo addresses in Smart mode now go direct immediately without spurious EOF errors or false Adaptive Smart cooldowns."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",

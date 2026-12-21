@@ -174,7 +174,7 @@ func (b *AccessIssuer) jsonEntry(configs []json.RawMessage, lease accessLease) (
 		}
 	}
 	entry["outbounds"] = outbounds
-	entry["remarks"] = AccessName
+	entry["remarks"] = b.name()
 	return json.Marshal(entry)
 }
 
