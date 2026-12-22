@@ -43,7 +43,12 @@ const autoProbeMaxConcurrency = 64
 // autoProbeResolveTimeout bounds one hostname lookup during a sweep. Past this
 // the node is probed by name and the dialer's own resolver gets a turn — losing
 // a node to a single slow lookup would be worse than an unmeasured one.
-const autoProbeResolveTimeout = 3 * time.Second
+const autoProbeResolveTimeout = 1500 * time.Millisecond
+
+// autoProbeTLSTimeout bounds a single TLS handshake in DepthFull. Healthy
+// nodes complete TLS in 50–400ms; waiting 4s per attempt meant an SNI-dropped
+// shortlist member stalled Phase 2 for 8s (2 consecutive timeouts).
+const autoProbeTLSTimeout = 1800 * time.Millisecond
 
 // autoProbeLookupIPAddr is the raw DNS lookup autoProbeResolveHost wraps.
 // Declared as a var (separately from autoProbeResolveHost itself) so tests
@@ -339,7 +344,21 @@ func probeAutoNodesResolved(ctx context.Context, nodes []config.ProxyEntry, dept
 	return probeNodesWithPrior(ctx, nodes, depth, resolved, nil)
 }
 
+// autoProbeBudget bounds how long a sweep phase waits for stragglers (dead or
+// blackholed nodes) once enough healthy nodes have already answered.
+// Zero values disable the corresponding cutoff (preserving full-wait semantics
+// for direct ProbeAutoNodes callers).
+type autoProbeBudget struct {
+	minOK       int
+	graceWindow time.Duration
+	hardTimeout time.Duration
+}
+
 func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth, resolved map[string]string, prior map[string]AutoProbeResult) []AutoProbeResult {
+	return probeNodesWithBudget(ctx, nodes, depth, resolved, prior, autoProbeBudget{})
+}
+
+func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth, resolved map[string]string, prior map[string]AutoProbeResult, budget autoProbeBudget) []AutoProbeResult {
 	targets := make([]config.ProxyEntry, 0, len(nodes))
 	for _, n := range nodes {
 		if isProbeableNode(n) {
@@ -354,7 +373,15 @@ func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth A
 		resolved = resolveProbeHosts(ctx, targets)
 	}
 
-	out := make([]AutoProbeResult, len(targets))
+	phaseCtx, phaseCancel := context.WithCancel(ctx)
+	defer phaseCancel()
+
+	type indexedResult struct {
+		idx int
+		res AutoProbeResult
+	}
+	results := make(chan indexedResult, len(targets))
+
 	var next int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -371,8 +398,9 @@ func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth A
 			next++
 			mu.Unlock()
 
-			if ctx.Err() != nil {
-				return
+			if phaseCtx.Err() != nil {
+				results <- indexedResult{idx: i}
+				continue
 			}
 			dialHost := strings.TrimSpace(targets[i].IP)
 			if ip, ok := resolved[probeHostKey(dialHost)]; ok {
@@ -383,7 +411,7 @@ func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth A
 				// Keep its latency in phase two instead of timing the ingress.
 				key := AutoNodeKey(targets[i])
 				if r, ok := prior[key]; ok {
-					out[i] = r
+					results <- indexedResult{idx: i, res: r}
 					continue
 				}
 				node := PingConfigFromEntry(targets[i])
@@ -396,11 +424,24 @@ func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth A
 						bind = ip.String()
 					}
 				}
-				r := measureCascade(ctx, node, bind, 3*time.Second)
-				out[i] = AutoProbeResult{Key: key, RTTms: r.LatencyMs, OK: r.Reachable, Stage: r.CheckType, Reason: r.Reason}
+				r := measureCascade(phaseCtx, node, bind, 3*time.Second)
+				results <- indexedResult{
+					idx: i,
+					res: AutoProbeResult{Key: key, RTTms: r.LatencyMs, OK: r.Reachable, Stage: r.CheckType, Reason: r.Reason},
+				}
 				continue
 			}
-			out[i] = probeOne(targets[i], depth, dialHost)
+			var priorRes *AutoProbeResult
+			if prior != nil {
+				if r, ok := prior[AutoNodeKey(targets[i])]; ok {
+					rc := r
+					priorRes = &rc
+				}
+			}
+			results <- indexedResult{
+				idx: i,
+				res: probeOneWithPrior(phaseCtx, targets[i], depth, dialHost, priorRes),
+			}
 		}
 	}
 
@@ -412,8 +453,83 @@ func probeNodesWithPrior(ctx context.Context, nodes []config.ProxyEntry, depth A
 	for i := 0; i < pool; i++ {
 		go worker()
 	}
-	wg.Wait()
 
+	// Fast path: no cutoff configured — wait for every worker to finish,
+	// preserving exact historical ProbeAutoNodes semantics.
+	if budget.minOK <= 0 && budget.hardTimeout <= 0 {
+		wg.Wait()
+		close(results)
+		out := make([]AutoProbeResult, len(targets))
+		for item := range results {
+			out[item.idx] = item.res
+		}
+		return out
+	}
+
+	out := make([]AutoProbeResult, len(targets))
+	var hardC <-chan time.Time
+	var hardTimer *time.Timer
+	if budget.hardTimeout > 0 {
+		hardTimer = time.NewTimer(budget.hardTimeout)
+		defer hardTimer.Stop()
+		hardC = hardTimer.C
+	}
+
+	var graceC <-chan time.Time
+	var graceTimer *time.Timer
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	received := 0
+	okCount := 0
+	for received < len(targets) {
+		select {
+		case item := <-results:
+			out[item.idx] = item.res
+			received++
+			if item.res.OK {
+				okCount++
+				if graceTimer == nil && budget.minOK > 0 && okCount >= budget.minOK && budget.graceWindow > 0 {
+					graceTimer = time.NewTimer(budget.graceWindow)
+					graceC = graceTimer.C
+				}
+			}
+		case <-graceC:
+			phaseCancel()
+			// Drain any results that already arrived in the buffer.
+			for {
+				select {
+				case item := <-results:
+					out[item.idx] = item.res
+				default:
+					return out
+				}
+			}
+		case <-hardC:
+			phaseCancel()
+			for {
+				select {
+				case item := <-results:
+					out[item.idx] = item.res
+				default:
+					return out
+				}
+			}
+		case <-ctx.Done():
+			phaseCancel()
+			for {
+				select {
+				case item := <-results:
+					out[item.idx] = item.res
+				default:
+					return out
+				}
+			}
+		}
+	}
 	return out
 }
 
@@ -526,7 +642,7 @@ const autoProbeSamples = 3
 // present a certificate that does not match the dialed IP.
 var autoTLSProbe = func(host string, port int, sni string, alpn []string) (int64, bool, string) {
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-	dialer := autoProbeDialer(4*time.Second, host)
+	dialer := autoProbeDialer(autoProbeTLSTimeout, host)
 	start := time.Now()
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
 		ServerName:         sni,
@@ -662,7 +778,24 @@ func medianAndJitter(v []int64) (median, jitter int64) {
 // key hashes e.IP) and for TLS parameters (the SNI must remain the hostname, or
 // the TLS stage stops seeing the SNI-based blocking it exists to detect).
 func probeOne(e config.ProxyEntry, depth AutoProbeDepth, dialHost string) AutoProbeResult {
+	return probeOneWithPrior(context.Background(), e, depth, dialHost, nil)
+}
+
+func probeOneWithPrior(ctx context.Context, e config.ProxyEntry, depth AutoProbeDepth, dialHost string, prior *AutoProbeResult) AutoProbeResult {
 	res := AutoProbeResult{Key: AutoNodeKey(e)}
+
+	if depth == DepthFull && prior != nil && prior.OK {
+		// Phase 1 already confirmed the transport (TCP/QUIC/UDP). Non-TLS nodes
+		// (Hysteria2, WireGuard, plain SS) have no additional TLS stage to run,
+		// so reuse their Phase 1 measurement directly. TLS nodes skip the
+		// redundant transport probe and go straight to the TLS handshake samples.
+		sni, alpn, wantTLS := autoProbeTLSParams(e)
+		if !wantTLS {
+			return *prior
+		}
+		res = *prior
+		return probeTLSStage(ctx, res, dialHost, e.Port, sni, alpn)
+	}
 
 	rtt, ok, stage, reason := probeTransport(e, dialHost)
 	res.RTTms, res.OK, res.Stage, res.Reason = rtt, ok, stage, reason
@@ -675,6 +808,10 @@ func probeOne(e config.ProxyEntry, depth AutoProbeDepth, dialHost string) AutoPr
 		return res
 	}
 
+	return probeTLSStage(ctx, res, dialHost, e.Port, sni, alpn)
+}
+
+func probeTLSStage(ctx context.Context, res AutoProbeResult, dialHost string, port int, sni string, alpn []string) AutoProbeResult {
 	// A live TCP handshake with a dead TLS handshake is the DPI signature a
 	// bare SYN probe cannot see, so a failing TLS stage does fail the node —
 	// but only when the MAJORITY of samples fail, not the first one.
@@ -692,7 +829,13 @@ func probeOne(e config.ProxyEntry, depth AutoProbeDepth, dialHost string) AutoPr
 	samples := make([]int64, 0, autoProbeSamples)
 	var lost int
 	for i := 0; i < autoProbeSamples; i++ {
-		lat, tlsOK, tlsReason := autoTLSProbe(dialHost, e.Port, sni, alpn)
+		if ctx.Err() != nil {
+			if len(samples) > 0 {
+				break
+			}
+			return AutoProbeResult{}
+		}
+		lat, tlsOK, tlsReason := autoTLSProbe(dialHost, port, sni, alpn)
 		if !tlsOK {
 			lost++
 			if lost > autoProbeSamples/2 {
@@ -701,6 +844,9 @@ func probeOne(e config.ProxyEntry, depth AutoProbeDepth, dialHost string) AutoPr
 			continue
 		}
 		samples = append(samples, lat)
+	}
+	if len(samples) == 0 {
+		return AutoProbeResult{Key: res.Key, OK: false, Stage: "tls", Reason: "timeout"}
 	}
 
 	res.RTTms, res.JitterMs = medianAndJitter(samples)

@@ -18,13 +18,13 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
 import { useAppConfig } from "../hooks/useAppConfig";
-import { useLogContext } from "./LogContext";
+import { useLogActions } from "./LogContext";
 import wailsAPI from "../utils/wailsAPI";
 
 const ConfigContext = createContext();
 
 export const ConfigProvider = ({ children }) => {
-    const { addLog } = useLogContext();
+    const { addLog } = useLogActions();
     const config = useAppConfig(addLog);
     const [activeTab, setActiveTab] = useState("home");
     /*

@@ -147,6 +147,41 @@ export const useDaemonPing = (proxies, isConfigLoaded) => {
             }
         });
 
+        // Batch per-node ping completions to avoid triggering 3 full React
+        // renders per server during large subscription sweeps.
+        let pendingPings = {};
+        let completedIds = [];
+        let flushTimer = null;
+
+        const flushBatch = () => {
+            flushTimer = null;
+            const batchPings = pendingPings;
+            const batchIds = completedIds;
+            pendingPings = {};
+            completedIds = [];
+            if (batchIds.length === 0) return;
+
+            setPings((prev) => ({ ...prev, ...batchPings }));
+            setPendingPingIds((prev) => {
+                const n = new Set(prev);
+                for (const id of batchIds) n.delete(id);
+                return n;
+            });
+            if (userInitiated) {
+                setManualPendingIds((prev) => {
+                    const n = new Set(prev);
+                    for (const id of batchIds) n.delete(id);
+                    return n;
+                });
+            }
+        };
+
+        const scheduleFlush = () => {
+            if (flushTimer === null) {
+                flushTimer = window.setTimeout(flushBatch, 120);
+            }
+        };
+
         try {
             // Bounded worker pool: probes are network-bound, so running them in
             // parallel (instead of one-at-a-time) cuts the sweep from
@@ -172,20 +207,9 @@ export const useDaemonPing = (proxies, isConfigLoaded) => {
                         value = "Error";
                     }
 
-                    setPings((prev) => ({ ...prev, [p.id]: value }));
-
-                    setPendingPingIds((prev) => {
-                        const n = new Set(prev);
-                        n.delete(sid);
-                        return n;
-                    });
-                    if (userInitiated) {
-                        setManualPendingIds((prev) => {
-                            const n = new Set(prev);
-                            n.delete(sid);
-                            return n;
-                        });
-                    }
+                    pendingPings[p.id] = value;
+                    completedIds.push(sid);
+                    scheduleFlush();
                 }
             };
 
@@ -194,6 +218,11 @@ export const useDaemonPing = (proxies, isConfigLoaded) => {
                 Array.from({ length: poolSize }, () => worker()),
             );
         } finally {
+            if (flushTimer !== null) {
+                window.clearTimeout(flushTimer);
+                flushTimer = null;
+            }
+            flushBatch();
             activeRunsRef.current = Math.max(0, activeRunsRef.current - 1);
             if (activeRunsRef.current === 0) {
                 setIsPinging(false);

@@ -1,24 +1,29 @@
 {
-  "version": "3.8.2",
+  "version": "3.8.3",
   "releaseTitle": {
-    "ru": "Быстрый выбор каскадных релеев и стабильность Hysteria2",
-    "en": "Faster cascade relay failover and Hysteria2 stability"
+    "ru": "Меньше потребление памяти, быстрый AUTO и исправления стабильности",
+    "en": "Lower memory usage, faster AUTO selection, and stability fixes"
   },
   "releaseNotes": [
     {
       "type": "improve",
-      "ru": "Двойные каскадные релеи больше не отображаются как автогруппы: пинг измеряется параллельно по обоим релеям, подключение происходит без лишнего ожидания, а при сбое одного релея автоматически используется резервный.",
-      "en": "Dual-relay cascade profiles are no longer treated as Auto groups: both relays are pinged in parallel, connections start without extra probing delay, and failover to the backup relay happens automatically."
+      "ru": "Снижено потребление памяти и нагрузка на интерфейс: Go-рантайм ограничен по памяти и сбрасывает лишнее при сворачивании в трей и отключении, отключён GPU-рендер WebView2, а обновления трафика и логов больше не вызывают лишних перерисовок.",
+      "en": "Reduced memory usage and UI overhead: Go runtime memory is capped and trimmed when minimizing to tray or disconnecting, WebView2 GPU rendering is disabled, and traffic/log updates no longer trigger unnecessary re-renders."
+    },
+    {
+      "type": "improve",
+      "ru": "Ускорен автовыбор сервера (AUTO): рейтинг прогревается в фоне при запуске, обновлении подписки и смене сети, кэш отдаёт результат мгновенно с фоновым обновлением, а медленные и недоступные узлы больше не задерживают подключение.",
+      "en": "Faster AUTO server selection: rankings warm up in the background on startup, subscription refresh, and network changes, stale-while-revalidate caching responds immediately, and slow or unreachable nodes no longer delay connection."
     },
     {
       "type": "fix",
-      "ru": "Повышена стабильность Hysteria2 при смене портов: увеличен минимальный интервал прыжков и устранена потеря первых ответных пакетов при переключении сокета.",
-      "en": "Improved Hysteria2 port-hopping stability by raising the minimum hop interval and eliminating early response packet loss during socket switches."
+      "ru": "Устранены зависания интерфейса при отключении и сворачивании/разворачивании окна Windows, а выбор файлов при импорте профилей и резервных копий переведён на нативный диалог системы.",
+      "en": "Fixed UI freezes during disconnect and Windows taskbar restore, and switched profile and backup file selection to the native OS file dialog."
     },
     {
       "type": "fix",
-      "ru": "Локальные, приватные и Teredo-адреса в режиме Smart теперь сразу идут напрямую, без лишних ошибок EOF и ложного отключения Adaptive Smart.",
-      "en": "Local, private, and Teredo addresses in Smart mode now go direct immediately without spurious EOF errors or false Adaptive Smart cooldowns."
+      "ru": "Улучшена совместимость на Linux (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): по умолчанию отключён DMA-BUF рендерер WebKitGTK и добавлена поддержка пакета libgtk-3-0t64.",
+      "en": "Improved Linux compatibility (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): WebKitGTK DMA-BUF renderer is disabled by default and libgtk-3-0t64 packaging dependency is supported."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",

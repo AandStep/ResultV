@@ -28,13 +28,6 @@ function hasRelayEndpoints(proxy) {
     return Array.isArray(extra?.relay_endpoints) && extra.relay_endpoints.length > 1;
 }
 
-// Shown once per app launch. Deliberately a module variable rather than a
-// setting: "once per launch" literally means it should reset on restart, and
-// the running status label already carries the information on every later
-// connect — this toast only explains WHY the wait is long, which is worth
-// saying once.
-let autoResolveHintShown = false;
-
 export const useDaemonControl = (
     isConnected,
     setIsConnected,
@@ -382,16 +375,6 @@ export const useDaemonControl = (
                 }
 
                 let candidates;
-                if (isAuto && !autoResolveHintShown) {
-                    autoResolveHintShown = true;
-                    showToast({
-                        variant: "info",
-                        message: t("toast.autoResolveHint"),
-                        // Longer than the default: this sentence takes more
-                        // than four seconds to read.
-                        duration: 6000,
-                    });
-                }
                 // Scoped narrowly around the one await: this function and
                 // selectAndConnect have no outer finally, they reset their
                 // flags twice over (tail of try, and catch). Joining that
@@ -707,16 +690,6 @@ export const useDaemonControl = (
                 }
 
                 let candidates;
-                if (isAuto && !autoResolveHintShown) {
-                    autoResolveHintShown = true;
-                    showToast({
-                        variant: "info",
-                        message: t("toast.autoResolveHint"),
-                        // Longer than the default: this sentence takes more
-                        // than four seconds to read.
-                        duration: 6000,
-                    });
-                }
                 // Scoped narrowly around the one await: this function and
                 // toggleConnection have no outer finally, they reset their
                 // flags twice over (tail of try, and catch). Joining that

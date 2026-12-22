@@ -24,7 +24,7 @@
  * только вид.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfigContext } from "../../context/ConfigContext";
 import { encryptWithPassword, decryptWithPassword } from "../../utils/crypto";
@@ -350,21 +350,27 @@ export default function SettingsScreen() {
   };
 
   /*
-   * Файл выбирается скрытым `input`, который живёт ровно один выбор: держать
-   * его в разметке страницы незачем — кнопка импорта и есть его вид.
+   * Выбор файла идёт через нативный диалог Wails (Go): программный клик по
+   * скрытому <input type="file"> внутри WebView2 на Windows может молчать при
+   * запуске от администратора или ронять старый WebView2 Runtime.
    */
-  const pickFile = () => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".json";
-    input.onchange = () => {
-      const file = input.files?.[0];
+  const pickingBackupRef = useRef(false);
+  const pickFile = async () => {
+    if (pickingBackupRef.current) return;
+    pickingBackupRef.current = true;
+    try {
+      const file = await wailsAPI.pickTextFile(
+        "backup",
+        t("settings.export_import.import_btn"),
+      );
       if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (event) => readBackup(event.target.result);
-      reader.readAsText(file, "UTF-8");
-    };
-    input.click();
+      await readBackup(String(file.content || ""));
+    } catch (err) {
+      console.error("Failed to pick backup file:", err);
+      notify(t("settings.notify.read_error"), true);
+    } finally {
+      pickingBackupRef.current = false;
+    }
   };
 
   /* Форматов три: зашифрованный, голый объект конфига и самый старый —

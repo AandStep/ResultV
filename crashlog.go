@@ -42,14 +42,29 @@ func startCrashLog() {
 // recordExit writes lifecycle events to the same file as fatal runtime output.
 // The in-app log is lost when the process exits.
 func recordExit(reason string) {
-	if runtime.GOOS != "darwin" {
+	dir := filepath.Join(system.UserDataDir(), "diag")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	path := filepath.Join(system.UserDataDir(), "diag", "crash.log")
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	path := filepath.Join(dir, "crash.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "=== exit %s pid %d %s ===\n", time.Now().Format("2006-01-02 15:04:05"), os.Getpid(), reason)
+}
+
+// dumpAllGoroutines saves a full goroutine stack trace to diag/<tag>-<ts>.txt
+// so hangs (shutdown timeout, stuck WebView2 restore) leave actionable evidence
+// even when no Go panic occurred.
+func dumpAllGoroutines(tag string) {
+	dir := filepath.Join(system.UserDataDir(), "diag")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	buf := make([]byte, 1<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	name := fmt.Sprintf("%s-%s.txt", tag, time.Now().Format("20060102-150405"))
+	_ = os.WriteFile(filepath.Join(dir, name), buf, 0o600)
 }

@@ -749,10 +749,10 @@ func TestRankAutoCandidates_ConcurrentCallersShareOneSweep(t *testing.T) {
 		}
 	}
 
-	// Один свип трогает транспорт каждого узла дважды: широкая фаза 1 и фаза 2,
-	// которая перед TLS повторяет транспортную пробу (см. probeOne). Итого
-	// 2*len(nodes) на всех четверых — без singleflight было бы вчетверо больше.
-	wantProbes := int32(2 * len(nodes))
+	// Один свип трогает транспорт каждого узла ровно один раз — в широкой
+	// фазе 1 (фаза 2 переиспользует подтверждённый транспорт и идёт сразу в
+	// TLS). Итого len(nodes) на всех четверых — без singleflight было бы вчетверо больше.
+	wantProbes := int32(len(nodes))
 	if got := atomic.LoadInt32(&probes); got != wantProbes {
 		t.Fatalf("ожидали %d проб на один общий свип, получили %d", wantProbes, got)
 	}

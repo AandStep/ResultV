@@ -15,23 +15,44 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import React, { createContext, useContext } from "react";
+import React, { createContext, useContext, useMemo } from "react";
 import { useLogs } from "../hooks/useLogs";
 
-const LogContext = createContext();
+const LogStateContext = createContext();
+const LogActionsContext = createContext();
 
 export const LogProvider = ({ children }) => {
     const { logs, backendLogs, addLog, clearLogs } = useLogs();
 
+    // Stable actions context so ConfigProvider and ConnectionProvider can call
+    // addLog without re-rendering the entire app on every incoming backend log.
+    const actionsValue = useMemo(
+        () => ({ addLog, clearLogs }),
+        [addLog, clearLogs],
+    );
+
+    const stateValue = useMemo(
+        () => ({ logs, backendLogs, addLog, clearLogs }),
+        [logs, backendLogs, addLog, clearLogs],
+    );
+
     return (
-        <LogContext.Provider value={{ logs, backendLogs, addLog, clearLogs }}>
-            {children}
-        </LogContext.Provider>
+        <LogActionsContext.Provider value={actionsValue}>
+            <LogStateContext.Provider value={stateValue}>
+                {children}
+            </LogStateContext.Provider>
+        </LogActionsContext.Provider>
     );
 };
 
+export const useLogActions = () => {
+    const context = useContext(LogActionsContext);
+    if (!context) throw new Error("useLogActions must be used within LogProvider");
+    return context;
+};
+
 export const useLogContext = () => {
-    const context = useContext(LogContext);
+    const context = useContext(LogStateContext);
     if (!context) throw new Error("useLogContext must be used within LogProvider");
     return context;
 };

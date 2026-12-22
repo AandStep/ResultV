@@ -26,7 +26,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BrowserOpenURL } from "../../../wailsjs/runtime/runtime";
 import { useConfigContext } from "../../context/ConfigContext";
-import { useConnectionContext } from "../../context/ConnectionContext";
+import { useConnectionContext, useTrafficContext } from "../../context/ConnectionContext";
 import { FlagIcon } from "../../components/ui/FlagIcon";
 import {
   countryFromProxyName,
@@ -147,9 +147,6 @@ export default function HomeScreen() {
     isDisconnecting,
     failedProxy,
     activeProxy,
-    stats,
-    speedHistory,
-    uptime,
     pings,
     refreshPings,
     isManualPinging,
@@ -159,6 +156,7 @@ export default function HomeScreen() {
     disconnectOnly,
     cancelConnect,
   } = useConnectionContext();
+  const { stats, speedHistory, uptime } = useTrafficContext();
 
   /*
    * Раскрытость списка и выбранный порядок переживают уход на другую

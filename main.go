@@ -51,6 +51,7 @@ func main() {
 	releaseOwnership := system.KeepInvokerOwnership()
 	defer releaseOwnership()
 	startCrashLog()
+	system.ConfigureGoRuntimeMemory()
 	startPprofIfEnabled()
 	if runtime.GOOS == "windows" {
 		system.SetProcessAppUserModelID()
@@ -108,6 +109,7 @@ func main() {
 			WebviewIsTransparent:              false,
 			WindowIsTranslucent:               false,
 			DisableFramelessWindowDecorations: false,
+			WebviewGpuIsDisabled:              true,
 			WebviewUserDataPath:               system.WebviewUserDataPath(),
 			WindowClassName:                   system.WailsWindowClassResultV,
 			Theme:                             windowsTheme(savedSettings.Theme),

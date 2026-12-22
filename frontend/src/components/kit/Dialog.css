@@ -35,9 +35,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--rv-space-32);
-  background: var(--rv-overlay);
-  backdrop-filter: blur(var(--rv-overlay-blur));
-  -webkit-backdrop-filter: blur(var(--rv-overlay-blur));
+  background: rgba(0, 0, 0, 0.62);
 }
 
 .rv-dialog {
