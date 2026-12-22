@@ -135,6 +135,9 @@ type App struct {
 	// same AutoNodeKey the probe used; the UI only knows the address.
 	autoCandidatesMu sync.Mutex
 	autoCandidates   map[string][]config.ProxyEntry
+	// resolvingConnect counts active ResolveAutoCandidates calls so background
+	// warmups yield and never contend with a live connect on pingEngineSem.
+	resolvingConnect atomic.Int32
 
 	// Per-entry relay failover ping cache (dual-relay cascade servers that do
 	// not use AUTO groups).
@@ -644,7 +647,14 @@ func (a *App) startup(ctx context.Context) {
 		a.warmupAutoGroupAsyncDelayed("", 500*time.Millisecond)
 	})
 	a.netmon.Start(a.ctx)
-	a.warmupAutoGroupAsync("")
+	if a.isAutoProxyID(initial.Settings.LastSelectedProxyID) {
+		// Selected proxy is an AUTO group — warm it up immediately so startup
+		// connect or the first click gets a warm cache.
+		a.warmupAutoGroupAsync(initial.Settings.LastSelectedProxyID)
+	}
+	// Warm any remaining AUTO groups only after startup connect has had time
+	// to finish (avoids contending with relay-pair cascade pings on pingEngineSem).
+	a.warmupAutoGroupAsyncDelayed("", 6*time.Second)
 
 	a.tray = system.NewTray(a.trayIcon, system.TrayCallbacks{
 		OnShowWindow: func() {
@@ -1892,7 +1902,6 @@ func (a *App) SyncProxies(proxies []config.ProxyEntry) error {
 		a.log.Info(fmt.Sprintf("[CONFIG] SyncProxies: профилей %d → %d", previousCount, len(proxies)))
 	}
 	a.refreshTrayProxyList()
-	a.warmupAutoGroupAsync("")
 	return nil
 }
 
@@ -3751,6 +3760,8 @@ func (a *App) ResolveAutoCandidates(proxyID string) []config.ProxyEntry {
 // the order — it needs the margin between the node in use and the winner, and
 // that lives in diag.Scores.
 func (a *App) resolveAutoCandidatesWithDiag(proxyID string) ([]config.ProxyEntry, proxy.AutoProbeDiagnostics, *config.ProxyEntry) {
+	a.resolvingConnect.Add(1)
+	defer a.resolvingConnect.Add(-1)
 	var noDiag proxy.AutoProbeDiagnostics
 	if a.config == nil {
 		return nil, noDiag, nil
@@ -3881,7 +3892,7 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 	var groups [][]config.ProxyEntry
 	seenHeads := map[string]struct{}{}
 
-	collectGroup := func(head config.ProxyEntry) {
+	collectGroup := func(head config.ProxyEntry, allowCascade bool) {
 		if !strings.EqualFold(head.Type, "AUTO") {
 			return
 		}
@@ -3905,6 +3916,9 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 				}
 			}
 		}
+		if !allowCascade && groupHasCascade(head, members) {
+			return
+		}
 		if proxy.CountProbeableNodes(members) > 0 {
 			groups = append(groups, members)
 		}
@@ -3913,7 +3927,7 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 	if targetID != "" {
 		for i := range cfg.Proxies {
 			if cfg.Proxies[i].ID == targetID {
-				collectGroup(cfg.Proxies[i])
+				collectGroup(cfg.Proxies[i], true)
 				break
 			}
 		}
@@ -3921,7 +3935,7 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 		if selID := strings.TrimSpace(cfg.Settings.LastSelectedProxyID); selID != "" {
 			for i := range cfg.Proxies {
 				if cfg.Proxies[i].ID == selID {
-					collectGroup(cfg.Proxies[i])
+					collectGroup(cfg.Proxies[i], true)
 					break
 				}
 			}
@@ -3931,7 +3945,10 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 				break
 			}
 			if strings.EqualFold(cfg.Proxies[i].Type, "AUTO") {
-				collectGroup(cfg.Proxies[i])
+				// Non-selected cascade AUTO groups spin up many throwaway
+				// sing-box engines over pingEngineSem — only warm them when
+				// explicitly selected, never speculatively in the background.
+				collectGroup(cfg.Proxies[i], false)
 			}
 		}
 	}
@@ -3963,9 +3980,66 @@ func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
 			if ctx.Err() != nil {
 				return
 			}
+			// Never contend with an in-flight connect (e.g. startup auto-connect
+			// resolving a cascade relay pair over pingEngineSem). Only explicit
+			// single-group warmups (targetID != "") run immediately.
+			if targetID == "" {
+				waitDeadline := time.Now().Add(15 * time.Second)
+				for time.Now().Before(waitDeadline) {
+					establishing := false
+					if a.proxy != nil {
+						_, establishing = a.proxy.SessionState()
+					}
+					if !establishing && !a.HasPendingConnect() && a.resolvingConnect.Load() == 0 {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(300 * time.Millisecond):
+					}
+				}
+			}
+			if ctx.Err() != nil {
+				return
+			}
 			proxy.RankAutoCandidates(ctx, members, prevKey)
 		}
 	}()
+}
+
+func groupHasCascade(head config.ProxyEntry, members []config.ProxyEntry) bool {
+	for _, word := range strings.Fields(head.Name) {
+		if strings.EqualFold(word, "Каскад") || strings.EqualFold(word, "Cascade") {
+			return true
+		}
+	}
+	for _, m := range members {
+		for _, field := range []string{m.Name, m.AutoGroup} {
+			for _, word := range strings.Fields(field) {
+				if strings.EqualFold(word, "Каскад") || strings.EqualFold(word, "Cascade") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) isAutoProxyID(proxyID string) bool {
+	if a.config == nil {
+		return false
+	}
+	id := strings.TrimSpace(proxyID)
+	if id == "" {
+		return false
+	}
+	for _, p := range a.config.GetConfig().Proxies {
+		if p.ID == id {
+			return strings.EqualFold(p.Type, "AUTO")
+		}
+	}
+	return false
 }
 
 // autoRecheckInterval is how often a live AUTO session re-measures its group.

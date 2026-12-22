@@ -58,6 +58,10 @@ func measureCascade(parent context.Context, node ProxyConfig, bind string, timeo
 	case <-parent.Done():
 		return PingResultDTO{CheckType: cascadeStage, Reason: "canceled"}
 	}
+	return measureCascadeImmediate(parent, node, bind, timeout)
+}
+
+func measureCascadeImmediate(parent context.Context, node ProxyConfig, bind string, timeout time.Duration) PingResultDTO {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	ms, ok, reason := cascadeProbe(ctx, node, bind)

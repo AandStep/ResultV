@@ -141,6 +141,7 @@ func (a *App) resolveRelayPairCandidates(entry config.ProxyEntry) []config.Proxy
 		if opts.Timeout <= 0 || opts.Timeout > relayPairConnectTimeout {
 			opts.Timeout = relayPairConnectTimeout
 		}
+		opts.Priority = true
 		_, order = a.pingRelayPair(entry.ID, endpoints, opts)
 	}
 
