@@ -141,11 +141,15 @@ func NewServer(cfg Config) (*Server, error) {
 func defaultMITMExceptions() []string {
 	return []string{
 		"google.com", "googleapis.com", "gstatic.com", "youtube.com", "ytimg.com", "googlevideo.com",
+		"ggpht.com", "googleusercontent.com",
 		"apple.com", "icloud.com", "mzstatic.com",
 		"microsoft.com", "windows.com", "windowsupdate.com",
 		"whatsapp.com", "whatsapp.net", "fbcdn.net", "facebook.com", "instagram.com", "cdninstagram.com",
 		"telegram.org", "t.me",
-		"gosuslugi.ru", "sberbank.ru", "vtb.ru", "tinkoff.ru",
+		"gosuslugi.ru", "gu-st.ru", "nalog.gov.ru", "nalog.ru", "mos.ru", "rzd.ru",
+		"sberbank.ru", "vtb.ru", "tinkoff.ru", "tbank.ru", "alfabank.ru", "gazprombank.ru",
+		"psbank.ru", "rshb.ru", "pochtabank.ru", "sovcombank.ru", "raiffeisen.ru",
+		"nspk.ru", "mironline.ru",
 	}
 }
 

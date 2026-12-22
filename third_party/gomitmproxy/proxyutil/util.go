@@ -10,6 +10,7 @@ import (
 	"io/ioutil"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/text/encoding/charmap"
@@ -70,7 +71,7 @@ func NewErrorResponse(req *http.Request, err error) *http.Response {
 // ReadDecompressedBody reads full response body and decompresses it if necessary
 func ReadDecompressedBody(res *http.Response) ([]byte, error) {
 	rBody := res.Body
-	if res.Header.Get("Content-Encoding") == "gzip" {
+	if strings.EqualFold(strings.TrimSpace(res.Header.Get("Content-Encoding")), "gzip") {
 		gzReader, err := gzip.NewReader(rBody)
 		if err != nil {
 			return nil, err

@@ -49,6 +49,47 @@ object AppTunnelMembership {
         return out
     }
 
+    /**
+     * Browsers that ignore Android's user-installed CA store by default (Gecko /
+     * custom NSS trust stores, Tor Browser, etc.). Routing them through the MITM
+     * proxy breaks every HTTPS page even when the ResultV CA is installed, so
+     * they stay on the non-MITM passthrough proxy instead.
+     */
+    val MITM_INCOMPATIBLE_BROWSERS: Set<String> = setOf(
+        "org.mozilla.firefox",
+        "org.mozilla.firefox_beta",
+        "org.mozilla.fenix",
+        "org.mozilla.focus",
+        "org.mozilla.klar",
+        "io.github.forkmaintainers.iceraven",
+        "org.torproject.torbrowser",
+        "net.waterfox.android.release",
+        "com.duckduckgo.mobile.android",
+    )
+
+    /**
+     * Installed browsers eligible for local MITM ad-blocking. Non-browser apps
+     * (Discord, YouTube, Steam, games, banks, etc.) are excluded by construction:
+     * on Android 7+ they only trust system CAs, so MITM breaks their TLS
+     * handshakes whenever they honor VpnService.setHttpProxy.
+     */
+    fun mitmEligibleBrowsers(
+        browsers: Set<String>,
+        outOfVpn: Set<String>,
+        blocked: Set<String>,
+        ownPackage: String,
+    ): Set<String> {
+        if (browsers.isEmpty()) return emptySet()
+        val out = HashSet<String>(browsers.size)
+        for (pkg in browsers) {
+            if (pkg == ownPackage) continue
+            if (pkg in MITM_INCOMPATIBLE_BROWSERS) continue
+            if (pkg in outOfVpn || pkg in blocked) continue
+            out.add(pkg)
+        }
+        return out
+    }
+
     fun isAuto(pkg: String, matched: Set<String>, browsers: Set<String>): Boolean =
         pkg in matched || pkg in browsers
 

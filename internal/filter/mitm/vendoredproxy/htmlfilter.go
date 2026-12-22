@@ -59,6 +59,11 @@ func stripMetaCSP(body string) string {
 // filterHTML replaces the original response with the one where the body is modified
 func (s *Server) filterHTML(session *Session) error {
 	res := session.HTTPResponse
+	if enc := strings.TrimSpace(res.Header.Get("Content-Encoding")); enc != "" && !strings.EqualFold(enc, "gzip") {
+		// ReadDecompressedBody only handles gzip. Rewriting a br/deflate/zstd
+		// body directly and stripping Content-Encoding would corrupt the page.
+		return nil
+	}
 
 	b, err := proxyutil.ReadDecompressedBody(res)
 	// Close the original body

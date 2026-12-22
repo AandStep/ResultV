@@ -32,10 +32,11 @@ const adBlockSupported = false
 
 // Matcher lists referenced by the (compiled-out) engine branches.
 var (
-	adBlockConnectivityBypassDomains []string
-	extraAdDeliveryDomains           []string
-	youTubeCoreDomains               []string
-	youTubeCoreSuffixes              []string
+	adBlockConnectivityBypassDomains  []string
+	adBlockFalsePositiveBypassDomains []string
+	extraAdDeliveryDomains            []string
+	youTubeCoreDomains                []string
+	youTubeCoreSuffixes               []string
 )
 
 func adDeliveryRejectSuffixes() []string { return nil }

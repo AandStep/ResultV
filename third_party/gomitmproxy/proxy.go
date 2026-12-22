@@ -104,7 +104,9 @@ func NewProxy(config Config) *Proxy {
 
 	if len(config.MITMExceptions) > 0 {
 		for _, hostname := range config.MITMExceptions {
-			proxy.invalidTLSHosts[hostname] = true
+			if h := normalizeHost(hostname); h != "" {
+				proxy.invalidTLSHosts[h] = true
+			}
 		}
 	}
 
@@ -248,14 +250,24 @@ func (p *Proxy) handleConnection(ctx *Context) {
 
 // handleLoop processes requests in a loop
 func (p *Proxy) handleLoop(ctx *Context) {
+	first := true
 	for {
 		deadline := time.Now().Add(p.timeout)
 		_ = ctx.SetDeadline(deadline)
 
 		if err := p.handleRequest(ctx); err != nil {
+			// In TLS 1.3 the client verifies our MITM leaf certificate after
+			// tls.Server.Handshake() returns, so its TLS alert arrives on the
+			// first read inside the MITM loop. Record the host so retries pass
+			// through untouched instead of failing forever.
+			if first && ctx.IsMITM() && isClientTLSReject(err) && ctx.parent != nil && ctx.parent.req != nil {
+				log.Printf("id=%s: client rejected MITM TLS for %s (%v); adding to exceptions", ctx.ID(), ctx.parent.req.URL.Host, err)
+				p.addInvalidTLSHost(ctx.parent.req.URL.Host)
+			}
 			log.Debug("id=%s: closing connection due to: %v", ctx.ID(), err)
 			return
 		}
+		first = false
 	}
 }
 
@@ -305,7 +317,7 @@ func (p *Proxy) handleRequest(ctx *Context) error {
 			}
 		}
 
-		if session.req.Header.Get("Upgrade") == "websocket" {
+		if strings.EqualFold(session.req.Header.Get("Upgrade"), "websocket") {
 			// connection protocol will be upgraded
 			return p.handleTunnel(session)
 		}
@@ -340,9 +352,7 @@ func (p *Proxy) handleRequest(ctx *Context) error {
 				if strings.Contains(err.Error(), "x509: ") ||
 					strings.Contains(err.Error(), errClientCertRequested.Error()) {
 					log.Printf("id=%s: adding %s to invalid TLS hosts due to: %v", session.ID(), session.req.Host, err)
-					p.invalidTLSHostsMu.Lock()
-					p.invalidTLSHosts[session.req.Host] = true
-					p.invalidTLSHostsMu.Unlock()
+					p.addInvalidTLSHost(session.req.Host)
 				}
 				log.Debug("id=%s: received response %s", session.ID(), res.Status)
 				removeHopByHopHeaders(res.Header)
@@ -480,7 +490,7 @@ func (p *Proxy) handleTunnel(session *Session) error {
 	// if we're inside a MITMed connection, we should open a TLS connection instead
 	if session.ctx.IsMITM() {
 		tlsConn := tls.Client(conn, &tls.Config{
-			ServerName: session.req.URL.Host,
+			ServerName: normalizeHost(session.req.URL.Host),
 			GetClientCertificate: func(info *tls.CertificateRequestInfo) (certificate *tls.Certificate, e error) {
 				// We purposefully cause an error here so that the http.Transport.RoundTrip method failed
 				// In this case we'll receive the error and will be able to add the host to invalidTLSHosts
@@ -563,7 +573,10 @@ func (p *Proxy) handleConnect(session *Session) error {
 
 			// Handshake with the local client
 			if err := tlsConn.Handshake(); err != nil {
-				// TODO: Consider adding to invalidTLSHosts? -- we should do this if this happens a couple of times in a short period of time
+				if isClientTLSReject(err) {
+					log.Printf("id=%s: client rejected MITM handshake for %s (%v); adding to exceptions", session.ID(), session.req.URL.Host, err)
+					p.addInvalidTLSHost(session.req.URL.Host)
+				}
 				log.Error("id=%s: failed to handshake with the client: %v", session.ID(), err)
 				return err
 			}
@@ -832,7 +845,37 @@ func (p *Proxy) canMITM(hostname string) bool {
 // MITMed, the forged cert is rejected by CT/pinned hosts, and the site breaks.
 // The "."+h guard keeps the match on a label boundary so notyoutube.com does
 // not match youtube.com.
+func normalizeHost(hostport string) string {
+	hostport = strings.TrimSpace(hostport)
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		hostport = host
+	}
+	return strings.ToLower(strings.TrimSuffix(hostport, "."))
+}
+
+func (p *Proxy) addInvalidTLSHost(hostport string) {
+	h := normalizeHost(hostport)
+	if h == "" {
+		return
+	}
+	p.invalidTLSHostsMu.Lock()
+	p.invalidTLSHosts[h] = true
+	p.invalidTLSHostsMu.Unlock()
+}
+
+func isClientTLSReject(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "remote error: tls:")
+}
+
 func (p *Proxy) isTLSException(hostname string) bool {
+	hostname = normalizeHost(hostname)
+	if hostname == "" {
+		return false
+	}
 	p.invalidTLSHostsMu.RLock()
 	defer p.invalidTLSHostsMu.RUnlock()
 	if p.invalidTLSHosts[hostname] {

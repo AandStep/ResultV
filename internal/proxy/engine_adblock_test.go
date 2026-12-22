@@ -320,3 +320,62 @@ func TestAdBlockBypassesGooglePush(t *testing.T) {
 		}
 	}
 }
+
+func TestAdBlockBypassesConfirmedFalsePositivesAndUserDomains(t *testing.T) {
+	dir := t.TempDir()
+	seedAdBlockSRS(t, dir)
+	cfg := EngineConfig{
+		Mode:                 ProxyModeTunnel,
+		AdBlock:              true,
+		DataDir:              dir,
+		AdBlockBypassDomains: []string{"custom-site.ru"},
+		Proxy:                ProxyConfig{Type: "vless"},
+	}
+
+	dns := buildDNS(cfg)
+	rejectIdx, fpIdx, userIdx := -1, -1, -1
+	for i, r := range dns.Rules {
+		if r.Action == "reject" && sameStringSet(r.RuleSet, adBlockRuleSetTags()) {
+			rejectIdx = i
+		}
+		if len(r.Domain) > 0 && r.Domain[0] == adBlockFalsePositiveBypassDomains[0] && r.Server != "" {
+			fpIdx = i
+		}
+		if len(r.DomainSuffix) == 1 && r.DomainSuffix[0] == "custom-site.ru" && r.Server != "" {
+			userIdx = i
+		}
+	}
+	if rejectIdx == -1 || fpIdx == -1 || fpIdx >= rejectIdx {
+		t.Fatalf("expected false-positive DNS bypass before reject: fp=%d reject=%d rules=%+v", fpIdx, rejectIdx, dns.Rules)
+	}
+	if userIdx == -1 || userIdx >= rejectIdx {
+		t.Fatalf("expected user-domain DNS bypass before reject: user=%d reject=%d rules=%+v", userIdx, rejectIdx, dns.Rules)
+	}
+
+	route := buildRoute(cfg)
+	routeRejectIdx, routeFPIdx := -1, -1
+	for i, r := range route.Rules {
+		if r.Action == "reject" && sameStringSet(r.RuleSet, adBlockRuleSetTags()) {
+			routeRejectIdx = i
+		}
+		if len(r.Domain) > 0 && r.Domain[0] == adBlockFalsePositiveBypassDomains[0] && r.Outbound == route.Final {
+			routeFPIdx = i
+		}
+	}
+	if routeRejectIdx == -1 || routeFPIdx == -1 || routeFPIdx >= routeRejectIdx {
+		t.Fatalf("expected false-positive route bypass (outbound=%s) before reject: fp=%d reject=%d", route.Final, routeFPIdx, routeRejectIdx)
+	}
+
+	for _, ytHost := range []string{"yt3.googleusercontent.com", "lh3.googleusercontent.com"} {
+		found := false
+		for _, d := range youTubeCoreDomains {
+			if d == ytHost {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("YouTube avatar/feed host %q missing from youTubeCoreDomains", ytHost)
+		}
+	}
+}

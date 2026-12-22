@@ -177,6 +177,18 @@ var adBlockConnectivityBypassDomains = []string{
 	"fcm.googleapis.com",
 }
 
+// adBlockFalsePositiveBypassDomains are legitimate functional endpoints present
+// in aggressive public ad-block SRS lists (verified against ads.srs and
+// ads-ru.srs). Rejecting them breaks Wildberries anti-bot, Yandex Disk, Yandex
+// mobile app startup, and HoYoverse / Honkai: Star Rail SDK & payment endpoints.
+var adBlockFalsePositiveBypassDomains = []string{
+	"antibot.wildberries.ru",
+	"disk.360.yandex.ru",
+	"startup.mobile.yandex.net",
+	"sg-public-data-api.hoyoverse.com",
+	"sg-payment.cydf.hoyoverse.com",
+}
+
 // AdBlockDownloadResult reports how many ad lists were cached locally.
 type AdBlockDownloadResult struct {
 	Ready int

@@ -62,7 +62,8 @@ type EngineConfig struct {
 	RoutingMode  RoutingMode
 	Whitelist    []string
 	AppWhitelist []string
-	AdBlock      bool
+	AdBlock              bool
+	AdBlockBypassDomains []string
 	KillSwitch   bool
 	LocalPort    int
 	DNSServers   []string
@@ -1189,6 +1190,18 @@ func buildDNS(cfg EngineConfig) *SBDNS {
 					DomainSuffix: youTubeDNSBypassSuffixes(),
 					Server:       tag,
 				})
+				if len(adBlockFalsePositiveBypassDomains) > 0 {
+					dns.Rules = append(dns.Rules, SBDNSRule{
+						Domain: adBlockFalsePositiveBypassDomains,
+						Server: tag,
+					})
+				}
+				if len(cfg.AdBlockBypassDomains) > 0 {
+					dns.Rules = append(dns.Rules, SBDNSRule{
+						DomainSuffix: cfg.AdBlockBypassDomains,
+						Server:       tag,
+					})
+				}
 			}
 			dns.Rules = append(dns.Rules, SBDNSRule{
 				Domain:       extraAdDeliveryDomains,
@@ -1550,6 +1563,13 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 			Outbound: "direct",
 			Action:   "route",
 		})
+		if len(adBlockFalsePositiveBypassDomains) > 0 {
+			rules = append(rules, SBRouteRule{
+				Domain:   adBlockFalsePositiveBypassDomains,
+				Outbound: final,
+				Action:   "route",
+			})
+		}
 		rules = append(rules, SBRouteRule{
 			Domain:       extraAdDeliveryDomains,
 			DomainSuffix: adDeliveryRejectSuffixes(),

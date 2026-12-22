@@ -68,6 +68,10 @@ internal object BuildOptionsBuilder {
             // redirects browser traffic from the in-tunnel proxy address into
             // the MITM. Same value we hand to StartFilterProxy.
             .put("browserAdBlockPort", BROWSER_ADBLOCK_PORT)
+            // Scope MITM strictly to user-CA-compatible browsers; all other
+            // apps honoring VpnService.setHttpProxy are routed to a non-MITM
+            // passthrough HTTP inbound so native TLS/cert pinning never breaks.
+            .put("browserAdBlockApps", AppRoutingRepository.browserAdBlockApps(rules.mode).sorted().joinToString(","))
             // Адаптивный Smart. Тот же флаг поднимает реле в
             // ResultVpnService: конфиг с аутбаундом, за которым никто не
             // слушает, проглотит весь трафик, не покрытый другими правилами.

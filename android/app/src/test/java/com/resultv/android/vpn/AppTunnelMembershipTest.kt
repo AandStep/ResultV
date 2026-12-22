@@ -65,4 +65,23 @@ class AppTunnelMembershipTest {
         )
         assertEquals(setOf("com.whatsapp"), result)
     }
+
+    @Test fun mitmEligibleBrowsers_keepsChromiumBrowsersAndExcludesGeckoExcludedBlockedOwn() {
+        val result = AppTunnelMembership.mitmEligibleBrowsers(
+            browsers = setOf(
+                "com.android.chrome",
+                "com.yandex.browser",
+                "org.mozilla.firefox",
+                "org.mozilla.focus",
+                "com.duckduckgo.mobile.android",
+                "com.browser.excluded",
+                "com.browser.blocked",
+                own,
+            ),
+            outOfVpn = setOf("com.browser.excluded"),
+            blocked = setOf("com.browser.blocked"),
+            ownPackage = own,
+        )
+        assertEquals(setOf("com.android.chrome", "com.yandex.browser"), result)
+    }
 }

@@ -23,6 +23,8 @@ var youTubeCoreDomains = []string{
 	"youtu.be",
 	"ytimg.com",
 	"ggpht.com",
+	"yt3.googleusercontent.com",
+	"lh3.googleusercontent.com",
 	"googlevideo.com",
 	"accounts.google.com",
 	"gstatic.com",

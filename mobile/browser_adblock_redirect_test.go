@@ -35,9 +35,8 @@ func buildRedirectRules(t *testing.T, opts BuildOptions) []map[string]any {
 	return rules
 }
 
-// indexOfRedirectRule returns the position of the browser-ad-block redirect
-// rule. It is the only rule carrying a destination override, which is what
-// makes the redirect work at all — see buildBrowserAdBlockRedirect.
+// indexOfRedirectRule returns the position of the first browser-ad-block
+// redirect rule (any rule carrying a destination override).
 func indexOfRedirectRule(rules []map[string]any) int {
 	for i, r := range rules {
 		if _, ok := r["override_address"]; ok {
@@ -45,6 +44,27 @@ func indexOfRedirectRule(rules []map[string]any) int {
 		}
 	}
 	return -1
+}
+
+func redirectRules(rules []map[string]any) []map[string]any {
+	var out []map[string]any
+	for _, r := range rules {
+		if _, ok := r["override_address"]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func stringSlice(v any) []string {
+	list, _ := v.([]any)
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func firstString(v any) string {
@@ -57,30 +77,57 @@ func firstString(v any) string {
 }
 
 func TestBrowserAdBlockRedirect_Shape(t *testing.T) {
+	rules := buildRedirectRules(t, BuildOptions{
+		BrowserAdBlock:     true,
+		BrowserAdBlockPort: 8130,
+		BrowserAdBlockApps: "com.android.chrome",
+	})
+	rr := redirectRules(rules)
+	if len(rr) != 2 {
+		t.Fatalf("expected 2 redirect rules (browser MITM + non-browser passthrough), got %d: %v", len(rr), rr)
+	}
+	// Rule 0: eligible browsers -> MITM (:8130).
+	mitmRule := rr[0]
+	if got := firstString(mitmRule["ip_cidr"]); got != BrowserAdBlockProxyHost()+"/32" {
+		t.Errorf("mitm ip_cidr = %q, want %q", got, BrowserAdBlockProxyHost()+"/32")
+	}
+	if ports, _ := mitmRule["port"].([]any); len(ports) != 1 || ports[0].(float64) != 8130 {
+		t.Errorf("mitm port = %v, want [8130]", mitmRule["port"])
+	}
+	if got := firstString(mitmRule["network"]); got != "tcp" {
+		t.Errorf("mitm network = %v, want [tcp]", mitmRule["network"])
+	}
+	if pkgs := stringSlice(mitmRule["package_name"]); len(pkgs) != 1 || pkgs[0] != "com.android.chrome" {
+		t.Errorf("mitm package_name = %v, want [com.android.chrome]", mitmRule["package_name"])
+	}
+	if mitmRule["action"] != "route" || mitmRule["outbound"] != "direct" {
+		t.Errorf("mitm action/outbound = %v/%v, want route/direct", mitmRule["action"], mitmRule["outbound"])
+	}
+	if mitmRule["override_address"] != "127.0.0.1" || mitmRule["override_port"] != float64(8130) {
+		t.Errorf("mitm override = %v:%v, want 127.0.0.1:8130", mitmRule["override_address"], mitmRule["override_port"])
+	}
+
+	// Rule 1: catch-all (non-browser apps & unknown UIDs) -> passthrough (:18130, NO MITM).
+	passRule := rr[1]
+	if _, hasPkg := passRule["package_name"]; hasPkg {
+		t.Errorf("catch-all passthrough rule must not restrict package_name: %v", passRule)
+	}
+	if passRule["override_address"] != "127.0.0.1" || passRule["override_port"] != float64(BrowserAdBlockSocksPort) {
+		t.Errorf("passthrough override = %v:%v, want 127.0.0.1:%d", passRule["override_address"], passRule["override_port"], BrowserAdBlockSocksPort)
+	}
+}
+
+// Fail-safe: when no MITM-compatible browser packages are supplied, native apps
+// must still pass through without MITM (override_port=BrowserAdBlockSocksPort),
+// and zero rules may point at the MITM listener port.
+func TestBrowserAdBlockRedirect_EmptyBrowserListIsFailSafePassthrough(t *testing.T) {
 	rules := buildRedirectRules(t, BuildOptions{BrowserAdBlock: true, BrowserAdBlockPort: 8130})
-	i := indexOfRedirectRule(rules)
-	if i < 0 {
-		t.Fatalf("no redirect rule emitted, rules=%v", rules)
+	rr := redirectRules(rules)
+	if len(rr) != 1 {
+		t.Fatalf("expected 1 passthrough redirect rule, got %d: %v", len(rr), rr)
 	}
-	r := rules[i]
-	if got := firstString(r["ip_cidr"]); got != BrowserAdBlockProxyHost()+"/32" {
-		t.Errorf("ip_cidr = %q, want %q", got, BrowserAdBlockProxyHost()+"/32")
-	}
-	ports, _ := r["port"].([]any)
-	if len(ports) != 1 || ports[0].(float64) != 8130 {
-		t.Errorf("port = %v, want [8130]", r["port"])
-	}
-	if got := firstString(r["network"]); got != "tcp" {
-		t.Errorf("network = %v, want [tcp]", r["network"])
-	}
-	if r["action"] != "route" || r["outbound"] != "direct" {
-		t.Errorf("action/outbound = %v/%v, want route/direct", r["action"], r["outbound"])
-	}
-	if r["override_address"] != "127.0.0.1" {
-		t.Errorf("override_address = %v, want 127.0.0.1", r["override_address"])
-	}
-	if r["override_port"] != float64(8130) {
-		t.Errorf("override_port = %v, want 8130", r["override_port"])
+	if rr[0]["override_port"] != float64(BrowserAdBlockSocksPort) {
+		t.Errorf("override_port = %v, want passthrough %d", rr[0]["override_port"], BrowserAdBlockSocksPort)
 	}
 }
 
@@ -88,13 +135,73 @@ func TestBrowserAdBlockRedirect_Shape(t *testing.T) {
 // an older wrapper sends no browserAdBlockPort at all, and a silently dead
 // redirect is worse than the documented default.
 func TestBrowserAdBlockRedirect_DefaultsPortWhenUnset(t *testing.T) {
-	rules := buildRedirectRules(t, BuildOptions{BrowserAdBlock: true})
+	rules := buildRedirectRules(t, BuildOptions{
+		BrowserAdBlock:     true,
+		BrowserAdBlockApps: "com.android.chrome",
+	})
 	i := indexOfRedirectRule(rules)
 	if i < 0 {
 		t.Fatal("no redirect rule emitted")
 	}
 	if rules[i]["override_port"] != float64(defaultBrowserAdBlockPort) {
 		t.Errorf("override_port = %v, want %d", rules[i]["override_port"], defaultBrowserAdBlockPort)
+	}
+}
+
+// Non-browser IntoVpnApps (Discord, YouTube, Steam, etc.) that honor
+// VpnService.setHttpProxy must NOT hit MITM and must NOT lose forced-VPN
+// routing in Smart mode: they redirect to the dedicated passthrough inbound
+// (:18135) which routes unconditionally to `proxy`.
+func TestBrowserAdBlockRedirect_IntoVpnAppsUseVpnPassthroughInbound(t *testing.T) {
+	opts := BuildOptions{
+		SmartMode:          true,
+		BidirectionalRules: true,
+		BrowserAdBlock:     true,
+		BrowserAdBlockPort: 8130,
+		BrowserAdBlockApps: "com.android.chrome",
+		IntoVpnApps:        "com.discord,com.google.android.youtube,com.android.chrome",
+	}
+	rules := buildRedirectRules(t, opts)
+	rr := redirectRules(rules)
+	if len(rr) != 3 {
+		t.Fatalf("expected 3 redirect rules (browser MITM, IntoVpn passthrough, catch-all passthrough), got %d: %v", len(rr), rr)
+	}
+	// Rule 0: Chrome -> MITM (:8130).
+	if rr[0]["override_port"] != float64(8130) {
+		t.Errorf("rule[0] override_port = %v, want 8130", rr[0]["override_port"])
+	}
+	// Rule 1: Discord + YouTube (Chrome excluded!) -> VPN passthrough (:18135).
+	if rr[1]["override_port"] != float64(BrowserAdBlockVpnPassthroughPort) {
+		t.Errorf("rule[1] override_port = %v, want %d", rr[1]["override_port"], BrowserAdBlockVpnPassthroughPort)
+	}
+	vpnPkgs := stringSlice(rr[1]["package_name"])
+	if len(vpnPkgs) != 2 || vpnPkgs[0] != "com.discord" || vpnPkgs[1] != "com.google.android.youtube" {
+		t.Errorf("rule[1] package_name = %v, want [com.discord com.google.android.youtube]", vpnPkgs)
+	}
+	// Rule 2: catch-all -> general passthrough (:18130).
+	if rr[2]["override_port"] != float64(BrowserAdBlockSocksPort) {
+		t.Errorf("rule[2] override_port = %v, want %d", rr[2]["override_port"], BrowserAdBlockSocksPort)
+	}
+	// Verify inbound rule routes browser-adblock-vpn-in -> proxy.
+	foundInboundRule := false
+	for _, r := range rules {
+		if in := stringSlice(r["inbound"]); len(in) == 1 && in[0] == browserAdBlockVpnInboundTag && r["outbound"] == "proxy" {
+			foundInboundRule = true
+		}
+	}
+	if !foundInboundRule {
+		t.Fatalf("missing inbound=%q -> proxy rule in %v", browserAdBlockVpnInboundTag, rules)
+	}
+	// Verify inbound listener exists in config.
+	cfg := buildForOptions(t, opts)
+	foundInbound := false
+	for _, in := range cfg.Inbounds {
+		if in.Tag == browserAdBlockVpnInboundTag && in.Listen == "127.0.0.1" && in.ListenPort == BrowserAdBlockVpnPassthroughPort {
+			foundInbound = true
+		}
+	}
+	if !foundInbound {
+		t.Fatalf("missing %q inbound on 127.0.0.1:%d, inbounds=%+v", browserAdBlockVpnInboundTag, BrowserAdBlockVpnPassthroughPort, cfg.Inbounds)
 	}
 }
 
@@ -111,19 +218,31 @@ func TestBrowserAdBlockRedirect_AbsentWhenOff(t *testing.T) {
 // the local proxy address off to the remote server.
 func TestBrowserAdBlockRedirect_BetweenBlockedAndIntoVpn(t *testing.T) {
 	rules := buildRedirectRules(t, BuildOptions{
-		SmartMode:      true,
-		BrowserAdBlock: true,
-		BlockedApps:    "com.blocked",
-		IntoVpnApps:    "com.discord",
+		SmartMode:          true,
+		BrowserAdBlock:     true,
+		BrowserAdBlockApps: "com.android.chrome",
+		BlockedApps:        "com.blocked",
+		IntoVpnApps:        "com.discord",
 	})
 	block := indexOfPackageRule(rules, "reject")
-	redirect := indexOfRedirectRule(rules)
-	intoVpn := indexOfPackageRule(rules, "route")
-	if block < 0 || redirect < 0 || intoVpn < 0 {
-		t.Fatalf("missing rules: block=%d redirect=%d intoVpn=%d", block, redirect, intoVpn)
+	firstRedirect, lastRedirect := -1, -1
+	intoVpn := -1
+	for i, r := range rules {
+		if _, ok := r["override_address"]; ok {
+			if firstRedirect < 0 {
+				firstRedirect = i
+			}
+			lastRedirect = i
+		}
+		if r["action"] == "route" && r["outbound"] == "proxy" && len(stringSlice(r["package_name"])) > 0 {
+			intoVpn = i
+		}
 	}
-	if !(block < redirect && redirect < intoVpn) {
-		t.Fatalf("want block < redirect < intoVpn, got %d %d %d", block, redirect, intoVpn)
+	if block < 0 || firstRedirect < 0 || intoVpn < 0 {
+		t.Fatalf("missing rules: block=%d firstRedirect=%d intoVpn=%d", block, firstRedirect, intoVpn)
+	}
+	if !(block < firstRedirect && lastRedirect < intoVpn) {
+		t.Fatalf("want block < redirects < intoVpn, got block=%d redirects=[%d..%d] intoVpn=%d", block, firstRedirect, lastRedirect, intoVpn)
 	}
 }
 
@@ -209,8 +328,26 @@ func TestBrowserAdBlockRedirect_CoreAcceptsConfig(t *testing.T) {
 		name string
 		opts BuildOptions
 	}{
-		{"redirect", BuildOptions{BrowserAdBlock: true, BrowserAdBlockPort: 8130}},
-		{"panic", BuildOptions{BrowserAdBlock: true, KillSwitchArmed: true, KillSwitchPanic: true}},
+		{"redirect-scoped", BuildOptions{
+			SmartMode:          true,
+			BidirectionalRules: true,
+			BrowserAdBlock:     true,
+			BrowserAdBlockPort: 8130,
+			BrowserAdBlockApps: "com.android.chrome",
+			IntoVpnApps:        "com.discord,com.google.android.youtube",
+			AdBlock:            true,
+			ExcludedDomains:    "wildberries.ru,1.2.3.4",
+			IntoVpnDomains:     "hoyoverse.com",
+		}},
+		{"redirect-failsafe-empty-browsers", BuildOptions{BrowserAdBlock: true, BrowserAdBlockPort: 8130}},
+		{"panic", BuildOptions{
+			BrowserAdBlock:     true,
+			BrowserAdBlockApps: "com.android.chrome",
+			IntoVpnApps:        "com.discord",
+			SmartMode:          true,
+			KillSwitchArmed:    true,
+			KillSwitchPanic:    true,
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := BuildSingBoxConfigV2(redirectTestURI, t.TempDir(), encodeOptions(tc.opts))

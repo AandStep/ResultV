@@ -73,8 +73,8 @@ android {
         // fallbacks keep local/dev builds working without any -P flags.
         // versionCode scheme mirrors the tag: major*10000 + minor*100 + patch
         // (so 1.0.0 == 10000, matching the historical default).
-        versionName = (project.findProperty("versionName") as String?) ?: "1.5.3"
-        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 10503
+        versionName = (project.findProperty("versionName") as String?) ?: "1.5.4"
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 10504
     }
 
     // Дистрибутивы. play — сборка для Google Play, без браузерного ad-block

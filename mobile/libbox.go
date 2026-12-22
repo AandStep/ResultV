@@ -49,6 +49,18 @@ import (
 // BROWSER_ADBLOCK_PORT (8130, the MITM HTTP proxy the browser points at).
 const BrowserAdBlockSocksPort = 18130
 
+// BrowserAdBlockVpnPassthroughPort is the loopback mixed/HTTP inbound for
+// non-browser IntoVpnApps that honor Android's VpnService.setHttpProxy.
+// Routing their CONNECT here skips MITM (preserving native TLS / cert pinning)
+// while an inbound rule sends their traffic to `proxy`, avoiding package_name
+// attribution loss in Smart mode.
+const BrowserAdBlockVpnPassthroughPort = 18135
+
+const (
+	browserAdBlockInboundTag    = "browser-adblock-in"
+	browserAdBlockVpnInboundTag = "browser-adblock-vpn-in"
+)
+
 // SmartRaceInboundPort — loopback-инбаунд, через который туннельная нога реле
 // входит обратно в движок. Отдельный от BrowserAdBlockSocksPort намеренно:
 // трафик того инбаунда маршрутизируется обычными правилами (так задумано для
@@ -926,6 +938,12 @@ type BuildOptions struct {
 	// traffic from browserAdBlockProxyHost into the MITM. Zero means
 	// defaultBrowserAdBlockPort.
 	BrowserAdBlockPort int `json:"browserAdBlockPort,omitempty"`
+	// BrowserAdBlockApps is the comma-separated allowlist of user-CA-compatible
+	// browser packages eligible for MITM interception. Only these packages are
+	// redirected to BrowserAdBlockPort; every other app honoring
+	// VpnService.setHttpProxy goes to a non-MITM passthrough inbound. Empty
+	// degrades safely to passthrough-only so native apps never get MITMed.
+	BrowserAdBlockApps string `json:"browserAdBlockApps,omitempty"`
 	// AdaptiveSmart включает обучение: всё, о чём вердикта ещё нет, уходит в
 	// loopback-реле, где прямой путь разыгрывается против туннеля, а исход
 	// запоминается. Работает только вместе со SmartMode — в Global весь
@@ -1151,33 +1169,45 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 	if doms := splitDomainRuleCSV(opts.BlockedDomains); len(doms) > 0 {
 		rules = append(rules, proxy.SBRouteRule{Action: "reject", DomainSuffix: doms})
 	}
-	// Browser ad-block redirect. Sits here on purpose — behind the reject
+	// Browser ad-block redirects. Sit here on purpose — behind the reject
 	// rules and ahead of everything else:
 	//
 	//   - behind the blocked lists, so a blocked app is rejected before its
-	//     traffic is handed to the MITM (the whole point of routing the first
-	//     hop through the TUN);
+	//     traffic is handed to the MITM or passthrough inbound;
 	//   - ahead of the into-VPN and domain rules, because `sniff` reads the
-	//     browser's CONNECT and populates the hostname of the *target* site.
+	//     client's CONNECT and populates the hostname of the *target* site.
 	//     A rule like "domain X -> proxy" would then match this hop and ship a
 	//     connection addressed to browserAdBlockProxyHost off to the remote
-	//     server. The target's own routing is decided later anyway, on the
-	//     MITM's upstream hop through the browser-adblock-in SOCKS inbound.
+	//     server.
 	//
-	// No loop: the MITM dials upstream at BrowserAdBlockSocksPort, which this
-	// rule does not match.
-	if r, ok := buildBrowserAdBlockRedirect(opts); ok {
-		rules = append(rules, r)
-	}
+	// Per-app scoping: only user-CA-compatible browsers (BrowserAdBlockApps)
+	// go to the MITM listener; non-browser IntoVpnApps go to a dedicated
+	// non-MITM HTTP inbound routed to `proxy`, and everything else (including
+	// unresolved UIDs) falls back to the general non-MITM passthrough inbound.
+	rules = append(rules, buildBrowserAdBlockRedirects(opts)...)
 	if opts.BidirectionalRules && !opts.KillSwitchPanic {
 		rules = append(rules, personalSiteRules(opts)...)
 		if apps := splitRuleCSV(opts.IntoVpnApps); len(apps) > 0 {
 			rules = append(rules, proxy.SBRouteRule{Action: "route", Outbound: "proxy", PackageName: apps})
 		}
+		if opts.BrowserAdBlock && len(nonBrowserIntoVpnApps(opts)) > 0 {
+			rules = append(rules, proxy.SBRouteRule{
+				Inbound:  []string{browserAdBlockVpnInboundTag},
+				Action:   "route",
+				Outbound: "proxy",
+			})
+		}
 	} else if opts.SmartMode {
 		if apps := splitRuleCSV(opts.IntoVpnApps); len(apps) > 0 {
 			rules = append(rules, proxy.SBRouteRule{
 				Action: "route", Outbound: "proxy", PackageName: apps,
+			})
+		}
+		if opts.BrowserAdBlock && len(nonBrowserIntoVpnApps(opts)) > 0 {
+			rules = append(rules, proxy.SBRouteRule{
+				Inbound:  []string{browserAdBlockVpnInboundTag},
+				Action:   "route",
+				Outbound: "proxy",
 			})
 		}
 		if doms := splitDomainRuleCSV(opts.IntoVpnDomains); len(doms) > 0 {
@@ -1189,35 +1219,104 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 	return rules
 }
 
-// buildBrowserAdBlockRedirect returns the rule that hands browser traffic to
-// the in-process MITM, and whether the browser ad-block is on at all.
+// nonBrowserIntoVpnApps returns IntoVpnApps excluding browsers already scoped
+// to the MITM proxy. Only active when IntoVpnApps itself is active (Smart mode
+// or bidirectional rules, outside kill-switch panic).
+func nonBrowserIntoVpnApps(opts BuildOptions) []string {
+	if opts.KillSwitchPanic || (!opts.BidirectionalRules && !opts.SmartMode) {
+		return nil
+	}
+	intoVpn := splitRuleCSV(opts.IntoVpnApps)
+	if len(intoVpn) == 0 {
+		return nil
+	}
+	browserSet := make(map[string]struct{})
+	for _, b := range splitRuleCSV(opts.BrowserAdBlockApps) {
+		browserSet[b] = struct{}{}
+	}
+	out := make([]string, 0, len(intoVpn))
+	for _, app := range intoVpn {
+		if _, isBrowser := browserSet[app]; !isBrowser {
+			out = append(out, app)
+		}
+	}
+	return out
+}
+
+func personalAdBlockBypassDomains(opts BuildOptions) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, csv := range []string{opts.IntoVpnDomains, opts.ExcludedDomains} {
+		for _, raw := range splitRuleCSV(csv) {
+			m := siteRouteMatcher(raw)
+			if len(m.DomainSuffix) == 0 {
+				continue
+			}
+			dom := m.DomainSuffix[0]
+			if _, ok := seen[dom]; ok {
+				continue
+			}
+			seen[dom] = struct{}{}
+			out = append(out, dom)
+		}
+	}
+	return out
+}
+
+// buildBrowserAdBlockRedirects returns the route rules that split connections
+// addressed to browserAdBlockProxyHost (Android's VpnService.setHttpProxy) by
+// caller package:
+//  1. Eligible browsers (opts.BrowserAdBlockApps) -> local MITM proxy (:port).
+//  2. Non-browser IntoVpnApps -> non-MITM HTTP inbound (:18135) pinned to proxy.
+//  3. Catch-all (all other apps & unresolved UIDs) -> non-MITM mixed inbound
+//     (:18130) using normal domain/Smart/Global routing.
 //
-// The destination override is what makes this work: routing to an `http`
-// outbound would make sing-box send its own `CONNECT browserAdBlockProxyHost`
-// to the MITM — asking the proxy to connect to itself. Overriding the address
-// instead passes the stream through untouched, so the MITM reads the browser's
-// own CONNECT exactly as it does when reached over loopback today.
-//
-// The rule is inert unless Kotlin also applied setHttpProxy (it does so only
-// once StartFilterProxy has succeeded): with no system proxy configured,
-// nothing ever addresses browserAdBlockProxyHost.
-func buildBrowserAdBlockRedirect(opts BuildOptions) (proxy.SBRouteRule, bool) {
+// Overriding the destination address on `direct` passes the client's raw HTTP
+// CONNECT stream through untouched without double-wrapping it.
+func buildBrowserAdBlockRedirects(opts BuildOptions) []proxy.SBRouteRule {
 	if !opts.BrowserAdBlock {
-		return proxy.SBRouteRule{}, false
+		return nil
 	}
 	port := opts.BrowserAdBlockPort
 	if port <= 0 {
 		port = defaultBrowserAdBlockPort
 	}
-	return proxy.SBRouteRule{
+	cidr := []string{browserAdBlockProxyHost + "/32"}
+	var rules []proxy.SBRouteRule
+	if browsers := splitRuleCSV(opts.BrowserAdBlockApps); len(browsers) > 0 {
+		rules = append(rules, proxy.SBRouteRule{
+			Network:         []string{"tcp"},
+			IPCidr:          cidr,
+			Port:            []int{port},
+			PackageName:     browsers,
+			Action:          "route",
+			Outbound:        "direct",
+			OverrideAddress: "127.0.0.1",
+			OverridePort:    port,
+		})
+	}
+	if vpnApps := nonBrowserIntoVpnApps(opts); len(vpnApps) > 0 {
+		rules = append(rules, proxy.SBRouteRule{
+			Network:         []string{"tcp"},
+			IPCidr:          cidr,
+			Port:            []int{port},
+			PackageName:     vpnApps,
+			Action:          "route",
+			Outbound:        "direct",
+			OverrideAddress: "127.0.0.1",
+			OverridePort:    BrowserAdBlockVpnPassthroughPort,
+		})
+	}
+	rules = append(rules, proxy.SBRouteRule{
 		Network:         []string{"tcp"},
-		IPCidr:          []string{browserAdBlockProxyHost + "/32"},
+		IPCidr:          cidr,
 		Port:            []int{port},
 		Action:          "route",
 		Outbound:        "direct",
 		OverrideAddress: "127.0.0.1",
-		OverridePort:    port,
-	}, true
+		OverridePort:    BrowserAdBlockSocksPort,
+	})
+	return rules
 }
 
 // userRuleInsertIndex returns the index just past the prologue that must stay
@@ -1710,7 +1809,8 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 		LogLevel:            opts.LogLevel,
 		SmartMode:           opts.SmartMode,
 		SmartBlockedDomains: splitSmartList(opts.SmartBlockedDomainsList),
-		AdBlock:             opts.AdBlock,
+		AdBlock:              opts.AdBlock,
+		AdBlockBypassDomains: personalAdBlockBypassDomains(opts),
 		// Read from the cache, never fetched here: connect must not wait on a
 		// subnet download, and the resolver always returns a usable set — the
 		// builtin Telegram ranges at worst. Same reasoning as the bundled SRS
@@ -1785,10 +1885,18 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 	if opts.BrowserAdBlock {
 		sb.Inbounds = append(sb.Inbounds, proxy.SBInbound{
 			Type:       "mixed",
-			Tag:        "browser-adblock-in",
+			Tag:        browserAdBlockInboundTag,
 			Listen:     "127.0.0.1",
 			ListenPort: BrowserAdBlockSocksPort,
 		})
+		if len(nonBrowserIntoVpnApps(opts)) > 0 {
+			sb.Inbounds = append(sb.Inbounds, proxy.SBInbound{
+				Type:       "mixed",
+				Tag:        browserAdBlockVpnInboundTag,
+				Listen:     "127.0.0.1",
+				ListenPort: BrowserAdBlockVpnPassthroughPort,
+			})
+		}
 	}
 
 	if opts.EnableUpdateInbound {

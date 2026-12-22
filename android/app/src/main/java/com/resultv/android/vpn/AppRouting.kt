@@ -132,6 +132,17 @@ object AppRoutingRepository {
 
     fun engineBlocked(mode: RoutingMode): Set<String> = _state.value.forMode(mode).blocked - ownPackage
 
+    fun browserAdBlockApps(mode: RoutingMode): Set<String> {
+        val rules = _state.value.forMode(mode)
+        val browsers = AppInventory.cachedOrLoadBrowsers()
+        return AppTunnelMembership.mitmEligibleBrowsers(
+            browsers = browsers,
+            outOfVpn = rules.outOfVpn,
+            blocked = rules.blocked,
+            ownPackage = ownPackage,
+        )
+    }
+
     fun disallowedPackages(mode: RoutingMode): Set<String> {
         val rules = _state.value.forMode(mode)
         return rules.outOfVpn - rules.blocked - ownPackage

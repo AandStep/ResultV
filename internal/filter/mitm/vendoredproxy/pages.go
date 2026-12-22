@@ -35,10 +35,18 @@ func buildBlockedPage(session *Session, f *rules.NetworkRule) string {
 
 // newBlockedResponse creates an HTTP response for blocked request
 func newBlockedResponse(session *Session, f *rules.NetworkRule) *http.Response {
-	html := buildBlockedPage(session, f)
-	body := strings.NewReader(html)
-	res := proxyutil.NewResponse(http.StatusInternalServerError, body, session.HTTPRequest)
-	res.Close = true
-	res.Header.Set("Content-Type", "text/html; charset=utf-8")
+	rt := session.Request.RequestType
+	if rt == rules.TypeDocument || rt == rules.TypeSubdocument {
+		html := buildBlockedPage(session, f)
+		body := strings.NewReader(html)
+		res := proxyutil.NewResponse(http.StatusForbidden, body, session.HTTPRequest)
+		res.ContentLength = int64(len(html))
+		res.Close = true
+		res.Header.Set("Content-Type", "text/html; charset=utf-8")
+		return res
+	}
+	res := proxyutil.NewResponse(http.StatusForbidden, nil, session.HTTPRequest)
+	res.ContentLength = 0
+	res.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	return res
 }
