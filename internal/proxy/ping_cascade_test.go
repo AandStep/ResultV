@@ -94,3 +94,42 @@ func TestCascadeRankingAndDisplay(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestCascadePriorityBypassesFullPingEngineSem(t *testing.T) {
+	old := cascadeProbe
+	defer func() { cascadeProbe = old }()
+	cascadeProbe = func(ctx context.Context, p ProxyConfig, bind string) (int64, bool, string) {
+		return 42, true, ""
+	}
+
+	// Забиваем все слоты pingEngineSem, имитируя фоновый пинг списка серверов при старте.
+	for i := 0; i < pingEngineMaxConcurrency; i++ {
+		pingEngineSem <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < pingEngineMaxConcurrency; i++ {
+			<-pingEngineSem
+		}
+	}()
+
+	p := config.ProxyEntry{Type: "HYSTERIA2", IP: "127.0.0.1", Port: 443, Name: "🇵🇱 Польша | Каскад Hysteria2"}
+	m := &Manager{}
+
+	done := make(chan PingResultDTO, 1)
+	go func() {
+		done <- m.Ping(p.IP, p.Port, p.Type, PingConfigFromEntry(p), PingOptions{
+			Type:     config.PingTypeAuto,
+			Timeout:  2 * time.Second,
+			Priority: true,
+		})
+	}()
+
+	select {
+	case r := <-done:
+		if !r.Reachable || r.LatencyMs != 42 {
+			t.Fatalf("ожидали 42ms/reachable, получили %+v", r)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("приоритетный каскадный пинг при подключении застрял в очереди pingEngineSem")
+	}
+}

@@ -101,6 +101,9 @@ type PingOptions struct {
 	// exact budget; for "auto" it is an outer ceiling on top of each probe's
 	// own internal limit, so it can shorten a wait but not extend one.
 	Timeout time.Duration
+	// Priority bypasses pingEngineSem for connect-critical cascade relay probes
+	// so startup/manual connect never queues behind background list pings.
+	Priority bool
 }
 
 type Manager struct {
@@ -2575,6 +2578,9 @@ func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, 
 		return m.pingViaNode(node, proxyType, opts, timeout)
 	case config.PingTypeAuto:
 		if node.cascadePing {
+			if opts.Priority {
+				return measureCascadeImmediate(context.Background(), node, m.pingBindIPv4(), timeout)
+			}
 			return measureCascade(context.Background(), node, m.pingBindIPv4(), timeout)
 		}
 		if isWireGuardType(proxyType) && strings.TrimSpace(node.IP) != "" {
