@@ -15,16 +15,17 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { isProxyListed } from "../utils/proxyPresence";
 import { useConfigContext } from "./ConfigContext";
-import { useLogContext } from "./LogContext";
+import { useLogActions } from "./LogContext";
 import { useDaemonPing } from "../hooks/useDaemonPing";
 import { useDaemonStatus } from "../hooks/useDaemonStatus";
 import { useDaemonControl } from "../hooks/useDaemonControl";
 import wailsAPI from "../utils/wailsAPI";
 
 const ConnectionContext = createContext();
+const TrafficContext = createContext();
 
 /* Сколько кнопка питания не слушает нажатий, когда подключение при запуске
    появилось на экране и когда оно действительно началось. */
@@ -40,7 +41,7 @@ export const ConnectionProvider = ({ children }) => {
         showAlertDialog,
         isApplyingMode,
     } = useConfigContext();
-    const { addLog } = useLogContext();
+    const { addLog } = useLogActions();
 
     const [isConnected, setIsConnected] = useState(false);
     const [isConnecting, setIsConnecting] = useState(false);
@@ -243,37 +244,67 @@ export const ConnectionProvider = ({ children }) => {
         [guardStartupClick, cancelConnect],
     );
 
-    const value = {
-        isConnected,
-        isConnecting: isConnecting || startupPending,
-        isResolving,
-        isDisconnecting,
-        isProxyDead,
-        failedProxy,
-        setFailedProxy,
-        activeProxy,
-        setActiveProxy,
-        stats,
-        speedHistory,
-        uptime,
-        pings,
-        refreshPings,
-        isPinging,
-        isManualPinging,
-        pendingPingIds,
-        isPingPending,
-        isManualPingPending,
-        daemonStatus,
-        disconnectOnly,
-        toggleConnection: guardedToggleConnection,
-        selectAndConnect,
-        deleteProxy,
-        cancelConnect: guardedCancelConnect,
-    };
+    const effectiveIsConnecting = isConnecting || startupPending;
+
+    const value = useMemo(
+        () => ({
+            isConnected,
+            isConnecting: effectiveIsConnecting,
+            isResolving,
+            isDisconnecting,
+            isProxyDead,
+            failedProxy,
+            setFailedProxy,
+            activeProxy,
+            setActiveProxy,
+            pings,
+            refreshPings,
+            isPinging,
+            isManualPinging,
+            pendingPingIds,
+            isPingPending,
+            isManualPingPending,
+            daemonStatus,
+            disconnectOnly,
+            toggleConnection: guardedToggleConnection,
+            selectAndConnect,
+            deleteProxy,
+            cancelConnect: guardedCancelConnect,
+        }),
+        [
+            isConnected,
+            effectiveIsConnecting,
+            isResolving,
+            isDisconnecting,
+            isProxyDead,
+            failedProxy,
+            activeProxy,
+            pings,
+            refreshPings,
+            isPinging,
+            isManualPinging,
+            pendingPingIds,
+            isPingPending,
+            isManualPingPending,
+            daemonStatus,
+            disconnectOnly,
+            guardedToggleConnection,
+            selectAndConnect,
+            deleteProxy,
+            guardedCancelConnect,
+        ],
+    );
+
+    const trafficValue = useMemo(
+        () => ({ stats, speedHistory, uptime }),
+        [stats, speedHistory, uptime],
+    );
 
     return (
         <ConnectionContext.Provider value={value}>
-            {children}
+            <TrafficContext.Provider value={trafficValue}>
+                {children}
+            </TrafficContext.Provider>
         </ConnectionContext.Provider>
     );
 };
@@ -283,6 +314,15 @@ export const useConnectionContext = () => {
     if (!context)
         throw new Error(
             "useConnectionContext must be used within ConnectionProvider",
+        );
+    return context;
+};
+
+export const useTrafficContext = () => {
+    const context = useContext(TrafficContext);
+    if (!context)
+        throw new Error(
+            "useTrafficContext must be used within ConnectionProvider",
         );
     return context;
 };

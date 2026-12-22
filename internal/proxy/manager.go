@@ -698,15 +698,18 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 		m.log.Info(fmt.Sprintf("[PROXY] Подключение ждало завершения предыдущей операции (в т.ч. уборки хвостов) %d мс", waited.Milliseconds()))
 	}
 
+	// Tear down any previous session BEFORE taking m.mu for Phase 1 so that
+	// engine.Stop() / sysProxy.Disable() / sysDNS.Restore() never hold m.mu
+	// across slow I/O (which previously blocked GetStatus() and risked UI
+	// deadlocks when closeInstanceBounded waited on WinTUN). Safe here because
+	// m.opMu already serializes all connect/disconnect/reconnect operations.
+	_ = m.disconnectUnderOpLock()
+
 	// ── Phase 1: quick setup under lock ──────────────────────────────────────
 	m.mu.Lock()
 
 	exitProfile := m.socks5Exit
 	exitEnabled := exitProfile.IsActive()
-
-	if m.connected {
-		m.disconnectLocked()
-	}
 
 	if proxy.SubscriptionURL != "" {
 		m.log.Info(fmt.Sprintf("[PROXY] Подключение (%s)...", proxy.Type))
@@ -984,8 +987,9 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 				m.dnsLeakProtection = dnsLeakProtection
 				m.clearPendingLocked()
 				m.startHealthWatchdogLocked(proxy, mode)
-				m.emitStatusLocked()
+				status := m.snapshotStatusLocked()
 				m.mu.Unlock()
+				m.emitStatusSnapshot(status)
 				return ConnectResultDTO{
 					Success:      true,
 					Message:      fmt.Sprintf("Подключено с ограничениями (туннель не запущен): %s", directAddr),
@@ -1086,8 +1090,9 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 			m.revertDNSOverride()
 			_ = m.engine.Stop()
 			m.clearPendingLocked()
-			m.emitStatusLocked()
+			status := m.snapshotStatusLocked()
 			m.mu.Unlock()
+			m.emitStatusSnapshot(status)
 			if cancelled {
 				return ConnectResultDTO{Message: "Подключение отменено", ErrorCode: "cancelled"}
 			}
@@ -1175,8 +1180,9 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	if err := sys.RaiseProcessPriority(); err != nil {
 		m.log.Warning(fmt.Sprintf("[СИСТЕМА] Не удалось повысить приоритет процесса: %v", err))
 	}
-	m.emitStatusLocked()
+	status := m.snapshotStatusLocked()
 	m.mu.Unlock()
+	m.emitStatusSnapshot(status)
 
 	if proxy.SubscriptionURL != "" {
 		m.log.Success(fmt.Sprintf("[PROXY] Подключено (%s)", proxy.Type))
@@ -2043,8 +2049,6 @@ func (m *Manager) Disconnect() error {
 	wg.Wait()
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if m.connected {
 		m.log.Info("[PROXY] Отключение...")
 	}
@@ -2054,24 +2058,38 @@ func (m *Manager) Disconnect() error {
 	m.socks5ExitBuilt = nil
 	m.firstHopProbePort = 0
 	m.clearPendingLocked()
-	m.emitStatusLocked()
+	status := m.snapshotStatusLocked()
+	m.mu.Unlock()
+
+	if wasConnected {
+		if err := sys.RestoreProcessPriority(); err != nil {
+			m.log.Warning(fmt.Sprintf("[СИСТЕМА] Не удалось вернуть приоритет процесса: %v", err))
+		}
+	}
+	m.emitStatusSnapshot(status)
+	if wasConnected {
+		go sys.TrimProcessMemory()
+	}
 	m.log.Info(fmt.Sprintf("[PROXY] Тайминг отключения: total=%dms", time.Since(disconnectStart).Milliseconds()))
 	return nil
 }
 
-func (m *Manager) disconnectLocked() error {
+// disconnectUnderOpLock tears down an active connection while holding m.opMu
+// (not m.mu). Slow subsystem teardown runs off m.mu so GetStatus() and UI
+// event emission never block or deadlock against WinTUN / sing-box Close().
+func (m *Manager) disconnectUnderOpLock() error {
+	m.mu.Lock()
 	if !m.connected {
+		m.mu.Unlock()
 		return nil
 	}
+	m.stopHealthWatchdogLocked()
+	m.mu.Unlock()
 
 	m.log.Info("[PROXY] Отключение...")
 
-	m.stopHealthWatchdogLocked()
-
 	// Same rationale as Disconnect(): tear down engine, system proxy and system
-	// DNS concurrently — independent subsystems, cost max() not sum(). This also
-	// speeds up the reconnect path (SetMode / connectLocked call this first).
-	// Safe under m.mu: none of these three take m.mu.
+	// DNS concurrently — independent subsystems, cost max() not sum().
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
@@ -2100,9 +2118,15 @@ func (m *Manager) disconnectLocked() error {
 	}()
 	wg.Wait()
 
+	m.mu.Lock()
 	m.connected = false
 	m.proxy = nil
+	m.socks5ExitWired = false
+	m.socks5ExitBuilt = nil
+	m.firstHopProbePort = 0
 	m.clearPendingLocked()
+	status := m.snapshotStatusLocked()
+	m.mu.Unlock()
 
 	// Drop the session-scoped priority bump raised on connect (see
 	// sys.RaiseProcessPriority). A reconnect re-raises it on the next success.
@@ -2110,7 +2134,7 @@ func (m *Manager) disconnectLocked() error {
 		m.log.Warning(fmt.Sprintf("[СИСТЕМА] Не удалось вернуть приоритет процесса: %v", err))
 	}
 
-	m.emitStatusLocked()
+	m.emitStatusSnapshot(status)
 
 	return nil
 }
@@ -3111,13 +3135,18 @@ func (m *Manager) runHealthWatchdog(ctx context.Context, gen uint64, proxy Proxy
 			consecutiveFails = 0
 			consecutiveVetoes = 0
 			var disengageFn func()
+			var emitStatus *StatusDTO
 			if wasDead {
 				m.proxyDead = false
 				m.logWatchdogTick(ks, "VPN-сервер снова доступен")
-				m.emitStatusLocked()
+				s := m.snapshotStatusLocked()
+				emitStatus = &s
 				disengageFn = m.KillSwitchFirewallDisengage
 			}
 			m.mu.Unlock()
+			if emitStatus != nil {
+				m.emitStatusSnapshot(*emitStatus)
+			}
 			if disengageFn != nil {
 				disengageFn()
 			}
@@ -3161,6 +3190,7 @@ func (m *Manager) runHealthWatchdog(ctx context.Context, gen uint64, proxy Proxy
 			m.mu.Unlock()
 			continue
 		}
+		var emitStatus *StatusDTO
 		if consecutiveFails >= failuresBeforeDead && !wasDead {
 			m.proxyDead = true
 			// Subscription servers must never expose the provider's backend
@@ -3186,9 +3216,13 @@ func (m *Manager) runHealthWatchdog(ctx context.Context, gen uint64, proxy Proxy
 			default:
 				m.log.Warning(fmt.Sprintf("[PROXY] %s недоступен", srv))
 			}
-			m.emitStatusLocked()
+			s := m.snapshotStatusLocked()
+			emitStatus = &s
 		}
 		m.mu.Unlock()
+		if emitStatus != nil {
+			m.emitStatusSnapshot(*emitStatus)
+		}
 		if shouldEngage && engageFn != nil {
 			engageFn(engageProxy, engageDNS)
 		}
@@ -3619,15 +3653,22 @@ func (m *Manager) buildStatusLocked(uptime, bytesDown, bytesUp, speedDown, speed
 	}
 }
 
-func (m *Manager) emitStatusLocked() {
-	if m.ctx == nil {
-		return
-	}
+func (m *Manager) snapshotStatusLocked() StatusDTO {
 	var uptime int64
 	if m.connected && !m.connectedAt.IsZero() {
 		uptime = int64(time.Since(m.connectedAt).Seconds())
 	}
-	wailsRuntime.EventsEmit(m.ctx, "status:update", m.buildStatusLocked(uptime, 0, 0, 0, 0))
+	return m.buildStatusLocked(uptime, 0, 0, 0, 0)
+}
+
+// emitStatusSnapshot emits a pre-built StatusDTO over Wails IPC. Must ALWAYS be
+// called without holding m.mu: on Windows, EventsEmit dispatches onto the UI
+// thread, which may concurrently wait on m.mu via GetStatus/Connect/Disconnect.
+func (m *Manager) emitStatusSnapshot(status StatusDTO) {
+	if m.ctx == nil {
+		return
+	}
+	wailsRuntime.EventsEmit(m.ctx, "status:update", status)
 }
 
 func (m *Manager) emitStatus() {

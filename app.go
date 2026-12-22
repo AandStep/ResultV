@@ -136,6 +136,12 @@ type App struct {
 	autoCandidatesMu sync.Mutex
 	autoCandidates   map[string][]config.ProxyEntry
 
+	// Per-entry relay failover ping cache (dual-relay cascade servers that do
+	// not use AUTO groups).
+	relayCacheMu      sync.Mutex
+	relayCache        map[string]relayPairCacheEntry
+	relayPingOverride func(ep config.ProxyEntry, opts proxy.PingOptions) proxy.PingResultDTO
+
 	// How many consecutive mid-session evaluations have agreed that a rival
 	// beats the node in use (see autoRecheckOnce). No mutex: the only writer
 	// and reader is runAutoRecheckLoop's single goroutine, ticking every
@@ -490,6 +496,12 @@ func (a *App) startup(ctx context.Context) {
 	go a.quitOnTermination()
 
 	a.log.SetEmitter(func(eventName string, data any) {
+		// Skip pushing per-connection log events over WebView2 IPC while the
+		// window is hidden in tray. Entries are still kept in the logger ring
+		// buffer and synced via GetLogs when the window becomes visible again.
+		if a.trayHidden.Load() != 0 {
+			return
+		}
 		wailsRuntime.EventsEmit(a.ctx, eventName, data)
 	})
 
@@ -607,6 +619,7 @@ func (a *App) startup(ctx context.Context) {
 		wailsRuntime.EventsEmit(a.ctx, "network:status", status)
 		if status.Online {
 			a.log.Info("[СЕТЬ] Интернет-соединение восстановлено")
+			a.warmupAutoGroupAsync("")
 		} else {
 			a.log.Warning("[СЕТЬ] Интернет-соединение потеряно")
 		}
@@ -628,8 +641,10 @@ func (a *App) startup(ctx context.Context) {
 		if a.log != nil {
 			a.log.Info("[СЕТЬ] Изменился состав сетевых адресов — кэш bind-адреса и подбора AUTO сброшен")
 		}
+		a.warmupAutoGroupAsyncDelayed("", 500*time.Millisecond)
 	})
 	a.netmon.Start(a.ctx)
+	a.warmupAutoGroupAsync("")
 
 	a.tray = system.NewTray(a.trayIcon, system.TrayCallbacks{
 		OnShowWindow: func() {
@@ -711,6 +726,7 @@ func (a *App) startup(ctx context.Context) {
 	if a.startInTray && !a.noTray.Load() {
 		a.trayHidden.Store(1)
 		wailsRuntime.WindowHide(a.ctx)
+		go system.TrimProcessMemory()
 	}
 
 	a.stopControlCenter = a.startControlCenter()
@@ -783,6 +799,7 @@ func (a *App) shutdown(ctx context.Context) {
 		// Shutdown hung (likely sing-box instance.Close() blocking) — force exit
 		// so the singleton mutex is released and the user can relaunch.
 		a.log.Warning("Завершение зависло — принудительный выход")
+		dumpAllGoroutines("shutdown-hang")
 		recordExit("shutdown timed out")
 		os.Exit(0)
 	}
@@ -797,6 +814,7 @@ func (a *App) BeforeClose(ctx context.Context) bool {
 	}
 	a.trayHidden.Store(1)
 	wailsRuntime.WindowHide(ctx)
+	go system.TrimProcessMemory()
 	return true
 }
 
@@ -887,6 +905,9 @@ func (a *App) SaveConfig(cfg config.AppConfig) error {
 		a.log.Error(fmt.Sprintf("Ошибка сохранения конфигурации: %v", err))
 		return err
 	}
+	if cfg.Settings.LastSelectedProxyID != existing.Settings.LastSelectedProxyID {
+		a.warmupAutoGroupAsync(cfg.Settings.LastSelectedProxyID)
+	}
 	a.log.Success("Конфигурация сохранена")
 	return nil
 }
@@ -897,10 +918,14 @@ func (a *App) SaveSettings(settings config.AppSettings) error {
 	if a.config == nil {
 		return fmt.Errorf("config manager not initialized")
 	}
+	prevSelected := a.config.GetConfig().Settings.LastSelectedProxyID
 	settings.LastChangelogVersion = a.config.GetConfig().Settings.LastChangelogVersion
 	if err := a.config.UpdateSettings(settings); err != nil {
 		a.log.Error(fmt.Sprintf("Ошибка сохранения конфигурации: %v", err))
 		return err
+	}
+	if settings.LastSelectedProxyID != prevSelected {
+		a.warmupAutoGroupAsync(settings.LastSelectedProxyID)
 	}
 	a.log.Success("Конфигурация сохранена")
 	return nil
@@ -1508,21 +1533,39 @@ func pingOptionsFromSettings(s config.AppSettings) proxy.PingOptions {
 }
 
 func (a *App) PingProxy(id string, ip string, port int, proxyType string) proxy.PingResultDTO {
-	if a.proxy == nil {
+	if a.proxy == nil && a.relayPingOverride == nil {
 		return proxy.PingResultDTO{}
 	}
 	var (
-		opts proxy.PingOptions
-		node proxy.ProxyConfig
+		opts  proxy.PingOptions
+		node  proxy.ProxyConfig
+		entry config.ProxyEntry
+		found bool
 	)
 	if a.config != nil {
 		cfg := a.config.GetConfig()
 		opts = pingOptionsFromSettings(cfg.Settings)
 		// Copy the entry out immediately: GetConfig hands back shared slices
 		// and holding one past this call is not safe.
-		node, _ = nodeByID(cfg.Proxies, id)
+		for i := range cfg.Proxies {
+			if cfg.Proxies[i].ID == strings.TrimSpace(id) {
+				entry = cfg.Proxies[i]
+				node = proxy.PingConfigFromEntry(entry)
+				found = true
+				break
+			}
+		}
 	} else {
 		opts = pingOptionsFromSettings(config.AppSettings{})
+	}
+	if found {
+		if endpoints := proxy.RelayEntriesFromEntry(entry); len(endpoints) >= 2 {
+			res, _ := a.pingRelayPair(entry.ID, endpoints, opts)
+			return res
+		}
+	}
+	if a.proxy == nil {
+		return proxy.PingResultDTO{}
 	}
 	return a.proxy.Ping(ip, port, proxyType, node, opts)
 }
@@ -1849,6 +1892,7 @@ func (a *App) SyncProxies(proxies []config.ProxyEntry) error {
 		a.log.Info(fmt.Sprintf("[CONFIG] SyncProxies: профилей %d → %d", previousCount, len(proxies)))
 	}
 	a.refreshTrayProxyList()
+	a.warmupAutoGroupAsync("")
 	return nil
 }
 
@@ -2644,6 +2688,18 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 		memberGroup := make(map[string]string, len(entries)-len(indv))
 		grouped := make([]config.ProxyEntry, 0, len(entries)-len(indv))
 		for _, g := range groups {
+			// Derived from the group name, not from its position: a provider
+			// reordering its sections must not shuffle head IDs, which the
+			// frontend uses for favourites and last-selected.
+			autoID := fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(subURL+"auto:"+g.Name)))
+			if proxy.IsRelayFailoverGroup(g) {
+				for i := range g.Members {
+					memberGroup[g.Members[i].ID] = g.Name
+				}
+				headByGroup[g.Name] = proxy.BuildRelayPairEntry(g, autoID, subURL, providerName)
+				continue
+			}
+
 			// Rename auto members to "<flag> TYPE #N" labels. N restarts in
 			// every group: the numbers are per-pool labels, and members are
 			// hidden behind their head anyway.
@@ -2661,10 +2717,6 @@ func (a *App) fetchSubscriptionFromURLWithOptions(subURL string, allowInsecure b
 			}
 
 			membersJSON, _ := json.Marshal(map[string]interface{}{"members": memberIDs})
-			// Derived from the group name, not from its position: a provider
-			// reordering its sections must not shuffle head IDs, which the
-			// frontend uses for favourites and last-selected.
-			autoID := fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(subURL+"auto:"+g.Name)))
 			headByGroup[g.Name] = config.ProxyEntry{
 				ID:              autoID,
 				Name:            g.Name,
@@ -2875,6 +2927,7 @@ func (a *App) RefreshSubscription(subID string) ([]config.ProxyEntry, error) {
 	}
 
 	a.log.Success(fmt.Sprintf("Подписка '%s' обновлена: %d серверов", displayName, visibleCount))
+	a.warmupAutoGroupAsync("")
 	return entries, nil
 }
 
@@ -3237,9 +3290,10 @@ func (a *App) restoreMainWindow() {
 // we exit so the user can relaunch cleanly — the singleton mutex releases on
 // exit, unblocking the new instance.
 func (a *App) verifyWindowOrExit() {
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	if !system.IsMainWindowVisible() {
 		a.log.Warning("Окно не стало видимым после восстановления — возможно WebView2 завис. Перезапустите приложение.")
+		dumpAllGoroutines("window-hang")
 		recordExit("window did not become visible")
 		os.Exit(0)
 	}
@@ -3356,6 +3410,7 @@ func (a *App) setLastSelectedProxy(proxyID string) error {
 		return err
 	}
 	a.refreshTrayProxyList()
+	a.warmupAutoGroupAsync(proxyID)
 	return nil
 }
 
@@ -3713,6 +3768,9 @@ func (a *App) resolveAutoCandidatesWithDiag(proxyID string) ([]config.ProxyEntry
 		return nil, noDiag, nil
 	}
 	if !strings.EqualFold(head.Type, "AUTO") {
+		if relayCandidates := a.resolveRelayPairCandidates(*head); len(relayCandidates) > 0 {
+			return relayCandidates, noDiag, head
+		}
 		return []config.ProxyEntry{*head}, noDiag, head
 	}
 
@@ -3799,6 +3857,115 @@ func (a *App) resolveAutoCandidatesWithDiag(proxyID string) ([]config.ProxyEntry
 		a.log.Info(formatAutoPickLine(head.Name, len(out), ranked[0]))
 	}
 	return out, diag, head
+}
+
+// warmupAutoGroupAsync pre-warms the AUTO sweep cache in the background so that
+// clicking Connect on an AUTO group can start immediately from cache instead of
+// blocking on a cold two-phase probe. When proxyID is empty, warms the selected
+// AUTO group (if any) and up to 3 total AUTO groups sequentially in one
+// background goroutine so switching to another AUTO group (e.g. Cascade) is
+// also instant. Safe to call repeatedly: RankAutoCandidates deduplicates
+// in-flight sweeps and returns immediately on a warm cache hit.
+func (a *App) warmupAutoGroupAsync(proxyID string) {
+	a.warmupAutoGroupAsyncDelayed(proxyID, 0)
+}
+
+func (a *App) warmupAutoGroupAsyncDelayed(proxyID string, delay time.Duration) {
+	if a.config == nil || a.ctx == nil {
+		return
+	}
+	cfg := a.config.GetConfig()
+	targetID := strings.TrimSpace(proxyID)
+
+	const maxWarmupGroups = 3
+	var groups [][]config.ProxyEntry
+	seenHeads := map[string]struct{}{}
+
+	collectGroup := func(head config.ProxyEntry) {
+		if !strings.EqualFold(head.Type, "AUTO") {
+			return
+		}
+		if _, dup := seenHeads[head.ID]; dup {
+			return
+		}
+		seenHeads[head.ID] = struct{}{}
+		memberIDs := extractAutoMembers(head.Extra)
+		if len(memberIDs) == 0 {
+			return
+		}
+		members := make([]config.ProxyEntry, 0, len(memberIDs))
+		for _, id := range memberIDs {
+			if id == "" {
+				continue
+			}
+			for i := range cfg.Proxies {
+				if cfg.Proxies[i].ID == id {
+					members = append(members, cfg.Proxies[i])
+					break
+				}
+			}
+		}
+		if proxy.CountProbeableNodes(members) > 0 {
+			groups = append(groups, members)
+		}
+	}
+
+	if targetID != "" {
+		for i := range cfg.Proxies {
+			if cfg.Proxies[i].ID == targetID {
+				collectGroup(cfg.Proxies[i])
+				break
+			}
+		}
+	} else {
+		if selID := strings.TrimSpace(cfg.Settings.LastSelectedProxyID); selID != "" {
+			for i := range cfg.Proxies {
+				if cfg.Proxies[i].ID == selID {
+					collectGroup(cfg.Proxies[i])
+					break
+				}
+			}
+		}
+		for i := range cfg.Proxies {
+			if len(groups) >= maxWarmupGroups {
+				break
+			}
+			if strings.EqualFold(cfg.Proxies[i].Type, "AUTO") {
+				collectGroup(cfg.Proxies[i])
+			}
+		}
+	}
+
+	if len(groups) == 0 {
+		return
+	}
+	if a.netmon != nil {
+		if st := a.netmon.GetStatus(); st.CheckedAt != 0 && !st.Online {
+			return
+		}
+	}
+	ctx := a.ctx
+	prevKey := a.getLastAutoNodeKey()
+	go func() {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			if a.netmon != nil {
+				if st := a.netmon.GetStatus(); st.CheckedAt != 0 && !st.Online {
+					return
+				}
+			}
+		}
+		for _, members := range groups {
+			if ctx.Err() != nil {
+				return
+			}
+			proxy.RankAutoCandidates(ctx, members, prevKey)
+		}
+	}()
 }
 
 // autoRecheckInterval is how often a live AUTO session re-measures its group.
@@ -4051,7 +4218,11 @@ func (a *App) connectCandidates(proxyID string, isAuto bool, candidates []config
 	for i, candidate := range candidates {
 		if i > 0 {
 			if a.log != nil {
-				a.log.Info(fmt.Sprintf("[%s] AUTO: узел не поднялся, пробуем следующий — %s", origin, proxyLogLabel(candidate)))
+				if isAuto {
+					a.log.Info(fmt.Sprintf("[%s] AUTO: узел не поднялся, пробуем следующий — %s", origin, proxyLogLabel(candidate)))
+				} else {
+					a.log.Info(fmt.Sprintf("[%s] Основной релей не поднялся, пробуем резервный — %s", origin, proxyLogLabel(candidate)))
+				}
 			}
 			// Tear down only the engine here, NOT a.Disconnect(): that also
 			// disables the kill switch (app.go's Disconnect, ~line 733-736),

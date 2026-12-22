@@ -28,6 +28,7 @@ import { useTranslation } from "react-i18next";
 import { useConfigContext } from "../../context/ConfigContext";
 import { PAGE_ADD, forgetPage, usePageState } from "../../hooks/usePageMemory";
 import useProxyImport from "../../hooks/useProxyImport";
+import wailsAPI from "../../utils/wailsAPI";
 import AddPage, { ADD_PAGE_PROTOCOLS } from "./AddPage";
 import AddConfirmDialog from "./AddConfirmDialog";
 import AppSidebar from "./AppSidebar";
@@ -63,15 +64,25 @@ export default function AddScreen() {
   /* Списки маршрутизации из подписки по умолчанию не берём — так нарисовано
      в макете и так подтвердил дизайнер. */
   const [routing, setRouting] = usePageState(PAGE_ADD, "routing", false);
-  const fileRef = useRef(null);
+  const pickingRef = useRef(false);
 
-  const onFile = (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => importText(String(e.target.result || ""), file.name || "");
-    reader.readAsText(file);
+  const onFromFile = async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    try {
+      const file = await wailsAPI.pickTextFile("import", t("addPage.fromFile"));
+      if (!file) return;
+      await importText(String(file.content || ""), file.name || "");
+    } catch (err) {
+      console.error("Failed to pick file:", err);
+      showAlertDialog({
+        title: t("common.error"),
+        message: String(err?.message || err),
+        variant: "danger",
+      });
+    } finally {
+      pickingRef.current = false;
+    }
   };
 
   const onClipboard = async () => {
@@ -115,20 +126,12 @@ export default function AddScreen() {
         onProtocolChange={setProtocol}
         value={value}
         onValueChange={setValue}
-        onFromFile={() => fileRef.current?.click()}
+        onFromFile={onFromFile}
         onFromClipboard={onClipboard}
         onSubmit={() => importText(value)}
         busy={busy}
         text={text}
         sidebar={<AppSidebar />}
-      />
-
-      <input
-        ref={fileRef}
-        type="file"
-        hidden
-        accept=".txt,.json,.conf,.yaml,.yml,.b64"
-        onChange={onFile}
       />
 
       {preview && (

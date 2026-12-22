@@ -80,15 +80,36 @@ export const TitleBar = ({ overlay = false }) => {
   useEffect(() => {
     if (platform !== "windows") return undefined;
     let cancelled = false;
+    let inFlight = false;
+    let timerId = null;
+
     const sync = async () => {
-      const v = await WindowIsMaximised();
-      if (!cancelled) setIsMaximised(v);
+      if (cancelled || inFlight || document.hidden) return;
+      inFlight = true;
+      try {
+        const v = await WindowIsMaximised();
+        if (!cancelled) setIsMaximised(v);
+      } finally {
+        inFlight = false;
+      }
     };
+
+    const scheduleSync = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        sync();
+      }, 80);
+    };
+
     sync();
-    const id = window.setInterval(sync, 500);
+    window.addEventListener("resize", scheduleSync);
+    document.addEventListener("visibilitychange", scheduleSync);
     return () => {
       cancelled = true;
-      window.clearInterval(id);
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener("resize", scheduleSync);
+      document.removeEventListener("visibilitychange", scheduleSync);
     };
   }, [platform]);
 

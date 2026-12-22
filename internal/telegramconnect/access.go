@@ -19,8 +19,8 @@ import (
 const (
 	AccessPath     = Prefix + "/access/"
 	AccessLifetime = 10 * time.Minute
-	AccessName     = "🇩🇪 Временный доступ к Telegram"
 	AccessTitle    = "Временный доступ к Telegram"
+	AccessName     = AccessTitle
 
 	accessTag          = "RV_TG_ACCESS"
 	accessUserPrefix   = "rv_tg_"
@@ -39,14 +39,19 @@ type AccessConfig struct {
 	Address      string
 	Port         int
 	ServerName   string
+	XHTTPPath    string
 	PublicKey    string
 	ShortID      string
 }
 
 func (c AccessConfig) complete() bool {
+	validTransport := c.PublicKey != "" && c.ShortID != ""
+	if c.XHTTPPath != "" {
+		validTransport = strings.HasPrefix(c.XHTTPPath, "/") && !strings.ContainsAny(c.XHTTPPath, "?#\r\n ")
+	}
 	return c.RemnawaveURL != "" && c.Token != "" && accessUUID.MatchString(c.Squad) &&
 		c.Address != "" && c.Port > 0 && c.Port < 65536 && c.ServerName != "" &&
-		c.PublicKey != "" && c.ShortID != ""
+		validTransport
 }
 
 type accessLease struct {
@@ -207,42 +212,65 @@ func (b *AccessIssuer) RunSweeper(ctx context.Context, report func(error)) {
 	}
 }
 
+func (b *AccessIssuer) name() string {
+	if b.cfg.XHTTPPath != "" {
+		return "🇳🇱 " + AccessTitle + " | Каскад"
+	}
+	return AccessName
+}
+
 func (b *AccessIssuer) link(lease accessLease) string {
 	query := url.Values{
-		"type": {"tcp"}, "security": {"reality"}, "encryption": {"none"},
-		"flow": {"xtls-rprx-vision"}, "fp": {"chrome"}, "sni": {b.cfg.ServerName},
-		"pbk": {b.cfg.PublicKey}, "sid": {b.cfg.ShortID},
+		"encryption": {"none"}, "fp": {"chrome"}, "sni": {b.cfg.ServerName},
+	}
+	if b.cfg.XHTTPPath != "" {
+		query.Set("type", "xhttp")
+		query.Set("security", "tls")
+		query.Set("mode", "auto")
+		query.Set("path", b.cfg.XHTTPPath)
+	} else {
+		query.Set("type", "tcp")
+		query.Set("security", "reality")
+		query.Set("flow", "xtls-rprx-vision")
+		query.Set("pbk", b.cfg.PublicKey)
+		query.Set("sid", b.cfg.ShortID)
 	}
 	u := url.URL{
 		Scheme: "vless", User: url.User(lease.uuid),
 		Host:     net.JoinHostPort(b.cfg.Address, strconv.Itoa(b.cfg.Port)),
-		RawQuery: query.Encode(), Fragment: AccessName,
+		RawQuery: query.Encode(), Fragment: b.name(),
 	}
 	return u.String()
 }
 
 func (b *AccessIssuer) outbound(lease accessLease) map[string]any {
+	user := map[string]any{"id": lease.uuid, "encryption": "none"}
+	var stream map[string]any
+	if b.cfg.XHTTPPath != "" {
+		stream = map[string]any{
+			"network": "xhttp", "security": "tls",
+			"tlsSettings":   map[string]any{"serverName": b.cfg.ServerName, "fingerprint": "chrome"},
+			"xhttpSettings": map[string]any{"mode": "auto", "path": b.cfg.XHTTPPath},
+		}
+	} else {
+		user["flow"] = "xtls-rprx-vision"
+		stream = map[string]any{
+			"network": "tcp", "tcpSettings": map[string]any{}, "security": "reality",
+			"realitySettings": map[string]any{
+				"serverName": b.cfg.ServerName, "publicKey": b.cfg.PublicKey,
+				"shortId": b.cfg.ShortID, "fingerprint": "chrome",
+			},
+		}
+	}
 	return map[string]any{
 		"tag":      "proxy",
 		"protocol": "vless",
 		"settings": map[string]any{"vnext": []any{map[string]any{
 			"address": b.cfg.Address,
 			"port":    b.cfg.Port,
-			"users": []any{map[string]any{
-				"id": lease.uuid, "encryption": "none", "flow": "xtls-rprx-vision",
-			}},
+			"users":   []any{user},
 		}}},
-		"streamSettings": map[string]any{
-			"network":     "tcp",
-			"tcpSettings": map[string]any{},
-			"security":    "reality",
-			"realitySettings": map[string]any{
-				"serverName":  b.cfg.ServerName,
-				"publicKey":   b.cfg.PublicKey,
-				"shortId":     b.cfg.ShortID,
-				"fingerprint": "chrome",
-			},
-		},
+		"streamSettings": stream,
 	}
 }
 

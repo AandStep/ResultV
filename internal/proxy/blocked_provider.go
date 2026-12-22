@@ -500,7 +500,7 @@ func defaultPublicSourceTemplates(country string) []string {
 	if cc == "" {
 		return nil
 	}
-	if cc == "ru" {
+	if cc == "ru" || cc == "ua" {
 		// NO citizenlab/test-lists here. That corpus is a censorship-MEASUREMENT
 		// list — sites researchers probe for blocking — not a "blocked, send via
 		// VPN" list. Its global.csv+ru.csv contributed ~20k .ru entries to the
@@ -509,8 +509,9 @@ func defaultPublicSourceTemplates(country string) []string {
 		// buildRoute emits the block-list as domain_suffix, a bare 2LD like
 		// yandex.ru swallowed every subdomain, so Smart mode dragged Russian
 		// traffic — including mc.yandex.ru and other counters embedded in nearly
-		// every RU page — through the tunnel. RU is covered by the registry and
-		// service lists below, which is what "blocked" actually means here.
+		// every RU page — through the tunnel. RU (and UA — including Crimea/Donbas
+		// ISPs that resolve as UA in GeoIP while sitting behind RU TSPU) is covered
+		// by the registry and service lists below.
 		return []string{
 			// Реестровые + «режут RU» списки. Re:filter domains_all ~86k записей,
 			// 1.4 MB — в лимит 8 MB LimitReader укладывается с запасом.

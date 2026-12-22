@@ -46,6 +46,7 @@ func main() {
 		Address:      os.Getenv("ACCESS_ADDRESS"),
 		Port:         port,
 		ServerName:   os.Getenv("ACCESS_SERVER_NAME"),
+		XHTTPPath:    os.Getenv("ACCESS_XHTTP_PATH"),
 		PublicKey:    os.Getenv("ACCESS_PUBLIC_KEY"),
 		ShortID:      os.Getenv("ACCESS_SHORT_ID"),
 	})

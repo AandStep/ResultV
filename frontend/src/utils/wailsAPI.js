@@ -676,6 +676,7 @@ export const wailsAPI = {
   setSocks5ExitEnabled: (enabled) => callApp("SetSocks5ExitEnabled", [enabled]),
   checkSocks5Exit: () => callApp("CheckSocks5Exit"),
   getSocks5ExitStatus: () => callApp("GetSocks5ExitStatus", [], {}),
+  pickTextFile: (kind, title) => callApp("PickTextFile", [kind || "import", title || ""]),
 };
 
 /*

@@ -140,17 +140,17 @@ func TestBuildProxyOutboundHysteria2_ObfsSanitizationAndHopClamp(t *testing.T) {
 			wantType: "salamander",
 		},
 		{
-			name:     "sub-5s single hop clamped to 5s",
-			extra:    map[string]interface{}{"password": "pw", "hop_interval": "2s"},
+			name:     "sub-30s single hop clamped to 30s",
+			extra:    map[string]interface{}{"password": "pw", "hop_interval": "5s"},
 			wantObfs: false,
-			wantHop:  "5s",
+			wantHop:  "30s",
 		},
 		{
-			name:     "sub-5s range both ends clamped to 5s",
-			extra:    map[string]interface{}{"password": "pw", "hop_interval": "2-4"},
+			name:     "sub-30s range both ends clamped to 30s",
+			extra:    map[string]interface{}{"password": "pw", "hop_interval": "2-10"},
 			wantObfs: false,
-			wantHop:  "5s",
-			wantMax:  "5s",
+			wantHop:  "30s",
+			wantMax:  "30s",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

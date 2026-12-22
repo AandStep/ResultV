@@ -19,15 +19,14 @@ import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import wailsAPI from "../utils/wailsAPI";
 import { adminRestartDialog } from "../utils/adminDialog";
+import { parseExtra } from "../utils/pingSort";
 import { isEndpointProtocol } from "../utils/proxyParser";
 import { useToast } from "../context/ToastContext";
 
-// Shown once per app launch. Deliberately a module variable rather than a
-// setting: "once per launch" literally means it should reset on restart, and
-// the running status label already carries the information on every later
-// connect — this toast only explains WHY the wait is long, which is worth
-// saying once.
-let autoResolveHintShown = false;
+function hasRelayEndpoints(proxy) {
+    const extra = parseExtra(proxy?.extra);
+    return Array.isArray(extra?.relay_endpoints) && extra.relay_endpoints.length > 1;
+}
 
 export const useDaemonControl = (
     isConnected,
@@ -185,10 +184,15 @@ export const useDaemonControl = (
     // ping sweep, which measured a bare TCP connect and knew nothing about
     // past connect failures.
     const getConnectCandidates = useCallback(async (proxyToResolve) => {
-        if (proxyToResolve?.type?.toUpperCase() !== "AUTO") {
+        const isAuto = proxyToResolve?.type?.toUpperCase() === "AUTO";
+        const isRelayPair = !isAuto && hasRelayEndpoints(proxyToResolve);
+        if (!isAuto && !isRelayPair) {
             return [proxyToResolve];
         }
         const ranked = await wailsAPI.resolveAutoCandidates(proxyToResolve.id);
+        if (isRelayPair && (!Array.isArray(ranked) || ranked.length === 0)) {
+            return [proxyToResolve];
+        }
         /* Пусто — значит пусто. Раньше здесь стоял откат на саму AUTO-запись, и
            это был худший из возможных исходов: у заголовка группы нет ни
            адреса, ни протокола, ядро собирало из него http-аутбаунд с пустым
@@ -356,6 +360,7 @@ export const useDaemonControl = (
                     return;
                 }
                 const isAuto = targetProxy?.type?.toUpperCase() === "AUTO";
+                const canFailover = isAuto || hasRelayEndpoints(targetProxy);
                 epoch = claimConnect();
 
                 // Tell the UI about the choice BEFORE awaiting the resolve.
@@ -370,16 +375,6 @@ export const useDaemonControl = (
                 }
 
                 let candidates;
-                if (isAuto && !autoResolveHintShown) {
-                    autoResolveHintShown = true;
-                    showToast({
-                        variant: "info",
-                        message: t("toast.autoResolveHint"),
-                        // Longer than the default: this sentence takes more
-                        // than four seconds to read.
-                        duration: 6000,
-                    });
-                }
                 // Scoped narrowly around the one await: this function and
                 // selectAndConnect have no outer finally, they reset their
                 // flags twice over (tail of try, and catch). Joining that
@@ -388,7 +383,7 @@ export const useDaemonControl = (
                 try {
                     candidates = (await getConnectCandidates(targetProxy)).slice(
                         0,
-                        isAuto ? AUTO_MAX_ATTEMPTS : 1,
+                        canFailover ? AUTO_MAX_ATTEMPTS : 1,
                     );
                 } finally {
                     /*
@@ -430,9 +425,14 @@ export const useDaemonControl = (
                         return;
                     }
                     const candidate = candidates[i];
-                    if (isAuto && i > 0) {
+                    if (canFailover && i > 0) {
                         const label = candidate.name || `${candidate.ip}:${candidate.port}`;
-                        addLog(`Auto: пробуем следующий узел (${label})...`, "info");
+                        addLog(
+                            isAuto
+                                ? `Auto: пробуем следующий узел (${label})...`
+                                : `Основной релей не ответил, пробуем резервный (${label})...`,
+                            "info",
+                        );
                         try { await wailsAPI.disconnect(); } catch {}
                     }
                     res = await wailsAPI.connect(
@@ -460,7 +460,7 @@ export const useDaemonControl = (
                     }
                     if (res.success) break;
                     if (isTerminalErrorCode(res.errorCode)) break;
-                    if (!isAuto) break;
+                    if (!canFailover) break;
                 }
 
                 /* Пока шли попытки, запуск могли прервать — тогда соединение
@@ -676,6 +676,7 @@ export const useDaemonControl = (
                 const live = isConnected && !tookOver;
 
                 const isAuto = proxy?.type?.toUpperCase() === "AUTO";
+                const canFailover = isAuto || hasRelayEndpoints(proxy);
 
                 // Tell the UI about the choice BEFORE awaiting the resolve.
                 // For an AUTO group that await runs a two-phase probe over
@@ -689,16 +690,6 @@ export const useDaemonControl = (
                 }
 
                 let candidates;
-                if (isAuto && !autoResolveHintShown) {
-                    autoResolveHintShown = true;
-                    showToast({
-                        variant: "info",
-                        message: t("toast.autoResolveHint"),
-                        // Longer than the default: this sentence takes more
-                        // than four seconds to read.
-                        duration: 6000,
-                    });
-                }
                 // Scoped narrowly around the one await: this function and
                 // toggleConnection have no outer finally, they reset their
                 // flags twice over (tail of try, and catch). Joining that
@@ -707,7 +698,7 @@ export const useDaemonControl = (
                 try {
                     candidates = (await getConnectCandidates(proxy)).slice(
                         0,
-                        isAuto ? AUTO_MAX_ATTEMPTS : 1,
+                        canFailover ? AUTO_MAX_ATTEMPTS : 1,
                     );
                 } finally {
                     /*
@@ -769,9 +760,14 @@ export const useDaemonControl = (
                         return;
                     }
                     const candidate = candidates[i];
-                    if (isAuto && i > 0) {
+                    if (canFailover && i > 0) {
                         const label = candidate.name || `${candidate.ip}:${candidate.port}`;
-                        addLog(`Auto: пробуем следующий узел (${label})...`, "info");
+                        addLog(
+                            isAuto
+                                ? `Auto: пробуем следующий узел (${label})...`
+                                : `Основной релей не ответил, пробуем резервный (${label})...`,
+                            "info",
+                        );
                         try { await wailsAPI.disconnect(); } catch {}
                     }
                     res = await wailsAPI.connect(
@@ -799,7 +795,7 @@ export const useDaemonControl = (
                     }
                     if (res.success) break;
                     if (isTerminalErrorCode(res.errorCode)) break;
-                    if (!isAuto) break;
+                    if (!canFailover) break;
                 }
 
                 /* Пока шли попытки, запуск могли прервать — тогда соединение

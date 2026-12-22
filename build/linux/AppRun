@@ -92,4 +92,8 @@ sudo $CMD"
 	fi
 fi
 
+# Disable WebKitGTK DMA-BUF renderer by default to avoid startup crashes on
+# Wayland / NVIDIA / Cinnamon 6.8 (Linux Mint 27) unless explicitly overridden.
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+
 exec "$BIN" "$@"

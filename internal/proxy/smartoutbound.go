@@ -312,7 +312,34 @@ func isWebTLS(metadata adapter.InboundContext) bool {
 		(!addr.IsValid() || addr.IsGlobalUnicast() && !addr.IsPrivate())
 }
 
+var teredoPrefix = netip.MustParsePrefix("2001::/32")
+
+// isLocalOrNonRoutableAddr reports whether addr is a local, private,
+// link-local, multicast, or Teredo address that must never be raced through a
+// remote VPN node or counted against directHealth.
+func isLocalOrNonRoutableAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	return teredoPrefix.Contains(addr)
+}
+
+func isLocalOrNonRoutableDestination(metadata adapter.InboundContext) bool {
+	if strings.TrimSpace(metadata.Domain) != "" {
+		return false
+	}
+	return isLocalOrNonRoutableAddr(metadata.Destination.Addr)
+}
+
 func (s *smartOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	if destination.IsIP() && isLocalOrNonRoutableAddr(destination.Addr) {
+		return s.direct.DialContext(ctx, network, destination)
+	}
 	choice := chooseDirect
 	if metadata := adapter.ContextFrom(ctx); metadata != nil {
 		choice = s.decide(metadata)
@@ -324,6 +351,9 @@ func (s *smartOutbound) DialContext(ctx context.Context, network string, destina
 }
 
 func (s *smartOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	if destination.IsIP() && isLocalOrNonRoutableAddr(destination.Addr) {
+		return s.direct.ListenPacket(ctx, destination)
+	}
 	choice := chooseDirect
 	if metadata := adapter.ContextFrom(ctx); metadata != nil {
 		choice = s.decide(metadata)
@@ -353,6 +383,10 @@ func (s *smartOutbound) attributeProxy(conn net.Conn, metadata adapter.InboundCo
 }
 
 func (s *smartOutbound) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if isLocalOrNonRoutableDestination(metadata) {
+		s.dispatchTCP(ctx, conn, metadata, onClose, chooseDirect)
+		return
+	}
 	rec, known := s.lookupAndRefresh(&metadata)
 	choice := choiceFrom(rec, known)
 	webTLS := isWebTLS(metadata)
@@ -865,6 +899,10 @@ func (d constantDialer) ListenPacket(ctx context.Context, destination M.Socksadd
 }
 
 func (s *smartOutbound) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+	if isLocalOrNonRoutableDestination(metadata) {
+		s.dispatchPacket(ctx, s.direct, conn, metadata, onClose)
+		return
+	}
 	// A QUIC Initial is cryptographically bound to its connection ID, so there
 	// is nothing to replay and no race to run: decideSmartUDP works off what is
 	// already known, and refusing is its answer to everything it cannot send

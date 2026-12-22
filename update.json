@@ -1,19 +1,29 @@
 {
   "version": "3.8.2",
   "releaseTitle": {
-    "ru": "Улучшены разбор серверов и автоматический пинг",
-    "en": "Improved server parsing and automatic ping"
+    "ru": "Меньше потребление памяти, быстрый AUTO и исправления стабильности",
+    "en": "Lower memory usage, faster AUTO selection, and stability fixes"
   },
   "releaseNotes": [
     {
       "type": "improve",
-      "ru": "Улучшен разбор серверов в подписках. ResultV распознаёт компактный формат VLESS, сохраняет настройки XHTTP, порядок серверов и флаги групп «Авто».",
-      "en": "Improved subscription parsing. ResultV recognizes compact VLESS configurations and preserves XHTTP settings, server order and flags for Auto groups."
+      "ru": "Снижено потребление памяти и нагрузка на интерфейс: Go-рантайм ограничен по памяти и сбрасывает лишнее при сворачивании в трей и отключении, отключён GPU-рендер WebView2, а обновления трафика и логов больше не вызывают лишних перерисовок.",
+      "en": "Reduced memory usage and UI overhead: Go runtime memory is capped and trimmed when minimizing to tray or disconnecting, WebView2 GPU rendering is disabled, and traffic/log updates no longer trigger unnecessary re-renders."
     },
     {
       "type": "improve",
-      "ru": "Автоматический пинг и автовыбор сервера теперь учитывают задержку по всему маршруту через каскад.",
-      "en": "Automatic ping and server selection now account for latency along the entire cascade route."
+      "ru": "Ускорен автовыбор сервера (AUTO): рейтинг прогревается в фоне при запуске, обновлении подписки и смене сети, кэш отдаёт результат мгновенно с фоновым обновлением, а медленные и недоступные узлы больше не задерживают подключение.",
+      "en": "Faster AUTO server selection: rankings warm up in the background on startup, subscription refresh, and network changes, stale-while-revalidate caching responds immediately, and slow or unreachable nodes no longer delay connection."
+    },
+    {
+      "type": "fix",
+      "ru": "Устранены зависания интерфейса при отключении и сворачивании/разворачивании окна Windows, а выбор файлов при импорте профилей и резервных копий переведён на нативный диалог системы.",
+      "en": "Fixed UI freezes during disconnect and Windows taskbar restore, and switched profile and backup file selection to the native OS file dialog."
+    },
+    {
+      "type": "fix",
+      "ru": "Улучшена совместимость на Linux (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): по умолчанию отключён DMA-BUF рендерер WebKitGTK и добавлена поддержка пакета libgtk-3-0t64.",
+      "en": "Improved Linux compatibility (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): WebKitGTK DMA-BUF renderer is disabled by default and libgtk-3-0t64 packaging dependency is supported."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",

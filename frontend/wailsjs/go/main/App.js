@@ -202,6 +202,10 @@ export function PickAppForWhitelist() {
   return window['go']['main']['App']['PickAppForWhitelist']();
 }
 
+export function PickTextFile(arg1, arg2) {
+  return window['go']['main']['App']['PickTextFile'](arg1, arg2);
+}
+
 export function PingProxy(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['PingProxy'](arg1, arg2, arg3, arg4);
 }

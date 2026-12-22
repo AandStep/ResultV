@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -72,6 +73,51 @@ func newTestAccess(t *testing.T, panel *fakeRemnawave) *AccessIssuer {
 func TestAccessIssuerIsDisabledWithoutFullConfig(t *testing.T) {
 	if NewAccessIssuer(AccessConfig{RemnawaveURL: "http://x", Token: "t"}) != nil {
 		t.Fatal("partial configuration must disable temporary access")
+	}
+}
+
+func TestTelegramAccessNameDoesNotAssumeGermany(t *testing.T) {
+	if strings.Contains(AccessName, "🇩🇪") {
+		t.Fatal("the endpoint can move, so a fixed German flag is misleading")
+	}
+}
+
+func TestTelegramCascadeFormats(t *testing.T) {
+	access := newTestAccess(t, &fakeRemnawave{})
+	access.cfg.PublicKey, access.cfg.ShortID = "", ""
+	access.cfg.ServerName = "relay.example.org"
+	access.cfg.XHTTPPath = "/test/telegram"
+	if !access.cfg.complete() {
+		t.Fatal("XHTTP TLS must work without Reality parameters")
+	}
+	lease := accessLease{uuid: "00000000-0000-4000-8000-000000000001"}
+	link := access.link(lease)
+	u, err := url.Parse(link)
+	if err != nil || !strings.Contains(u.Fragment, "Каскад") || u.Host != "203.0.113.7:2444" {
+		t.Fatal("incorrect relay label or address")
+	}
+	q := u.Query()
+	if q.Get("type") != "xhttp" || q.Get("security") != "tls" || q.Get("sni") != access.cfg.ServerName || q.Get("path") != "/test/telegram" || q.Get("mode") != "auto" || q.Has("flow") || q.Has("pbk") || q.Has("sid") || q.Has("allowInsecure") {
+		t.Fatal("unexpected TLS link parameters")
+	}
+	body, ok := access.appendTo([]byte(expiredJSON), "application/json", lease)
+	var configs []map[string]any
+	if !ok || json.Unmarshal(body, &configs) != nil || len(configs) != 3 || configs[2]["remarks"] != u.Fragment {
+		t.Fatal("incorrect access row")
+	}
+	out, _ := json.Marshal(configs[2]["outbounds"])
+	for _, s := range []string{`"network":"xhttp"`, `"security":"tls"`, `"serverName":"relay.example.org"`, `"path":"/test/telegram"`, `"mode":"auto"`} {
+		if !strings.Contains(string(out), s) {
+			t.Errorf("missing %s", s)
+		}
+	}
+	if strings.Contains(string(out), "reality") || strings.Contains(string(out), "flow") || strings.Contains(string(out), "allowInsecure") {
+		t.Fatal("unexpected JSON transport")
+	}
+	raw, ok := access.appendTo([]byte(base64.StdEncoding.EncodeToString([]byte("vless://test"))), "text/plain", lease)
+	decoded, err := base64.StdEncoding.DecodeString(string(raw))
+	if !ok || err != nil || !strings.Contains(string(decoded), link) {
+		t.Fatal("incorrect base64 access row")
 	}
 }
 
@@ -162,7 +208,7 @@ func subscriptionReply(expire int64, contentType, body string) http.HandlerFunc 
 func fetch(t *testing.T, url string) (*http.Response, string) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	req.Header.Set("User-Agent", "ResultV/3.8.1/Windows/11")
+	req.Header.Set("User-Agent", "ResultV/3.8.3/Windows/11")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +232,7 @@ func TestGatewayKeepsActiveSubscriptionIntact(t *testing.T) {
 	if got != body || resp.Header.Get("Routing") == "" || resp.Header.Get("Profile-Title") == "" {
 		t.Fatalf("active subscription changed: %q %v", got, resp.Header)
 	}
-	if seen.URL.Path != "/api/sub/AbCdEf123/json" || seen.URL.RawQuery != "x=1" || seen.UserAgent() != "ResultV/3.8.1/Windows/11" {
+	if seen.URL.Path != "/api/sub/AbCdEf123/json" || seen.URL.RawQuery != "x=1" || seen.UserAgent() != "ResultV/3.8.3/Windows/11" {
 		t.Fatalf("upstream saw %s?%s UA %q", seen.URL.Path, seen.URL.RawQuery, seen.UserAgent())
 	}
 	if seen.Header.Get("X-Forwarded-Proto") != "https" || seen.Header.Get("X-Forwarded-For") == "" {

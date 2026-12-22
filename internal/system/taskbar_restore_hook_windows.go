@@ -15,28 +15,13 @@
 
 //go:build windows
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 package system
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -45,30 +30,29 @@ import (
 const WailsWindowClassResultV = "ResultVMainWClass"
 
 const (
-	wmActivate   = 0x0006
-	wmSysCommand = 0x0112
-	scRestore    = 0xF120
-	waInactive   = 0
-
-	taskbarSubclassID = 0x52504741
+	eventSystemForeground  = 0x0003
+	eventSystemMinimizeEnd = 0x0017
+	winEventOutOfContext   = 0x0000
+	objidWindow            = 0
+	wmQuitMsg              = 0x0012
 )
 
 var (
-	dllComctl32Hook    = windows.NewLazyDLL("comctl32.dll")
-	procSetSubclass    = dllComctl32Hook.NewProc("SetWindowSubclass")
-	procRemoveSubclass = dllComctl32Hook.NewProc("RemoveWindowSubclass")
-	procDefSubclass    = dllComctl32Hook.NewProc("DefSubclassProc")
-
-	dllUser32Hook     = windows.NewLazyDLL("user32.dll")
-	procEnumWindows   = dllUser32Hook.NewProc("EnumWindows")
-	procGetClassNameW = dllUser32Hook.NewProc("GetClassNameW")
-	procGetParent     = dllUser32Hook.NewProc("GetParent")
+	dllUser32Hook       = windows.NewLazyDLL("user32.dll")
+	procEnumWindows     = dllUser32Hook.NewProc("EnumWindows")
+	procGetClassNameW   = dllUser32Hook.NewProc("GetClassNameW")
+	procGetParent       = dllUser32Hook.NewProc("GetParent")
+	procSetWinEventHook = dllUser32Hook.NewProc("SetWinEventHook")
+	procUnhookWinEvent  = dllUser32Hook.NewProc("UnhookWinEvent")
+	procPeekMessageW    = dllUser32Hook.NewProc("PeekMessageW")
 
 	enumSearchMu    sync.Mutex
 	enumSearchClass string
 	enumSearchPID   uint32
 	enumSearchFound windows.HWND
 	enumWindowsCB   = syscall.NewCallback(enumWindowsProc)
+
+	winEventCB = syscall.NewCallback(winEventProc)
 )
 
 type TaskbarRestoreConfig struct {
@@ -96,22 +80,42 @@ func (a *atomicTaskbarCfg) load() *TaskbarRestoreConfig {
 	return a.p
 }
 
-func subclassProc(hWnd uintptr, msg uint32, wParam, lParam, uIdSubclass, dwRefData uintptr) uintptr {
-	cfg := taskbarHookCfg.load()
-	if cfg != nil && cfg.IsHiddenToTray != nil && cfg.IsHiddenToTray() && cfg.OnRestore != nil {
-		switch msg {
-		case wmActivate:
-			if uint32(wParam)&0xFFFF != waInactive {
-				go cfg.OnRestore()
-			}
-		case wmSysCommand:
-			if wParam&0xFFF0 == scRestore&0xFFF0 {
-				go cfg.OnRestore()
-			}
-		}
+// winEventProc handles out-of-context WinEvents for the current process on our
+// dedicated hook thread. Using SetWinEventHook (available since Windows 2000,
+// safe on Windows 10 1607+) avoids cross-thread SetWindowSubclass, which is
+// unsupported by comctl32 and can corrupt Wails's WndProc chain or deadlock
+// the UI thread.
+func winEventProc(_, event, hwnd uintptr, idObject, idChild int32, _, _ uint32) uintptr {
+	if hwnd == 0 || idObject != objidWindow || idChild != 0 {
+		return 0
 	}
-	r, _, _ := procDefSubclass.Call(hWnd, uintptr(msg), wParam, lParam)
-	return r
+	if event != eventSystemForeground && event != eventSystemMinimizeEnd {
+		return 0
+	}
+	cfg := taskbarHookCfg.load()
+	if cfg == nil || cfg.IsHiddenToTray == nil || cfg.OnRestore == nil || !cfg.IsHiddenToTray() {
+		return 0
+	}
+	if isTopLevelWindowWithClass(hwnd, cfg.ClassName) {
+		go cfg.OnRestore()
+	}
+	return 0
+}
+
+func isTopLevelWindowWithClass(hwnd uintptr, className string) bool {
+	if className == "" {
+		return false
+	}
+	par, _, _ := procGetParent.Call(hwnd)
+	if par != 0 {
+		return false
+	}
+	var buf [256]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return false
+	}
+	return windows.UTF16ToString(buf[:n]) == className
 }
 
 func findTopLevelMainHWND(className string) windows.HWND {
@@ -151,84 +155,106 @@ func enumWindowsProc(hwnd, _ uintptr) uintptr {
 	return 1
 }
 
+type winEventMsg struct {
+	HWND    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      struct{ X, Y int32 }
+}
+
 func StartTaskbarRestoreHook(ctx context.Context, cfg TaskbarRestoreConfig) (cleanup func()) {
 	if cfg.ClassName == "" || cfg.OnRestore == nil || cfg.IsHiddenToTray == nil {
 		return func() {}
 	}
+	if err := procSetWinEventHook.Find(); err != nil {
+		return func() {}
+	}
+	if err := procUnhookWinEvent.Find(); err != nil {
+		return func() {}
+	}
+
 	cfgCopy := cfg
 	taskbarHookCfg.store(&cfgCopy)
 
-	scanCtx, cancelScan := context.WithCancel(ctx)
 	done := make(chan struct{})
-	var mu sync.Mutex
-	var hwnd windows.HWND
-	var subFn uintptr
-	installed := false
+	tidReady := make(chan uint32, 1)
+	var stopOnce sync.Once
 
 	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		defer close(done)
-		t := time.NewTicker(120 * time.Millisecond)
-		defer t.Stop()
-		sub := syscall.NewCallback(subclassProc)
-		// CRITICAL: cap retries. Previously this loop ran forever at 8 Hz when
-		// the main window was never found — issuing EnumWindows + per-window
-		// CGO callbacks (GetParent + GetWindowThreadProcessId + GetClassNameW
-		// + UTF16ToString) constantly for the entire session. pprof showed
-		// 104k enumWindowsProc allocations over 28 min, generating sustained
-		// CGO scheduler pressure that competed with sing-tun's packet pump on
-		// locked OS threads — and manifested to the user as gradual browser
-		// lag in tunnel mode that vanished the moment the app closed.
-		//
-		// Wails usually creates the main window within ~1–2 seconds of
-		// startup. 50 attempts × 120 ms = 6 seconds is generous; if the
-		// window isn't found by then, something is wrong with the class
-		// name match (Wails internals may have changed) and continuing to
-		// spin is pure damage. The taskbar-restore feature degrades silently
-		// — the tray icon still works.
-		const maxAttempts = 50
-		attempts := 0
+
+		tid := windows.GetCurrentThreadId()
+		pid := windows.GetCurrentProcessId()
+		// Force creation of the thread's Win32 message queue before publishing
+		// tid so an immediate PostThreadMessageW(WM_QUIT) from stop() never
+		// races with queue creation.
+		var initMsg winEventMsg
+		_, _, _ = procPeekMessageW.Call(uintptr(unsafe.Pointer(&initMsg)), 0, 0, 0, 0)
+		tidReady <- tid
+		hFg, _, _ := procSetWinEventHook.Call(
+			uintptr(eventSystemForeground),
+			uintptr(eventSystemForeground),
+			0,
+			winEventCB,
+			uintptr(pid),
+			0,
+			uintptr(winEventOutOfContext),
+		)
+		hMin, _, _ := procSetWinEventHook.Call(
+			uintptr(eventSystemMinimizeEnd),
+			uintptr(eventSystemMinimizeEnd),
+			0,
+			winEventCB,
+			uintptr(pid),
+			0,
+			uintptr(winEventOutOfContext),
+		)
+		defer func() {
+			if hFg != 0 {
+				_, _, _ = procUnhookWinEvent.Call(hFg)
+			}
+			if hMin != 0 {
+				_, _, _ = procUnhookWinEvent.Call(hMin)
+			}
+		}()
+
+		if hFg == 0 && hMin == 0 {
+			return
+		}
+
+		var m winEventMsg
 		for {
-			select {
-			case <-scanCtx.Done():
-				return
-			case <-t.C:
-				h := findTopLevelMainHWND(cfg.ClassName)
-				if h == 0 {
-					attempts++
-					if attempts >= maxAttempts {
-						return
-					}
-					continue
-				}
-				ok, _, _ := procSetSubclass.Call(uintptr(h), sub, uintptr(taskbarSubclassID), 0)
-				if ok == 0 {
-					attempts++
-					if attempts >= maxAttempts {
-						return
-					}
-					continue
-				}
-				mu.Lock()
-				hwnd = h
-				subFn = sub
-				installed = true
-				mu.Unlock()
+			r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+			if int32(r) <= 0 {
 				return
 			}
+			_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+			_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 		}
 	}()
 
-	return func() {
-		cancelScan()
-		<-done
-		mu.Lock()
-		h := hwnd
-		sf := subFn
-		ok := installed
-		mu.Unlock()
-		if ok && h != 0 && sf != 0 {
-			_, _, _ = procRemoveSubclass.Call(uintptr(h), sf, uintptr(taskbarSubclassID))
-		}
-		taskbarHookCfg.store(nil)
+	tid := <-tidReady
+
+	stop := func() {
+		stopOnce.Do(func() {
+			taskbarHookCfg.store(nil)
+			if tid != 0 {
+				_, _, _ = procPostThreadMessageW.Call(uintptr(tid), uintptr(wmQuitMsg), 0, 0)
+			}
+			<-done
+		})
 	}
+
+	if ctx != nil {
+		go func() {
+			<-ctx.Done()
+			stop()
+		}()
+	}
+
+	return stop
 }

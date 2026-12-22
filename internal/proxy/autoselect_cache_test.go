@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"resultproxy-wails/internal/config"
 )
 
 func TestRankAutoCandidates_SecondCallWithinTTLReusesSweep(t *testing.T) {
@@ -367,5 +369,202 @@ func TestRankAutoCandidates_CacheHitReportsZeroDurations(t *testing.T) {
 	}
 	if second.Phase2Dur != 0 {
 		t.Fatalf("попадание в кэш не должно нести длительность фазы 2 предыдущего свипа, получили %v", second.Phase2Dur)
+	}
+}
+
+func TestRankAutoCandidates_StaleCacheServesImmediatelyAndRefreshesInBackground(t *testing.T) {
+	stubProbeResolver(t)
+	oldTCP, oldTLS, oldBind, oldPick := pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4
+	defer func() {
+		pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4 = oldTCP, oldTLS, oldBind, oldPick
+		ResetAutoSweepCache()
+	}()
+	ResetAutoSweepCache()
+	autoProbeBindsToLAN = func() bool { return false }
+	pickLANBindIPv4 = func() (net.IP, error) { return net.IPv4(192, 168, 1, 5), nil }
+	autoTLSProbe = func(string, int, string, []string) (int64, bool, string) { return 20, true, "" }
+
+	var probes int32
+	refreshed := make(chan struct{}, 1)
+	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
+		n := atomic.AddInt32(&probes, 1)
+		if n > 2 {
+			select {
+			case refreshed <- struct{}{}:
+			default:
+			}
+		}
+		return 30, true, ""
+	}
+
+	nodes := mkNodes("swr1", "swr2")
+	first, _ := RankAutoCandidates(context.Background(), nodes, "")
+	if len(first) != 2 {
+		t.Fatalf("ожидали 2 кандидата, получили %d", len(first))
+	}
+	afterFirst := atomic.LoadInt32(&probes)
+
+	// Состариваем запись за пределы свежего TTL (90s), но внутри stale TTL (10m).
+	key := autoSweepCacheKey(nodes, "")
+	autoSweepMu.Lock()
+	entry := autoSweepCache[key]
+	entry.at = time.Now().Add(-(autoSweepCacheTTL + 5*time.Second))
+	autoSweepCache[key] = entry
+	autoSweepMu.Unlock()
+
+	second, diag := RankAutoCandidates(context.Background(), nodes, "")
+	if !diag.FromCache {
+		t.Fatal("устаревшая запись внутри stale TTL должна отдаваться мгновенно из кэша")
+	}
+	if len(second) != 2 {
+		t.Fatalf("ожидали 2 кандидата из stale-кэша, получили %d", len(second))
+	}
+
+	// Фоновый рефреш обязан запуститься и обновить метку времени кэша.
+	select {
+	case <-refreshed:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("фоновый рефреш stale-кэша так и не стартовал (probes=%d, было %d)", atomic.LoadInt32(&probes), afterFirst)
+	}
+
+	// Дожидаемся завершения фонового flight и проверяем, что запись снова свежая.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		autoSweepMu.Lock()
+		_, running := autoSweepInflight[key]
+		age := time.Since(autoSweepCache[key].at)
+		autoSweepMu.Unlock()
+		if !running && age < autoSweepCacheTTL {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("фоновый рефреш не обновил запись кэша до свежего состояния")
+}
+
+func TestRankAutoCandidates_Phase1EarlyCutoffSkipsHangingNodes(t *testing.T) {
+	stubProbeResolver(t)
+	oldTCP, oldTLS, oldBind, oldPick := pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4
+	oldG1, oldH1 := autoPhase1GraceWindow, autoPhase1HardTimeout
+	defer func() {
+		pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4 = oldTCP, oldTLS, oldBind, oldPick
+		autoPhase1GraceWindow, autoPhase1HardTimeout = oldG1, oldH1
+		ResetAutoSweepCache()
+	}()
+	ResetAutoSweepCache()
+	autoProbeBindsToLAN = func() bool { return false }
+	pickLANBindIPv4 = func() (net.IP, error) { return net.IPv4(192, 168, 1, 5), nil }
+	autoPhase1GraceWindow = 40 * time.Millisecond
+	autoPhase1HardTimeout = 400 * time.Millisecond
+
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	pingTCPProbe = func(host string, _ int) (int64, bool, string) {
+		if host == "hang" {
+			select {
+			case <-unblock:
+			case <-time.After(2 * time.Second):
+			}
+			return 0, false, "timeout"
+		}
+		return 25, true, ""
+	}
+	autoTLSProbe = func(string, int, string, []string) (int64, bool, string) {
+		return 30, true, ""
+	}
+
+	nodes := mkNodes("f1", "f2", "f3", "f4", "f5", "hang")
+	start := time.Now()
+	got, _ := RankAutoCandidates(context.Background(), nodes, "")
+	elapsed := time.Since(start)
+
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("фаза 1 слишком долго ждала висящий узел: %v", elapsed)
+	}
+	if len(got) != 5 {
+		t.Fatalf("ожидали 5 быстрых кандидатов, получили %d", len(got))
+	}
+}
+
+func TestRankAutoCandidates_Phase2SkipsRedundantTransportProbeAndCutsOffSlowTLS(t *testing.T) {
+	stubProbeResolver(t)
+	oldTCP, oldTLS, oldBind, oldPick := pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4
+	oldG2, oldH2 := autoPhase2GraceWindow, autoPhase2HardTimeout
+	defer func() {
+		pingTCPProbe, autoTLSProbe, autoProbeBindsToLAN, pickLANBindIPv4 = oldTCP, oldTLS, oldBind, oldPick
+		autoPhase2GraceWindow, autoPhase2HardTimeout = oldG2, oldH2
+		ResetAutoSweepCache()
+	}()
+	ResetAutoSweepCache()
+	autoProbeBindsToLAN = func() bool { return false }
+	pickLANBindIPv4 = func() (net.IP, error) { return net.IPv4(192, 168, 1, 5), nil }
+	autoPhase2GraceWindow = 40 * time.Millisecond
+	autoPhase2HardTimeout = 400 * time.Millisecond
+
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	var tcpCalls int32
+	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
+		atomic.AddInt32(&tcpCalls, 1)
+		return 20, true, ""
+	}
+	autoTLSProbe = func(host string, _ int, _ string, _ []string) (int64, bool, string) {
+		if host == "snidrop" {
+			select {
+			case <-unblock:
+			case <-time.After(2 * time.Second):
+			}
+			return 0, false, "timeout"
+		}
+		return 25, true, ""
+	}
+
+	nodes := mkNodes("ok1", "ok2", "snidrop")
+	start := time.Now()
+	got, _ := RankAutoCandidates(context.Background(), nodes, "")
+	elapsed := time.Since(start)
+
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("фаза 2 слишком долго ждала SNI-дропнутый узел: %v", elapsed)
+	}
+	if n := atomic.LoadInt32(&tcpCalls); n != 3 {
+		t.Fatalf("в фазе 2 не должно быть повторного TCP-пинга: ожидали 3 вызова (только фаза 1), получили %d", n)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ожидали 2 подтверждённых TLS-кандидата, получили %d", len(got))
+	}
+}
+
+func TestRankAutoCandidates_CascadeGroupIsNotCutOffByPhase1HardTimeout(t *testing.T) {
+	stubProbeResolver(t)
+	oldCascade := cascadeProbe
+	oldH1 := autoPhase1HardTimeout
+	defer func() {
+		cascadeProbe = oldCascade
+		autoPhase1HardTimeout = oldH1
+		ResetAutoSweepCache()
+	}()
+	ResetAutoSweepCache()
+	// Ставим жёсткий предел меньше времени ответа каскада: если бы hardTimeout
+	// применялся к каскадам, все узлы были бы обрублены и группа вернула бы nil.
+	autoPhase1HardTimeout = 30 * time.Millisecond
+	cascadeProbe = func(ctx context.Context, p ProxyConfig, bind string) (int64, bool, string) {
+		select {
+		case <-ctx.Done():
+			return 0, false, "canceled"
+		case <-time.After(80 * time.Millisecond):
+			return 95, true, ""
+		}
+	}
+
+	members := []config.ProxyEntry{
+		{ID: "c1", Type: "VLESS", IP: "127.0.0.1", Port: 443, AutoGroup: "⚡ Авто | Каскад"},
+		{ID: "c2", Type: "VLESS", IP: "127.0.0.1", Port: 444, AutoGroup: "⚡ Авто | Каскад"},
+	}
+	got, _ := RankAutoCandidates(context.Background(), members, "")
+	if len(got) != 2 {
+		t.Fatalf("каскадная группа не должна обрубаться по autoPhase1HardTimeout: ожидали 2 узла, получили %d", len(got))
 	}
 }

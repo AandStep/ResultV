@@ -103,10 +103,25 @@ const (
 	autoThroughputTTL = 24 * time.Hour
 )
 
-// autoSweepCacheTTL is how long a completed ranking stays reusable. Long enough
-// that toggling AUTO off and on does not re-pay for a full sweep, short enough
-// that a node dying mid-session is noticed on the next attempt.
-const autoSweepCacheTTL = 90 * time.Second
+// autoSweepCacheTTL is how long a completed ranking stays fresh without
+// triggering a background refresh.
+// autoSweepCacheStaleTTL is how long a completed ranking can still be served
+// immediately on click (stale-while-revalidate) while a background sweep
+// refreshes it in parallel. Network changes and real connect failures still
+// reset the cache outright via ResetAutoSweepCache.
+const (
+	autoSweepCacheTTL      = 90 * time.Second
+	autoSweepCacheStaleTTL = 10 * time.Minute
+)
+
+// Phase timing budgets for RankAutoCandidates. Declared as vars so unit tests
+// can exercise early-cutoff paths in milliseconds without sleeping seconds.
+var (
+	autoPhase1GraceWindow = 450 * time.Millisecond
+	autoPhase1HardTimeout = 2200 * time.Millisecond
+	autoPhase2GraceWindow = 500 * time.Millisecond
+	autoPhase2HardTimeout = 2200 * time.Millisecond
+)
 
 type autoSweepCacheEntry struct {
 	at         time.Time
@@ -204,7 +219,8 @@ func ResetAutoSweepCache() {
 func lookupAutoSweepCache(key string) ([]config.ProxyEntry, AutoProbeDiagnostics, bool) {
 	autoSweepMu.Lock()
 	defer autoSweepMu.Unlock()
-	return lookupAutoSweepCacheLocked(key)
+	out, diag, ok, _ := lookupAutoSweepCacheLocked(key)
+	return out, diag, ok
 }
 
 // lookupAutoSweepCacheLocked is lookupAutoSweepCache with autoSweepMu already
@@ -212,14 +228,20 @@ func lookupAutoSweepCache(key string) ([]config.ProxyEntry, AutoProbeDiagnostics
 // follows it to happen under one uninterrupted hold of the lock: releasing
 // between them would let two callers both miss the cache and both elect
 // themselves leader, which is the duplicate sweep autoSweepFlight prevents.
-func lookupAutoSweepCacheLocked(key string) ([]config.ProxyEntry, AutoProbeDiagnostics, bool) {
+//
+// stale is true when the entry is past autoSweepCacheTTL but still within
+// autoSweepCacheStaleTTL: the caller can serve it immediately and kick off a
+// single background refresh.
+func lookupAutoSweepCacheLocked(key string) ([]config.ProxyEntry, AutoProbeDiagnostics, bool, bool) {
 	entry, ok := autoSweepCache[key]
 	if !ok || entry.at.IsZero() {
-		return nil, AutoProbeDiagnostics{}, false
+		return nil, AutoProbeDiagnostics{}, false, false
 	}
-	if time.Since(entry.at) >= autoSweepCacheTTL {
-		return nil, AutoProbeDiagnostics{}, false
+	age := time.Since(entry.at)
+	if age >= autoSweepCacheStaleTTL {
+		return nil, AutoProbeDiagnostics{}, false, false
 	}
+	stale := age >= autoSweepCacheTTL
 	// Copy candidates AND both diagnostic slices before handing them out.
 	// app.go's ResolveAutoCandidates keeps the returned slice for the AUTO
 	// group's lifetime (a.autoCandidates[head.ID] = ranked), and a second
@@ -234,7 +256,7 @@ func lookupAutoSweepCacheLocked(key string) ([]config.ProxyEntry, AutoProbeDiagn
 	diag.FromCache = true
 	// A cache hit measured nothing on THIS call — entry.diag's Phase1Dur/
 	// Phase2Dur are wall-clock from whenever this key was originally swept, up
-	// to autoSweepCacheTTL (90s) stale. Carrying those numbers forward would
+	// to autoSweepCacheStaleTTL stale. Carrying those numbers forward would
 	// let any reader that does not check FromCache first (a future log line, a
 	// diagnostics panel, a refactor that drops the branch) print a
 	// long-stale duration as if it were this call's timing. Zeroing them here
@@ -243,7 +265,7 @@ func lookupAutoSweepCacheLocked(key string) ([]config.ProxyEntry, AutoProbeDiagn
 	// first.
 	diag.Phase1Dur = 0
 	diag.Phase2Dur = 0
-	return out, diag, true
+	return out, diag, true, stale
 }
 
 // cloneCandidates and cloneDiag hand every recipient of a shared result — a
@@ -283,7 +305,7 @@ func storeAutoSweepCache(key string, candidates []config.ProxyEntry, diag AutoPr
 	// map without bound over a long session, since nothing else ever removes
 	// a stale entry for a key that is no longer being asked for.
 	for k, e := range autoSweepCache {
-		if now.Sub(e.at) >= autoSweepCacheTTL {
+		if now.Sub(e.at) >= autoSweepCacheStaleTTL {
 			delete(autoSweepCache, k)
 		}
 	}
@@ -517,7 +539,15 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	cacheKey := autoSweepCacheKey(members, previousKey)
 
 	autoSweepMu.Lock()
-	if cached, cachedDiag, ok := lookupAutoSweepCacheLocked(cacheKey); ok {
+	if cached, cachedDiag, ok, stale := lookupAutoSweepCacheLocked(cacheKey); ok {
+		if stale {
+			if _, running := autoSweepInflight[cacheKey]; !running {
+				bgFlight := &autoSweepFlight{done: make(chan struct{})}
+				autoSweepInflight[cacheKey] = bgFlight
+				membersCopy := cloneCandidates(members)
+				go executeAutoSweep(context.Background(), cacheKey, membersCopy, previousKey, bgFlight)
+			}
+		}
 		autoSweepMu.Unlock()
 		return cached, cachedDiag
 	}
@@ -539,6 +569,10 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	autoSweepInflight[cacheKey] = flight
 	autoSweepMu.Unlock()
 
+	return executeAutoSweep(ctx, cacheKey, members, previousKey, flight)
+}
+
+func executeAutoSweep(ctx context.Context, cacheKey string, members []config.ProxyEntry, previousKey string, flight *autoSweepFlight) (candidates []config.ProxyEntry, diag AutoProbeDiagnostics) {
 	defer func() {
 		// Publish before waking the joiners: candidates/diag are the named
 		// return values, already assigned by the time this deferred call runs,
@@ -575,8 +609,39 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 		resolved = map[string]string{}
 	}
 
+	probeableCount := CountProbeableNodes(members)
+	hasCascade := false
+	for _, m := range members {
+		if isProbeableNode(m) && isCascadeEntry(m) {
+			hasCascade = true
+			break
+		}
+	}
+	phase1MinOK := autoShortlistSize
+	if probeableCount > 0 && probeableCount < phase1MinOK {
+		phase1MinOK = (probeableCount + 1) / 2
+		if phase1MinOK < 1 {
+			phase1MinOK = 1
+		}
+	}
+	phase1Budget := autoProbeBudget{
+		minOK:       phase1MinOK,
+		graceWindow: autoPhase1GraceWindow,
+		hardTimeout: autoPhase1HardTimeout,
+	}
+	if hasCascade {
+		// Cascade probes spin up a temporary sing-box engine (gated by
+		// pingEngineSem) and perform a warm HTTPS round-trip over two hops,
+		// which routinely takes 2-3s per wave. A 2.2s hard cutoff would abort
+		// every cascade node before it can answer, leaving the whole cascade
+		// AUTO group empty. Keep graceWindow once enough cascades answer, but
+		// let each cascade probe finish within its own 3s timeout.
+		phase1Budget.hardTimeout = 0
+		phase1Budget.graceWindow = 600 * time.Millisecond
+	}
+
 	tPhase1 := time.Now()
-	fast := probeAutoNodesResolved(ctx, members, DepthFast, resolved)
+	fast := probeNodesWithBudget(ctx, members, DepthFast, resolved, nil, phase1Budget)
 	diag.Phase1Dur = time.Since(tPhase1)
 	fast = dropEmptyKeyResults(fast)
 	diag.Phase1 = fast
@@ -646,19 +711,28 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	shortlist := selectPhase2Shortlist(alive, byKey, previousKey)
 
 	tPhase2 := time.Now()
-	prior := make(map[string]AutoProbeResult)
+	prior := make(map[string]AutoProbeResult, len(alive))
 	for _, r := range alive {
-		if r.Stage == cascadeStage {
-			prior[r.Key] = r
-		}
+		prior[r.Key] = r
 	}
-	full := probeNodesWithPrior(ctx, shortlist, DepthFull, resolved, prior)
+	phase2MinOK := 2
+	if len(shortlist) < phase2MinOK {
+		phase2MinOK = len(shortlist)
+	}
+	phase2Budget := autoProbeBudget{
+		minOK:       phase2MinOK,
+		graceWindow: autoPhase2GraceWindow,
+		hardTimeout: autoPhase2HardTimeout,
+	}
+	full := probeNodesWithBudget(ctx, shortlist, DepthFull, resolved, prior, phase2Budget)
 	diag.Phase2Dur = time.Since(tPhase2)
 	full = dropEmptyKeyResults(full)
 	diag.Phase2 = full
 	for _, r := range full {
-		if r.Stage == cascadeStage {
-			continue // already recorded in phase 1
+		// Non-TLS and cascade nodes reused their Phase 1 measurement directly
+		// (already recorded in Phase 1). Only record freshly measured TLS rows.
+		if r.Stage != "tls" {
+			continue
 		}
 		nodeStats().RecordProbe(r.Key, r.RTTms, r.JitterMs, r.OK, r.Reason)
 	}

@@ -2,7 +2,7 @@
 Type=Application
 Name=ResultV
 Comment=ResultV proxy client
-Exec=/usr/bin/resultv %u
+Exec=env WEBKIT_DISABLE_DMABUF_RENDERER=1 /usr/bin/resultv %u
 Icon=resultv
 Terminal=false
 Categories=Network;
