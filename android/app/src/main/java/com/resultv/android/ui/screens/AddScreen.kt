@@ -2,13 +2,18 @@ package com.resultv.android.ui.screens
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -20,11 +25,20 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.resultv.android.theme.SegoeUi
+import com.resultv.android.theme.isTelevision
+import com.resultv.android.ui.components.LocalTvNavBridge
 import com.resultv.android.ui.components.RvBigButton
 import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
 import com.resultv.android.ui.components.RvCheckbox
+import com.resultv.android.ui.components.SendToTvSheet
+import com.resultv.android.ui.components.TvClickToEditBox
+import com.resultv.android.ui.components.TvReceiveQrDialog
+import com.resultv.android.ui.components.rememberQrScanner
+import com.resultv.android.ui.components.tvFocusRing
+import com.resultv.android.vpn.TvPairTarget
+import com.resultv.android.vpn.parseTvPairUrl
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -146,6 +160,35 @@ fun AddScreen(
         }
     }
 
+    val tv = isTelevision()
+    val tvNav = LocalTvNavBridge.current
+    val hasCamera = remember(ctx) {
+        ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
+    val showQrScanTile = !tv && hasCamera
+    val firstActionRequester = remember { FocusRequester() }
+    var showTvQrDialog by remember { mutableStateOf(false) }
+    var pendingTvTarget by remember { mutableStateOf<TvPairTarget?>(null) }
+
+    val startPhoneQrScan = rememberQrScanner(
+        onScanned = { raw ->
+            val tvTarget = parseTvPairUrl(raw)
+            if (tvTarget != null) {
+                pendingTvTarget = tvTarget
+            } else {
+                handleScannedImportQr(ctx, raw) { importMessage = it }
+            }
+        },
+        onMessage = { importMessage = it },
+    )
+
+    if (tv && tvNav != null) {
+        DisposableEffect(tvNav) {
+            val unregister = tvNav.registerContentFocus { runCatching { firstActionRequester.requestFocus() } }
+            onDispose { unregister() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -157,32 +200,56 @@ fun AddScreen(
                 })
             }
             // Макет AddPage (Figma 6863:4833): поле 12, между блоками 8.
-            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            .padding(
+                start = if (tv) 32.dp else 12.dp,
+                end = if (tv) 32.dp else 12.dp,
+                bottom = if (tv) 24.dp else 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
-        // Быстрые источники: файл, буфер, QR — плитки BigBtn макета.
+        // Быстрые источники: на TV первым идёт «С телефона (QR)», затем файл и буфер;
+        // на телефоне — файл, буфер и сканер QR (с fallback на ZXing).
         Row(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
         ) {
-            RvBigButton(
-                icon = painterResource(R.drawable.ic_upload_file),
-                label = stringResource(R.string.add_quick_file_title),
-                onClick = { filePicker.launch(arrayOf("*/*")) },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
+            if (tv) {
+                RvBigButton(
+                    icon = painterResource(R.drawable.ic_qr_scan),
+                    label = stringResource(R.string.tv_qr_button),
+                    onClick = { showTvQrDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .focusRequester(firstActionRequester)
+                        .then(
+                            if (tvNav != null) Modifier.focusProperties { left = tvNav.activeRailRequester }
+                            else Modifier
+                        ),
+                )
+            }
+            if (!tv) {
+                RvBigButton(
+                    icon = painterResource(R.drawable.ic_upload_file),
+                    label = stringResource(R.string.add_quick_file_title),
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
             RvBigButton(
                 icon = painterResource(R.drawable.ic_paste),
                 label = stringResource(R.string.add_quick_clipboard_title),
                 onClick = { pasteFromClipboard(ctx, scope, dataDir) { importMessage = it } },
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
-            RvBigButton(
-                icon = painterResource(R.drawable.ic_qr_scan),
-                label = stringResource(R.string.add_quick_qr_title),
-                onClick = { scanQr(ctx) { importMessage = it } },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-            )
+            if (showQrScanTile) {
+                RvBigButton(
+                    icon = painterResource(R.drawable.ic_qr_scan),
+                    label = stringResource(R.string.add_quick_qr_title),
+                    onClick = startPhoneQrScan,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
         }
 
         importMessage?.let {
@@ -194,6 +261,65 @@ fun AddScreen(
         }
 
         LinkPane(dataDir = dataDir, onDone = onDone)
+    }
+
+    if (tv && showTvQrDialog) {
+        TvReceiveQrDialog(
+            onDismiss = { showTvQrDialog = false },
+            onPayloadReceived = { payload ->
+                showTvQrDialog = false
+                scope.launch {
+                    Toast.makeText(ctx, ctx.getString(R.string.tv_qr_received), Toast.LENGTH_SHORT).show()
+                    var importedAny = false
+                    var lastError: String? = null
+                    payload.subscriptionUrls.forEach { url ->
+                        val res = runCatching {
+                            val responseJson = withContext(Dispatchers.IO) {
+                                BuildOptionsBuilder.fetchSubscription(url, dataDir)
+                            }
+                            val response = JSONObject(responseJson)
+                            val arr = response.optJSONArray("entries") ?: JSONArray()
+                            val list = (0 until arr.length()).map { i -> parseEntry(arr.getJSONObject(i), i) }
+                            val sub = FetchedSubscription(
+                                entries = list,
+                                title = response.optString("title"),
+                                userInfo = response.optString("userInfo"),
+                                supportUrl = response.optString("supportUrl"),
+                                routingJson = response.optString("routing"),
+                            )
+                            val allKeys = list.filter { !it.isSection }.map { it.key }.toSet()
+                            importSubscription(url, sub, allKeys, "", dataDir)
+                            allKeys.size
+                        }
+                        res.onSuccess { if (it > 0) importedAny = true }
+                            .onFailure { lastError = it.message ?: ctx.getString(R.string.deeplink_err_fetch) }
+                    }
+                    payload.rawUris.forEach { raw ->
+                        if (raw.lowercase().startsWith("resultv:")) {
+                            DeepLinkImporter.import(ctx, raw)
+                            importedAny = true
+                        } else if (WireGuardConfParser.isWireGuardConf(raw)) {
+                            if (importWireGuardConf(raw, defaultName) != null) importedAny = true
+                        } else {
+                            if (importBlob(raw) > 0) importedAny = true
+                        }
+                    }
+                    if (importedAny) {
+                        importMessage = null
+                        onDone()
+                    } else if (lastError != null) {
+                        importMessage = lastError
+                    }
+                }
+            },
+        )
+    }
+
+    pendingTvTarget?.let { target ->
+        SendToTvSheet(
+            target = target,
+            onDismiss = { pendingTvTarget = null },
+        )
     }
 }
 
@@ -296,39 +422,48 @@ private fun LinkField(
     isError: Boolean,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val tv = isTelevision()
     val shape = RoundedCornerShape(16.dp)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
+    TvClickToEditBox(
+        shape = shape,
         modifier = Modifier
             .fillMaxWidth()
-            .height(140.dp)
-            .onFocusChanged { focused = it.isFocused },
-        textStyle = FieldTextStyle.copy(color = RvColor.White),
-        cursorBrush = SolidColor(RvColor.whiteA50),
-        decorationBox = { inner ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(shape)
-                    .background(RvColor.DarkGrey)
-                    .rvBorder(
-                        when {
-                            isError -> RvColor.errorsA50
-                            focused -> RvColor.mainA20
-                            else -> Color.Transparent
-                        },
-                        shape,
-                    )
-                    .padding(12.dp),
-            ) {
-                if (value.isEmpty()) {
-                    Text(hint, style = FieldTextStyle, color = RvColor.whiteA20)
+            .height(140.dp),
+    ) { inputMod, tvReadOnly, _ ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            readOnly = tvReadOnly,
+            modifier = inputMod
+                .fillMaxSize()
+                .onFocusChanged { focused = it.isFocused },
+            textStyle = FieldTextStyle.copy(color = RvColor.White),
+            cursorBrush = SolidColor(RvColor.whiteA50),
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(shape)
+                        .background(RvColor.DarkGrey)
+                        .rvBorder(
+                            when {
+                                isError -> RvColor.errorsA50
+                                focused && tv -> RvColor.White
+                                focused -> RvColor.mainA20
+                                else -> Color.Transparent
+                            },
+                            shape,
+                        )
+                        .padding(12.dp),
+                ) {
+                    if (value.isEmpty()) {
+                        Text(hint, style = FieldTextStyle, color = RvColor.whiteA20)
+                    }
+                    inner()
                 }
-                inner()
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 // ──────────────────────────── Unified Link pane ────────────────────────────
@@ -846,6 +981,27 @@ internal fun pasteFromClipboard(
         msgImportedSubscription = { n -> ctx.getString(R.string.deeplink_imported_subscription, n) },
         onMessage = onMessage,
     )
+}
+
+/** Processes a scanned QR string that is NOT a TV pairing URL. */
+internal fun handleScannedImportQr(ctx: Context, raw: String, onMessage: (String) -> Unit) {
+    if (!NativeCore.available) {
+        onMessage(ctx.getString(R.string.native_core_unavailable))
+        return
+    }
+    val lower = raw.lowercase()
+    when {
+        lower.startsWith("resultv:") || Mobile.isSubscriptionURL(raw, false) -> {
+            DeepLinkImporter.importPlain(ctx, raw)
+            onMessage(ctx.getString(R.string.add_msg_qr_imported))
+        }
+        else -> {
+            val added = importBlob(raw)
+            onMessage(
+                ctx.getString(if (added > 0) R.string.add_msg_qr_imported else R.string.add_msg_qr_invalid),
+            )
+        }
+    }
 }
 
 /** «Сканер QR» — общая точка для карточки здесь и кнопки на главной. */

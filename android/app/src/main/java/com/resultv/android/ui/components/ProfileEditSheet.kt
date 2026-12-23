@@ -101,12 +101,9 @@ fun ProfileEditSheet(
         }
     }
 
-    ModalBottomSheet(
+    RvModalSheet(
         onDismissRequest = onDismiss,
-        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
         sheetState = sheetState,
-        containerColor = RvColor.Black,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = RvColor.whiteA20) },
     ) {
         SheetSystemBars()
         ClearFocusOnImeHide()
@@ -209,39 +206,45 @@ fun ProfileEditSheet(
                             verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
                         ) {
                             val fieldShape = RoundedCornerShape(16.dp)
-                            BasicTextField(
-                                value = name,
-                                onValueChange = { name = it },
-                                singleLine = true,
-                                textStyle = FieldTextStyle.copy(color = RvColor.White),
-                                cursorBrush = SolidColor(RvColor.whiteA50),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { save() }),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 44.dp),
-                                decorationBox = { inner ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 44.dp)
-                                            .clip(fieldShape)
-                                            .background(RvColor.DarkGrey)
-                                            .rvBorder(RvColor.whiteA10, fieldShape)
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        if (name.isEmpty()) {
-                                            Text(
-                                                text = stringResource(R.string.proxies_edit_name_label),
-                                                style = FieldTextStyle,
-                                                color = RvColor.whiteA20,
-                                            )
+                            TvClickToEditBox(
+                                shape = fieldShape,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                            ) { inputMod, tvReadOnly, exitEdit ->
+                                BasicTextField(
+                                    value = name,
+                                    onValueChange = { name = it },
+                                    readOnly = tvReadOnly,
+                                    singleLine = true,
+                                    textStyle = FieldTextStyle.copy(color = RvColor.White),
+                                    cursorBrush = SolidColor(RvColor.whiteA50),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { exitEdit(); save() }),
+                                    modifier = inputMod
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp),
+                                    decorationBox = { inner ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 44.dp)
+                                                .clip(fieldShape)
+                                                .background(RvColor.DarkGrey)
+                                                .rvBorder(RvColor.whiteA10, fieldShape)
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (name.isEmpty()) {
+                                                Text(
+                                                    text = stringResource(R.string.proxies_edit_name_label),
+                                                    style = FieldTextStyle,
+                                                    color = RvColor.whiteA20,
+                                                )
+                                            }
+                                            inner()
                                         }
-                                        inner()
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                             RvKitButton(
                                 label = stringResource(R.string.action_save),
                                 onClick = save,

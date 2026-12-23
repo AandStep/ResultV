@@ -3,6 +3,7 @@ package com.resultv.android.ui.components
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -80,7 +81,7 @@ fun ProfileSortMenu(
     Box(modifier = modifier) {
         IconButton(
             onClick = { expanded = true },
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(36.dp).tvFocusRing(CircleShape),
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_sort),

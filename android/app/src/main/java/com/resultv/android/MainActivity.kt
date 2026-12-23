@@ -67,6 +67,34 @@ import androidx.compose.ui.res.stringResource
 import com.resultv.android.locale.LocaleManager
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.ResultVTheme
+import com.resultv.android.theme.isTelevision
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key as ComposeKey
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.resultv.android.theme.BenzinBold
+import com.resultv.android.theme.RvRadius
+import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.SegoeUi
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import com.resultv.android.ui.components.ProvideTvNavBridge
+import com.resultv.android.ui.components.TvBackOutcome
+import com.resultv.android.ui.components.TvNavBridge
+import com.resultv.android.ui.components.resolveTvBack
+import com.resultv.android.ui.components.tvFocusRing
 import com.resultv.android.ui.screens.AddScreen
 import com.resultv.android.ui.screens.HomeScreen
 import com.resultv.android.ui.screens.CertWizardScreen
@@ -375,60 +403,156 @@ private fun AppShell(
     }
 
     val ctx = LocalContext.current
-    Scaffold(
-        topBar = {
-            if (tab == Tab.Home) {
-                HomeHeader(
-                    onOpenWebsite = { openUrl(ctx, WEBSITE_URL) },
-                    onOpenTelegram = { openUrl(ctx, TELEGRAM_URL) },
-                )
-            } else if (!tab.ownHeader) {
-                PageHeader(
-                    title = stringResource(tab.headerRes),
-                    modifier = Modifier
-                        .background(RvColor.Black)
-                        .windowInsetsPadding(WindowInsets.statusBars),
+    val tv = isTelevision()
+    val tvNavBridge = remember(tv) { if (tv) TvNavBridge() else null }
+    var railHasFocus by remember { mutableStateOf(false) }
+    var pendingFocusContent by remember { mutableStateOf(false) }
+
+    if (tv && tvNavBridge != null) {
+        val backOutcome = resolveTvBack(
+            hasOverlay = showLogs || (com.resultv.android.BuildConfig.BROWSER_ADBLOCK && showCertWizard),
+            railHasFocus = railHasFocus,
+            isHomeTab = tab == Tab.Home,
+        )
+        BackHandler(enabled = backOutcome != TvBackOutcome.ExitApp) {
+            when (backOutcome) {
+                TvBackOutcome.CloseOverlay -> {
+                    if (showLogs) {
+                        showLogs = false
+                        tvNavBridge.restoreLogsEntryFocus = true
+                    } else if (showCertWizard) {
+                        showCertWizard = false
+                    }
+                }
+                TvBackOutcome.FocusRail -> tvNavBridge.focusRail()
+                TvBackOutcome.GoHome -> {
+                    showLogs = false
+                    tab = Tab.Home
+                    pendingFocusContent = true
+                }
+                TvBackOutcome.ExitApp -> Unit
+            }
+        }
+        LaunchedEffect(tab, showLogs, pendingFocusContent) {
+            if (pendingFocusContent) {
+                repeat(6) {
+                    kotlinx.coroutines.delay(40)
+                    if (tvNavBridge.focusContent()) {
+                        pendingFocusContent = false
+                        return@LaunchedEffect
+                    }
+                }
+                pendingFocusContent = false
+            }
+        }
+    }
+
+    ProvideTvNavBridge(tvNavBridge) {
+        Row(Modifier.fillMaxSize().background(RvColor.Black)) {
+            if (tv && tvNavBridge != null) {
+                TvNavigation(
+                    selected = tab,
+                    activeRailRequester = tvNavBridge.activeRailRequester,
+                    onRailFocusChanged = { railHasFocus = it },
+                    onSelect = { target ->
+                        if (target != Tab.Settings) showLogs = false
+                        if (tab != target) {
+                            tab = target
+                        }
+                        pendingFocusContent = true
+                    },
+                    onReturnToContent = { tvNavBridge.focusContent() },
                 )
             }
-        },
-        bottomBar = { BottomBar(selected = tab, onSelect = { tab = it }) },
-    ) { padding ->
-        Box(modifier = Modifier.padding(padding)) {
-            tabStateHolder.SaveableStateProvider(tab.name) {
-                when (tab) {
-                    Tab.Home -> HomeScreen(
-                        onPowerPressed = onPower,
-                        onOpenProxies = { tab = Tab.Proxies },
-                        onOpenAdd = { tab = Tab.Add },
-                    )
-                    Tab.Proxies -> ProxiesScreen(onAddPressed = { tab = Tab.Add })
-                    Tab.Add -> AddScreen(
-                        dataDir = dataDir,
-                        onDone = { tab = Tab.Proxies },
-                    )
-                    Tab.Rules -> {
-                        var profilesOpen by rememberSaveable { mutableStateOf(false) }
-                        BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-                            RulesScreen(
-                                viewportHeight = maxHeight,
-                                onOpenRoutingProfiles = { profilesOpen = true },
-                            )
-                        }
-                        RoutingProfilesSheets(open = profilesOpen, onDismiss = { profilesOpen = false })
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                topBar = {
+                    if (tv && showLogs) {
+                        // TV Logs renders its own PageHeader inside the right pane.
+                    } else if (tab == Tab.Home && !tv) {
+                        HomeHeader(
+                            onOpenWebsite = { openUrl(ctx, WEBSITE_URL) },
+                            onOpenTelegram = { openUrl(ctx, TELEGRAM_URL) },
+                        )
+                    } else if (tab != Tab.Home && !tab.ownHeader) {
+                        PageHeader(
+                            title = stringResource(tab.headerRes),
+                            modifier = Modifier
+                                .background(RvColor.Black)
+                                .then(
+                                    if (tv) Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                                    else Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                                ),
+                        )
                     }
-                    Tab.Settings -> SettingsScreen(
-                        telegram = telegram,
-                        telegramReturnRequested = telegramReturnRequested,
-                        onTelegramReturnHandled = onTelegramReturnHandled,
-                        onOpenLogs = { showLogs = true },
-                        onOpenCertWizard = { showCertWizard = true },
-                    )
+                },
+                bottomBar = { if (!tv) BottomBar(selected = tab, onSelect = { tab = it }) },
+            ) { padding ->
+                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                    if (tv && showLogs) {
+                        LogsScreen(
+                            onBack = {
+                                showLogs = false
+                                tvNavBridge?.restoreLogsEntryFocus = true
+                            },
+                        )
+                    } else {
+                        tabStateHolder.SaveableStateProvider(tab.name) {
+                            when (tab) {
+                                Tab.Home -> HomeScreen(
+                                    onPowerPressed = onPower,
+                                    onOpenProxies = {
+                                        tab = Tab.Proxies
+                                        if (tv) pendingFocusContent = true
+                                    },
+                                    onOpenAdd = {
+                                        tab = Tab.Add
+                                        if (tv) pendingFocusContent = true
+                                    },
+                                )
+                                Tab.Proxies -> ProxiesScreen(
+                                    onAddPressed = {
+                                        tab = Tab.Add
+                                        if (tv) pendingFocusContent = true
+                                    },
+                                )
+                                Tab.Add -> AddScreen(
+                                    dataDir = dataDir,
+                                    onDone = {
+                                        tab = Tab.Proxies
+                                        if (tv) pendingFocusContent = true
+                                    },
+                                )
+                                Tab.Rules -> {
+                                    var profilesOpen by rememberSaveable { mutableStateOf(false) }
+                                    BoxWithConstraints(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = if (tv) 32.dp else 12.dp),
+                                    ) {
+                                        RulesScreen(
+                                            viewportHeight = maxHeight,
+                                            onOpenRoutingProfiles = { profilesOpen = true },
+                                        )
+                                    }
+                                    RoutingProfilesSheets(open = profilesOpen, onDismiss = { profilesOpen = false })
+                                }
+                                Tab.Settings -> SettingsScreen(
+                                    telegram = telegram,
+                                    telegramReturnRequested = telegramReturnRequested,
+                                    onTelegramReturnHandled = onTelegramReturnHandled,
+                                    onOpenLogs = { showLogs = true },
+                                    onOpenCertWizard = { showCertWizard = true },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showLogs) {
+    if (!tv && showLogs) {
         BackHandler { showLogs = false }
         LogsScreen(onBack = { showLogs = false })
     }
@@ -436,7 +560,7 @@ private fun AppShell(
     // Мастер сертификата — часть браузерного ad-block, которого в Play-сборке
     // нет. Флаг здесь, а не только на кнопке, чтобы восстановленное состояние
     // (rememberSaveable) не открыло экран-заглушку после смены дистрибутива.
-    if (com.resultv.android.BuildConfig.BROWSER_ADBLOCK && showCertWizard) {
+    if (!tv && com.resultv.android.BuildConfig.BROWSER_ADBLOCK && showCertWizard) {
         BackHandler { showCertWizard = false }
         CertWizardScreen(dataDir = dataDir, onClose = { showCertWizard = false })
     }
@@ -471,6 +595,131 @@ private fun AppShell(
                 },
             )
         }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun TvNavigation(
+    selected: Tab,
+    activeRailRequester: FocusRequester,
+    onRailFocusChanged: (Boolean) -> Unit,
+    onSelect: (Tab) -> Unit,
+    onReturnToContent: () -> Unit,
+) {
+    val entries = Tab.entries
+    Column(
+        modifier = Modifier
+            .width(168.dp)
+            .fillMaxHeight()
+            .background(RvColor.Grey)
+            .onFocusChanged { onRailFocusChanged(it.hasFocus) }
+            .focusGroup()
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == ComposeKey.DirectionRight) {
+                    onReturnToContent()
+                    true
+                } else {
+                    false
+                }
+            }
+            .padding(horizontal = RvSpace.nest2, vertical = RvSpace.page),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+    ) {
+        // Brand header — deliberately non-focusable on TV (logo is not an action).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = RvSpace.nest2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            androidx.compose.foundation.Image(
+                painterResource(R.drawable.resultv_logo),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp, 30.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    fontFamily = BenzinBold,
+                    fontSize = 15.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = RvColor.White,
+                    maxLines = 1,
+                )
+                Text(
+                    text = BuildConfig.VERSION_NAME,
+                    fontFamily = SegoeUi,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = RvColor.description,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(RvSpace.nest1))
+        entries.forEachIndexed { index, tab ->
+            if (tab == Tab.Settings) {
+                Spacer(Modifier.weight(1f))
+            }
+            TvMenuItem(
+                label = tab.titleRes,
+                icon = tab.icon,
+                active = tab == selected,
+                modifier = Modifier
+                    .then(if (tab == selected) Modifier.focusRequester(activeRailRequester) else Modifier)
+                    .focusProperties {
+                        left = FocusRequester.Cancel
+                        if (index == 0) up = FocusRequester.Cancel
+                        if (index == entries.lastIndex) down = FocusRequester.Cancel
+                    },
+                onClick = { onSelect(tab) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvMenuItem(
+    @StringRes label: Int,
+    @DrawableRes icon: Int,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val title = stringResource(label)
+    var focused by remember { mutableStateOf(false) }
+    val tint = when {
+        active -> RvColor.Main
+        focused -> RvColor.whiteA80
+        else -> RvColor.whiteA50
+    }
+    val shape = RoundedCornerShape(RvRadius.chip)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused }
+            .clip(shape)
+            .background(if (active) RvColor.mainA10 else RvColor.Grey)
+            .tvFocusRing(shape)
+            .selectable(selected = active, role = Role.Tab, onClick = onClick)
+            .padding(RvSpace.nest2),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = tint)
+        Text(
+            text = title,
+            fontFamily = SegoeUi,
+            fontWeight = FontWeight.Medium,
+            fontSize = 16.sp,
+            lineHeight = 20.sp,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

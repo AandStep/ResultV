@@ -75,6 +75,7 @@ fun RvButton(
             .rvPress(pressed, shape)
             .background(fill)
             .border(1.dp, outline, shape)
+            .tvFocusRing(shape)
             .clickable(interactionSource, indication, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(contentPadding),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.xs, Alignment.CenterHorizontally),

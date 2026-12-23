@@ -12,6 +12,7 @@
     <string name="tab_add">Add</string>
     <string name="tab_rules">Rules</string>
     <string name="rules_title">Smart Rules</string>
+    <string name="tv_navigation_logs">Logs</string>
     <string name="tab_settings">Settings</string>
     <string name="servers_title">Server list</string>
     <string name="servers_search">Search servers...</string>
@@ -158,6 +159,18 @@
     <string name="add_msg_qr_unsupported">QR scanner unavailable on this device</string>
     <string name="add_msg_qr_imported">Imported from QR</string>
     <string name="add_msg_qr_invalid">QR did not contain a valid proxy or subscription link</string>
+    <string name="qr_scan_prompt">Point the camera at a QR code</string>
+    <string name="tv_qr_button">From phone (QR)</string>
+    <string name="tv_qr_title">Send from phone</string>
+    <string name="tv_qr_hint">Open ResultV on your phone, tap the QR button on Home or Add, and scan this code.\n\nBoth devices must be on the same Wi-Fi network.</string>
+    <string name="tv_qr_no_network">No local IP address found. Connect your TV to Wi-Fi or Ethernet.</string>
+    <string name="tv_qr_received">Received from phone, importing…</string>
+    <string name="tv_send_title">Send to TV</string>
+    <string name="tv_send_nothing">No subscriptions or servers on this phone to send</string>
+    <string name="tv_send_subscription_badge">Subscription</string>
+    <string name="tv_send_action">Send to TV (%1$d)</string>
+    <string name="tv_send_done">Sent to TV</string>
+    <string name="tv_send_failed">Could not reach TV. Make sure both devices are on the same Wi-Fi network.</string>
     <string name="add_msg_file_empty">File is empty or unreadable</string>
     <string name="add_msg_imported_file">Imported %1$d profile(s)</string>
     <string name="add_msg_no_valid_uris_file">No valid URIs found in file</string>

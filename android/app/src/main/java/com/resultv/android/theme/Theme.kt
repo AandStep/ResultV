@@ -1,5 +1,6 @@
 package com.resultv.android.theme
 
+import android.content.res.Configuration
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -152,6 +153,14 @@ private val ResultVShapes = Shapes(
 
 /** Ширина мобильных фреймов в Figma, dp. */
 private const val DESIGN_WIDTH_DP = 360f
+private const val TV_HEIGHT_DP = 540f
+
+@Composable
+internal fun isTelevision(): Boolean =
+    (LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+
+internal fun layoutScale(shortSideDp: Int, television: Boolean): Float =
+    shortSideDp / (if (television) TV_HEIGHT_DP else DESIGN_WIDTH_DP)
 
 /**
  * Интерфейс масштабируется под ширину макета: на любом телефоне 360 dp
@@ -164,7 +173,7 @@ private const val DESIGN_WIDTH_DP = 360f
 @Composable
 fun ResultVTheme(dark: Boolean, content: @Composable () -> Unit) {
     val base = LocalDensity.current
-    val scale = LocalConfiguration.current.smallestScreenWidthDp / DESIGN_WIDTH_DP
+    val scale = layoutScale(LocalConfiguration.current.smallestScreenWidthDp, isTelevision())
     CompositionLocalProvider(
         LocalDensity provides Density(base.density * scale, base.fontScale),
         LocalRvPalette provides paletteFor(dark),

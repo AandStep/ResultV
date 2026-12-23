@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.resultv.android.R
 import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
+import com.resultv.android.theme.isTelevision
 import com.resultv.android.vpn.AdBlockRepository
 import com.resultv.android.vpn.CertStore
 import com.resultv.android.vpn.CertTrustState
@@ -47,6 +48,7 @@ internal object AdBlockGroupRes {
     val label = R.string.settings_group_adblock
     val desc = R.string.settings_group_adblock_desc
     val items = R.string.settings_group_adblock_items
+    val tvItems = R.string.settings_adblock_subtitle
 }
 
 /**
@@ -88,6 +90,7 @@ internal fun AdBlockGroupContent(settings: SettingsState, onOpenCertWizard: () -
 @Composable
 private fun BrowserAdBlockSection(settings: SettingsState, onOpenCertWizard: () -> Unit) {
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return
+    if (isTelevision()) return
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

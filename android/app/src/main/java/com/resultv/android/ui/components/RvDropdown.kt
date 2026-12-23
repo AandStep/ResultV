@@ -121,6 +121,7 @@ fun <T> RvSelectMenu(
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .background(if (isCurrent) RvColor.LightGray else Color.Transparent)
+                        .tvFocusRing(RoundedCornerShape(4.dp))
                         .clickable(role = Role.Button) {
                             onDismissRequest()
                             onSelect(key)
@@ -187,6 +188,7 @@ fun <T> RvSortPopup(
                         .heightIn(min = 40.dp)
                         .clip(itemShape)
                         .background(if (isCurrent) RvColor.mainA10 else Color.Transparent)
+                        .tvFocusRing(itemShape)
                         .clickable(role = Role.Button) {
                             onDismissRequest()
                             onSelect(key)

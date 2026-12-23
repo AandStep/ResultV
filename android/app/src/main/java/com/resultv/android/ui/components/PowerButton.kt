@@ -6,6 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.border
+import com.resultv.android.theme.isTelevision
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -51,8 +54,10 @@ fun PowerButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    focusModifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     val touched by interaction.collectIsPressedAsState()
     // Пока идёт подключение, кнопка вдавлена независимо от касания.
     val pressed = touched || look == HomeLook.Processing
@@ -120,9 +125,10 @@ fun PowerButton(
             shape = CircleShape,
             color = fill,
             contentColor = glyph,
-            modifier = Modifier
+            modifier = focusModifier
                 .size(CIRCLE)
                 .scale(scale)
+                .then(if (isTelevision() && focused) Modifier.border(2.dp, RvColor.White, CircleShape) else Modifier)
                 .then(
                     when (look) {
                         // У нейтральной кнопки обводка общая, градиентная.

@@ -45,37 +45,43 @@ fun RvSearchField(
         lineHeight = 16.8.sp,
         fontWeight = FontWeight.SemiBold,
     )
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = style.copy(color = RvColor.White),
-        cursorBrush = SolidColor(RvColor.whiteA50),
+    TvClickToEditBox(
+        shape = shape,
         modifier = modifier.fillMaxWidth().heightIn(min = 44.dp),
-        decorationBox = { inner ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(shape)
-                    .background(RvColor.Grey)
-                    .rvBorder(shape)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    if (value.isEmpty()) {
-                        Text(placeholder, style = style, color = RvColor.whiteA20)
+    ) { inputMod, tvReadOnly, _ ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            readOnly = tvReadOnly,
+            singleLine = true,
+            textStyle = style.copy(color = RvColor.White),
+            cursorBrush = SolidColor(RvColor.whiteA50),
+            modifier = inputMod.fillMaxWidth().heightIn(min = 44.dp),
+            decorationBox = { inner ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(shape)
+                        .background(RvColor.Grey)
+                        .rvBorder(shape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (value.isEmpty()) {
+                            Text(placeholder, style = style, color = RvColor.whiteA20)
+                        }
+                        inner()
                     }
-                    inner()
+                    Icon(
+                        painter = painterResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = RvColor.whiteA50,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                Icon(
-                    painter = painterResource(R.drawable.ic_search),
-                    contentDescription = null,
-                    tint = RvColor.whiteA50,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        },
-    )
+            },
+        )
+    }
 }

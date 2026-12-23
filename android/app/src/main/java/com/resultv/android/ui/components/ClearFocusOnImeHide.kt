@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalFocusManager
+import com.resultv.android.theme.isTelevision
 
 /**
  * Снимает фокус с поля, когда клавиатуру убрали — жестом «назад» или
@@ -22,6 +23,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ClearFocusOnImeHide() {
+    if (isTelevision()) return
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.isImeVisible
     var wasVisible by remember { mutableStateOf(false) }

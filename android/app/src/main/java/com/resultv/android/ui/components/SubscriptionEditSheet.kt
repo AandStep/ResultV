@@ -118,12 +118,9 @@ fun SubscriptionEditSheet(
         subscription.supportUrl.trim()
     }
 
-    ModalBottomSheet(
+    RvModalSheet(
         onDismissRequest = onDismiss,
-        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
         sheetState = sheetState,
-        containerColor = RvColor.Black,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = RvColor.whiteA20) },
     ) {
         SheetSystemBars()
         ClearFocusOnImeHide()
@@ -299,30 +296,36 @@ private fun SubNameRow(
             }
             Text(title, style = SubRowTitle, color = RvColor.White)
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = SubFieldStyle.copy(color = RvColor.White),
-            cursorBrush = SolidColor(RvColor.whiteA50),
+        TvClickToEditBox(
+            shape = fieldShape,
             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-            decorationBox = { inner ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .clip(fieldShape)
-                        .background(RvColor.DarkGrey)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (value.isEmpty()) {
-                        Text(title, style = SubFieldStyle, color = RvColor.whiteA20)
+        ) { inputMod, tvReadOnly, _ ->
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                readOnly = tvReadOnly,
+                singleLine = true,
+                textStyle = SubFieldStyle.copy(color = RvColor.White),
+                cursorBrush = SolidColor(RvColor.whiteA50),
+                modifier = inputMod.fillMaxWidth().heightIn(min = 44.dp),
+                decorationBox = { inner ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(fieldShape)
+                            .background(RvColor.DarkGrey)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (value.isEmpty()) {
+                            Text(title, style = SubFieldStyle, color = RvColor.whiteA20)
+                        }
+                        inner()
                     }
-                    inner()
-                }
-            },
-        )
+                },
+            )
+        }
     }
 }
 

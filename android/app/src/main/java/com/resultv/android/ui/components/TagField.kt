@@ -1,5 +1,6 @@
 package com.resultv.android.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,9 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,9 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import com.resultv.android.theme.isTelevision
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -145,8 +152,54 @@ fun TagField(
     modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
+    val tv = isTelevision()
     val focusRequester = remember { FocusRequester() }
+    val wrapperRequester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    var tvEditing by remember { mutableStateOf(false) }
+    var hadInputFocus by remember { mutableStateOf(false) }
+    var imeWasVisible by remember { mutableStateOf(false) }
+    var restoreWrapperFocus by remember { mutableStateOf(false) }
+    val imeVisible = if (tv) WindowInsets.isImeVisible else false
+
+    if (tv) {
+        LaunchedEffect(tvEditing) {
+            if (tvEditing) {
+                hadInputFocus = false
+                imeWasVisible = false
+                kotlinx.coroutines.delay(40)
+                runCatching { focusRequester.requestFocus() }
+                keyboard?.show()
+            }
+        }
+        LaunchedEffect(imeVisible, tvEditing) {
+            if (tvEditing) {
+                if (imeVisible) {
+                    imeWasVisible = true
+                } else if (imeWasVisible) {
+                    tvEditing = false
+                    imeWasVisible = false
+                    restoreWrapperFocus = true
+                }
+            } else {
+                imeWasVisible = false
+            }
+        }
+        LaunchedEffect(restoreWrapperFocus, tvEditing) {
+            if (restoreWrapperFocus && !tvEditing) {
+                kotlinx.coroutines.delay(40)
+                runCatching { wrapperRequester.requestFocus() }
+                restoreWrapperFocus = false
+            }
+        }
+        BackHandler(enabled = tvEditing) {
+            keyboard?.hide()
+            tvEditing = false
+            imeWasVisible = false
+            hadInputFocus = false
+            restoreWrapperFocus = true
+        }
+    }
 
     // Committing on Enter and on focus loss both funnel through here so the
     // trim/empty rule lives in exactly one place.
@@ -162,6 +215,7 @@ fun TagField(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = FieldMinHeight)
+            .clip(FieldShape)
             // На ПК три ступени: страница #141414 → поле #171717 → тег #1f1f1f.
             .background(RvColor.DarkGrey, FieldShape)
             // Рамка только в фокусе, как на ПК: в покое коробку держит заливка.
@@ -169,12 +223,23 @@ fun TagField(
                 color = if (focused) RvColor.Main.copy(alpha = 0.2f) else Color.Transparent,
                 shape = FieldShape,
             )
-            // A tap anywhere in the box focuses the input, the way the whole
-            // area of an ordinary text field is clickable.
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { focusRequester.requestFocus() }
+            .then(
+                if (tv && !tvEditing) {
+                    Modifier
+                        .focusRequester(wrapperRequester)
+                        .tvFocusRing(FieldShape)
+                        .clickable { tvEditing = true }
+                } else if (!tv) {
+                    // A tap anywhere in the box focuses the input, the way the whole
+                    // area of an ordinary text field is clickable.
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { focusRequester.requestFocus() }
+                } else {
+                    Modifier
+                }
+            )
             .padding(FieldPadding),
         horizontalArrangement = Arrangement.spacedBy(FieldGap),
         verticalArrangement = Arrangement.spacedBy(FieldGap),
@@ -189,6 +254,7 @@ fun TagField(
                 edit.commits.forEach(onCommit)
                 onDraftChange(edit.draft)
             },
+            readOnly = tv && !tvEditing,
             modifier = Modifier
                 // No explicit width: FlowRow hands the input whatever is left
                 // on the row, so the caret continues after the last chip and
@@ -196,8 +262,17 @@ fun TagField(
                 .widthIn(min = 120.dp)
                 .align(Alignment.CenterVertically)
                 .focusRequester(focusRequester)
+                .focusProperties { canFocus = !tv || tvEditing }
                 .onFocusChanged {
                     focused = it.isFocused
+                    if (tv) {
+                        if (it.isFocused) {
+                            hadInputFocus = true
+                        } else if (tvEditing && hadInputFocus) {
+                            tvEditing = false
+                            hadInputFocus = false
+                        }
+                    }
                     if (!it.isFocused) commitDraft()
                 }
                 .onPreviewKeyEvent { event ->
@@ -218,6 +293,12 @@ fun TagField(
             keyboardActions = KeyboardActions(onDone = {
                 commitDraft()
                 keyboard?.hide()
+                if (tv && tvEditing) {
+                    tvEditing = false
+                    imeWasVisible = false
+                    hadInputFocus = false
+                    restoreWrapperFocus = true
+                }
             }),
             decorationBox = { inner ->
                 // Подсказка лежит ПОД вводом, а не рядом с ним: в ряду она

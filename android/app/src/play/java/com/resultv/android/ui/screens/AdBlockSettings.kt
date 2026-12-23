@@ -20,6 +20,7 @@ internal object AdBlockGroupRes {
     val label = R.string.settings_group_security
     val desc = R.string.settings_group_security_desc
     val items = R.string.settings_group_security_items
+    val tvItems = R.string.settings_group_security_items
 }
 
 @Composable

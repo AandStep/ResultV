@@ -48,6 +48,7 @@ fun RvBigButton(
             .clip(shape)
             .background(if (on) RvColor.mainA10 else RvColor.Grey)
             .then(if (on) Modifier.rvBorder(RvColor.mainA10, shape) else Modifier.rvBorder(shape))
+            .tvFocusRing(shape)
             .then(
                 if (selected == null) Modifier.clickable(role = Role.Button, onClick = onClick)
                 else Modifier.selectable(selected = on, role = Role.RadioButton, onClick = onClick)

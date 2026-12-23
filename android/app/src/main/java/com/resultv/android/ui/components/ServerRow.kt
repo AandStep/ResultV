@@ -380,6 +380,7 @@ fun ServerRow(
             .fillMaxWidth()
             .background(bg)
             .then(if (sideGradient != null) Modifier.background(sideGradient) else Modifier)
+            .tvFocusRing(RoundedCornerShape(RvRadius.control))
             .let { base ->
                 if (onLongClick != null)
                     base.combinedClickable(onClick = onClick, onLongClick = onLongClick)

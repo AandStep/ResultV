@@ -56,7 +56,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import com.resultv.android.theme.isTelevision
+import com.resultv.android.ui.components.LocalTvNavBridge
+import com.resultv.android.ui.components.tvFocusRing
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +135,16 @@ fun RulesScreen(viewportHeight: Dp, onOpenRoutingProfiles: () -> Unit = {}) {
         }
     }
 
+    val tv = isTelevision()
+    val tvNav = LocalTvNavBridge.current
+    val smartTileRequester = remember { FocusRequester() }
+    if (tv && tvNav != null) {
+        DisposableEffect(tvNav) {
+            val unregister = tvNav.registerContentFocus { runCatching { smartTileRequester.requestFocus() } }
+            onDispose { unregister() }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -156,7 +173,14 @@ fun RulesScreen(viewportHeight: Dp, onOpenRoutingProfiles: () -> Unit = {}) {
                     // иначе первое подключение ждало бы загрузку.
                     SmartListRepository.refreshAsync()
                 },
-                modifier = Modifier.weight(1f).fillMaxHeight(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(if (tv) Modifier.focusRequester(smartTileRequester) else Modifier)
+                    .then(
+                        if (tv && tvNav != null) Modifier.focusProperties { left = tvNav.activeRailRequester }
+                        else Modifier
+                    ),
             )
             RvBigButton(
                 icon = rememberVectorPainter(Icons.Filled.Public),
@@ -597,8 +621,10 @@ private fun AppRow(
         // семантику флажка — TalkBack объявляет одну цель, а не две.
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .tvFocusRing(RoundedCornerShape(10.dp))
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
-            .padding(vertical = RvSpace.nest3),
+            .padding(horizontal = 4.dp, vertical = RvSpace.nest3),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
     ) {

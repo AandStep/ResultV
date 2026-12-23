@@ -3,15 +3,24 @@ package com.resultv.android.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -25,19 +34,32 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.resultv.android.R
 import com.resultv.android.theme.RvColor
+import com.resultv.android.theme.RvRadius
 import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.isTelevision
+import com.resultv.android.ui.components.LocalTvNavBridge
+import com.resultv.android.ui.components.PageHeader
+import com.resultv.android.ui.components.tvFocusRing
 import com.resultv.android.vpn.AppLog
 import com.resultv.android.vpn.LogEntry
 import com.resultv.android.vpn.LogLevel
@@ -83,6 +105,116 @@ fun LogsScreen(onBack: () -> Unit) {
             ctx.getString(if (ok) R.string.logs_saved else R.string.logs_save_failed),
             Toast.LENGTH_SHORT,
         ).show()
+    }
+
+    val tv = isTelevision()
+    if (tv) {
+        val tvNav = LocalTvNavBridge.current
+        val firstRowRequester = remember { FocusRequester() }
+        val clearRequester = remember { FocusRequester() }
+        val rowShape = RoundedCornerShape(RvRadius.control)
+
+        DisposableEffect(tvNav, entries.isEmpty()) {
+            val unregister = tvNav?.registerContentFocus {
+                val target = if (entries.isNotEmpty()) firstRowRequester else clearRequester
+                runCatching { target.requestFocus() }
+            }
+            onDispose { unregister?.invoke() }
+        }
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(50)
+            val target = if (entries.isNotEmpty()) firstRowRequester else clearRequester
+            runCatching { target.requestFocus() }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(RvColor.Black)
+                .padding(horizontal = 32.dp, vertical = RvSpace.page),
+        ) {
+            PageHeader(title = stringResource(R.string.tv_navigation_logs)) {
+                IconButton(
+                    onClick = { AppLog.clear() },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .focusRequester(clearRequester)
+                        .tvFocusRing(CircleShape)
+                        .focusProperties {
+                            if (tvNav != null) left = tvNav.activeRailRequester
+                        },
+                ) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = stringResource(R.string.logs_clear_cd),
+                        tint = RvColor.Errors,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            if (entries.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.logs_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = RvColor.description,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = RvSpace.xs),
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                ) {
+                    itemsIndexed(
+                        entries,
+                        key = { _, it -> it.timestamp.toString() + ":" + it.source + ":" + it.message.hashCode() },
+                    ) { index, entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (index == 0) Modifier.focusRequester(firstRowRequester) else Modifier)
+                                .focusProperties {
+                                    if (tvNav != null) left = tvNav.activeRailRequester
+                                }
+                                .clip(rowShape)
+                                .tvFocusRing(rowShape)
+                                .focusable()
+                                .padding(horizontal = RvSpace.nest2, vertical = RvSpace.nest2),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest1),
+                        ) {
+                            Text(
+                                text = "[${timeFormat.format(Date(entry.timestamp))}]",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = RvColor.description,
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                if (entry.source.isNotEmpty()) {
+                                    Text(
+                                        text = entry.source,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RvColor.description,
+                                    )
+                                }
+                                Text(
+                                    text = entry.message,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontSize = 15.sp,
+                                    color = entry.level.color(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
     }
 
     Scaffold(

@@ -262,6 +262,12 @@ dependencies {
     // permission needed; first launch may prompt to install the module
     // (silent on most devices, ~1s).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // QR code generation (TV pairing) + offline camera fallback scanner when
+    // Play Services' optional barcode module is unavailable (e.g. MIUI/Redmi).
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") {
+        isTransitive = false
+    }
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

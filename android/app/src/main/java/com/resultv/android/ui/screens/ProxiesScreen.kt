@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,7 +23,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import com.resultv.android.theme.isTelevision
+import com.resultv.android.ui.components.LocalTvNavBridge
+import com.resultv.android.ui.components.tvFocusRing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
@@ -161,11 +170,31 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
         CountryRepository.resolve(state.profiles, dataDir)
     }
 
+    val tv = isTelevision()
+    val tvNav = LocalTvNavBridge.current
+    val pingRequester = remember { FocusRequester() }
+    if (tv && tvNav != null) {
+        DisposableEffect(tvNav) {
+            val unregister = tvNav.registerContentFocus { runCatching { pingRequester.requestFocus() } }
+            onDispose { unregister() }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        PageHeader(title = stringResource(R.string.servers_title)) {
+        PageHeader(
+            title = stringResource(R.string.servers_title),
+            modifier = if (tv) Modifier.padding(horizontal = 20.dp, vertical = 8.dp) else Modifier,
+        ) {
             IconButton(
                 onClick = { PingRepository.refreshAll(state.profiles) },
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier
+                    .size(36.dp)
+                    .then(if (tv) Modifier.focusRequester(pingRequester) else Modifier)
+                    .then(
+                        if (tv && tvNav != null) Modifier.focusProperties { left = tvNav.activeRailRequester }
+                        else Modifier
+                    )
+                    .tvFocusRing(CircleShape),
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_ping),
@@ -176,7 +205,7 @@ fun ProxiesScreen(onAddPressed: () -> Unit) {
             }
             ProfileSortMenu(mode = sortMode, onModeChange = { sortMode = it })
         }
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = GroupLook.pagePadding)) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = if (tv) 32.dp else GroupLook.pagePadding)) {
             if (state.profiles.isEmpty() && subscriptions.subs.isEmpty()) {
                 EmptyState(onAddPressed)
                 return@Column
@@ -536,11 +565,52 @@ private fun GroupHeaderBlock(
     collapsed: Boolean,
     compact: Boolean = false,
     onToggleCollapsed: () -> Unit,
+    tvActions: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val tv = isTelevision()
     val radius = if (compact) GroupLook.compactRadius else GroupLook.radius
     val shape = if (collapsed) RoundedCornerShape(radius)
     else RoundedCornerShape(topStart = radius, topEnd = radius)
+
+    if (tv && tvActions != null) {
+        val innerShape = RoundedCornerShape(12.dp)
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(RvColor.Grey)
+                .then(
+                    if (collapsed) Modifier.rvBorder(shape)
+                    else Modifier.groupOutline(GroupEdge.Top, RvBorderBrush, radius)
+                )
+                .padding(if (compact) GroupLook.compactPadding else GroupLook.padding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(innerShape)
+                    .tvFocusRing(innerShape)
+                    .clickable(
+                        onClickLabel = stringResource(
+                            if (collapsed) R.string.action_expand else R.string.action_collapse,
+                        ),
+                        onClick = onToggleCollapsed,
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) GroupLook.compactFooterGap else GroupLook.footerGap),
+                content = content,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+                verticalAlignment = Alignment.CenterVertically,
+                content = tvActions,
+            )
+        }
+        return
+    }
 
     Column(
         modifier = modifier
@@ -553,6 +623,7 @@ private fun GroupHeaderBlock(
                 if (collapsed) Modifier.rvBorder(shape)
                 else Modifier.groupOutline(GroupEdge.Top, RvBorderBrush, radius)
             )
+            .tvFocusRing(shape)
             .clickable(
                 onClickLabel = stringResource(
                     if (collapsed) R.string.action_expand else R.string.action_collapse,
@@ -588,11 +659,29 @@ private fun SubscriptionHeaderBlock(
     }
     val official = remember(subscription.url) { isOfficialSubscription(subscription) }
 
+    val tv = isTelevision()
     GroupHeaderBlock(
         modifier = modifier,
         collapsed = collapsed,
         compact = compact,
         onToggleCollapsed = onToggleCollapsed,
+        tvActions = if (tv) {
+            {
+                CircleActionChip(
+                    onClick = onEdit,
+                    contentDescription = stringResource(R.string.sub_edit_cd),
+                ) { ChipIcon(Icons.Filled.Edit) }
+                RefreshChip(
+                    refreshing = refreshing,
+                    onClick = onRefresh,
+                    contentDescription = stringResource(R.string.sub_refresh_cd),
+                )
+                CircleActionChip(
+                    onClick = onDelete,
+                    contentDescription = stringResource(R.string.sub_delete_cd),
+                ) { ChipIcon(Icons.Filled.Delete) }
+            }
+        } else null,
     ) {
         // Кнопки по макету прижаты к верху, вровень с лого, а не по центру.
         Row(horizontalArrangement = Arrangement.spacedBy(GroupLook.logoGap)) {
@@ -616,20 +705,22 @@ private fun SubscriptionHeaderBlock(
                 }
                 if (usage.hasExpiry) ExpiryLine(usage)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(GroupLook.chipGap)) {
-                CircleActionChip(
-                    onClick = onEdit,
-                    contentDescription = stringResource(R.string.sub_edit_cd),
-                ) { ChipIcon(Icons.Filled.Edit) }
-                RefreshChip(
-                    refreshing = refreshing,
-                    onClick = onRefresh,
-                    contentDescription = stringResource(R.string.sub_refresh_cd),
-                )
-                CircleActionChip(
-                    onClick = onDelete,
-                    contentDescription = stringResource(R.string.sub_delete_cd),
-                ) { ChipIcon(Icons.Filled.Delete) }
+            if (!tv) {
+                Row(horizontalArrangement = Arrangement.spacedBy(GroupLook.chipGap)) {
+                    CircleActionChip(
+                        onClick = onEdit,
+                        contentDescription = stringResource(R.string.sub_edit_cd),
+                    ) { ChipIcon(Icons.Filled.Edit) }
+                    RefreshChip(
+                        refreshing = refreshing,
+                        onClick = onRefresh,
+                        contentDescription = stringResource(R.string.sub_refresh_cd),
+                    )
+                    CircleActionChip(
+                        onClick = onDelete,
+                        contentDescription = stringResource(R.string.sub_delete_cd),
+                    ) { ChipIcon(Icons.Filled.Delete) }
+                }
             }
         }
 
@@ -667,11 +758,25 @@ private fun StandaloneHeaderBlock(
     onRefresh: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val tv = isTelevision()
     GroupHeaderBlock(
         modifier = modifier,
         collapsed = collapsed,
         compact = compact,
         onToggleCollapsed = onToggleCollapsed,
+        tvActions = if (tv) {
+            {
+                RefreshChip(
+                    refreshing = refreshing,
+                    onClick = onRefresh,
+                    contentDescription = stringResource(R.string.proxies_standalone_refresh_cd),
+                )
+                CircleActionChip(
+                    onClick = onDelete,
+                    contentDescription = stringResource(R.string.proxies_standalone_delete_cd),
+                ) { ChipIcon(Icons.Filled.Delete) }
+            }
+        } else null,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Счётчик стоит сразу за названием, а не у кнопок: вес у общей
@@ -688,16 +793,18 @@ private fun StandaloneHeaderBlock(
                 )
                 ServerCount(count)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(GroupLook.chipGap)) {
-                RefreshChip(
-                    refreshing = refreshing,
-                    onClick = onRefresh,
-                    contentDescription = stringResource(R.string.proxies_standalone_refresh_cd),
-                )
-                CircleActionChip(
-                    onClick = onDelete,
-                    contentDescription = stringResource(R.string.proxies_standalone_delete_cd),
-                ) { ChipIcon(Icons.Filled.Delete) }
+            if (!tv) {
+                Row(horizontalArrangement = Arrangement.spacedBy(GroupLook.chipGap)) {
+                    RefreshChip(
+                        refreshing = refreshing,
+                        onClick = onRefresh,
+                        contentDescription = stringResource(R.string.proxies_standalone_refresh_cd),
+                    )
+                    CircleActionChip(
+                        onClick = onDelete,
+                        contentDescription = stringResource(R.string.proxies_standalone_delete_cd),
+                    ) { ChipIcon(Icons.Filled.Delete) }
+                }
             }
         }
     }
@@ -810,26 +917,61 @@ private fun GroupServerRowBlock(
         if (compact) {
             HorizontalDivider(thickness = 1.dp, color = RvColor.whiteA07)
         }
-        ServerRow(
-            name = serverDisplayName(profile.name, country),
-            badges = profile.badges,
-            countryCode = country,
-            isAuto = profile.isAuto,
-            isActive = profile.id == activeId,
-            isFavorite = profile.isFavorite,
-            accent = if (profile.id == activeId) look else HomeLook.Idle,
-            onClick = onClick,
-            onLongClick = onLongClick,
-            surface = Color.Transparent,
-            // Dark Grey, а не Grey: Grey — заливка шапки группы, и строка
-            // сливалась бы с ней (на ПК так же, Figma 6744:4162).
-            activeSurface = RvColor.ActiveServer,
-            latencyMs = sample?.takeIf { it.reachable }?.latencyMs,
-            offlineReason = sample?.takeUnless { it.reachable }?.reason,
-            isLoading = isLoading,
-            compact = compact,
-            isLast = isLast,
-        )
+        val tv = isTelevision()
+        if (tv) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    ServerRow(
+                        name = serverDisplayName(profile.name, country),
+                        badges = profile.badges,
+                        countryCode = country,
+                        isAuto = profile.isAuto,
+                        isActive = profile.id == activeId,
+                        isFavorite = profile.isFavorite,
+                        accent = if (profile.id == activeId) look else HomeLook.Idle,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        surface = Color.Transparent,
+                        activeSurface = RvColor.ActiveServer,
+                        latencyMs = sample?.takeIf { it.reachable }?.latencyMs,
+                        offlineReason = sample?.takeUnless { it.reachable }?.reason,
+                        isLoading = isLoading,
+                        compact = compact,
+                        isLast = isLast,
+                    )
+                }
+                Box(modifier = Modifier.padding(end = 13.dp)) {
+                    CircleActionChip(
+                        onClick = onLongClick,
+                        contentDescription = stringResource(R.string.sub_edit_cd),
+                    ) { ChipIcon(Icons.Filled.Edit) }
+                }
+            }
+        } else {
+            ServerRow(
+                name = serverDisplayName(profile.name, country),
+                badges = profile.badges,
+                countryCode = country,
+                isAuto = profile.isAuto,
+                isActive = profile.id == activeId,
+                isFavorite = profile.isFavorite,
+                accent = if (profile.id == activeId) look else HomeLook.Idle,
+                onClick = onClick,
+                onLongClick = onLongClick,
+                surface = Color.Transparent,
+                // Dark Grey, а не Grey: Grey — заливка шапки группы, и строка
+                // сливалась бы с ней (на ПК так же, Figma 6744:4162).
+                activeSurface = RvColor.ActiveServer,
+                latencyMs = sample?.takeIf { it.reachable }?.latencyMs,
+                offlineReason = sample?.takeUnless { it.reachable }?.reason,
+                isLoading = isLoading,
+                compact = compact,
+                isLast = isLast,
+            )
+        }
     }
 }
 
@@ -953,6 +1095,7 @@ private fun CircleActionChip(
             .size(GroupLook.chip)
             .clip(RoundedCornerShape(50))
             .background(RvColor.LightGray)
+            .tvFocusRing(CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
             .semantics {
                 this.contentDescription = cdState

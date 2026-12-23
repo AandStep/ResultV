@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
@@ -39,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.resultv.android.BuildConfig
 import com.resultv.android.R
+import com.resultv.android.theme.isTelevision
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvIcon
 import com.resultv.android.theme.RvMotion
@@ -67,26 +69,6 @@ fun HomeHeader(
     onOpenTelegram: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val status by VpnState.status.collectAsStateWithLifecycle()
-    val look = homeLook(status)
-    val connected = look == HomeLook.Success
-    val waveEnabled = rememberWaveEnabled()
-
-    val titleColor by animateColorAsState(
-        targetValue = when (look) {
-            HomeLook.Idle -> RvColor.description
-            HomeLook.Processing -> RvColor.warningText
-            HomeLook.Success -> RvColor.Main
-            HomeLook.Error -> RvColor.Errors
-        },
-        animationSpec = tween(
-            durationMillis = RvMotion.durationMillis,
-            delayMillis = if (waveEnabled) waveDelayMillis(WaveStep.Title, connected) else 0,
-            easing = RvMotion.easing,
-        ),
-        label = "headerTitle",
-    )
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -146,24 +128,49 @@ fun HomeHeader(
             }
         }
 
-        Text(
-            text = stringResource(
-                when (look) {
-                    HomeLook.Idle -> R.string.status_unprotected
-                    HomeLook.Processing -> R.string.status_connecting
-                    HomeLook.Success -> R.string.status_protected
-                    HomeLook.Error -> R.string.status_error
-                }
-            ),
-            fontSize = 24.sp,
-            lineHeight = 28.8.sp,
-            fontWeight = FontWeight.Bold,
-            color = titleColor,
-            textAlign = TextAlign.Center,
-            // 24 от ряда значков в макете, минус 5 лишних у кнопок 40.
-            modifier = Modifier.fillMaxWidth().padding(top = 24.dp - 5.dp),
-        )
+        ConnectionTitle(Modifier.fillMaxWidth().padding(top = 24.dp - 5.dp))
     }
+}
+
+@Composable
+internal fun ConnectionTitle(modifier: Modifier = Modifier) {
+    val tv = isTelevision()
+    val status by VpnState.status.collectAsStateWithLifecycle()
+    val look = homeLook(status)
+    val connected = look == HomeLook.Success
+    val waveEnabled = rememberWaveEnabled()
+
+    val titleColor by animateColorAsState(
+        targetValue = when (look) {
+            HomeLook.Idle -> RvColor.description
+            HomeLook.Processing -> RvColor.warningText
+            HomeLook.Success -> RvColor.Main
+            HomeLook.Error -> RvColor.Errors
+        },
+        animationSpec = tween(
+            durationMillis = RvMotion.durationMillis,
+            delayMillis = if (waveEnabled) waveDelayMillis(WaveStep.Title, connected) else 0,
+            easing = RvMotion.easing,
+        ),
+        label = "headerTitle",
+    )
+
+    Text(
+        text = stringResource(
+            when (look) {
+                HomeLook.Idle -> R.string.status_unprotected
+                HomeLook.Processing -> R.string.status_connecting
+                HomeLook.Success -> R.string.status_protected
+                HomeLook.Error -> R.string.status_error
+            }
+        ),
+        fontSize = if (tv) 27.sp else 24.sp,
+        lineHeight = if (tv) 32.4.sp else 28.8.sp,
+        fontWeight = FontWeight.Bold,
+        color = titleColor,
+        textAlign = TextAlign.Center,
+        modifier = modifier,
+    )
 }
 
 private object HeaderLook {
@@ -222,6 +229,18 @@ private fun UptimeChipBody(connectedAt: Long) {
     }
     val elapsedSec = ((now - connectedAt).coerceAtLeast(0L) / 1000L)
 
+    ConnectionChip(formatUptime(elapsedSec), painterResource(R.drawable.ic_clock))
+}
+
+@Composable
+internal fun ConnectionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.painter.Painter,
+    description: String? = null,
+    iconTint: Color = RvColor.whiteA50,
+    textColor: Color = RvColor.description,
+) {
+    val tv = isTelevision()
     Row(
         modifier = Modifier
             // Капсула, а не скруглённый прямоугольник: на ПК у плашки
@@ -229,28 +248,33 @@ private fun UptimeChipBody(connectedAt: Long) {
             // высоты. Процент от высоты даёт ровно это на любом кегле.
             .clip(RoundedCornerShape(percent = 50))
             .background(RvColor.Grey)
-            .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 12.dp),
+            .padding(
+                start = if (tv) 9.dp else 8.dp,
+                end = if (tv) 18.dp else 12.dp,
+                top = if (tv) 9.dp else 8.dp,
+                bottom = if (tv) 9.dp else 8.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 10.dp else 4.dp),
     ) {
         Icon(
-            painter = painterResource(R.drawable.ic_clock),
-            contentDescription = null,
-            tint = RvColor.whiteA50,
-            modifier = Modifier.size(14.dp),
+            painter = icon,
+            contentDescription = description,
+            tint = iconTint,
+            modifier = Modifier.size(if (tv) 20.dp else 14.dp),
         )
         @Suppress("DEPRECATION")
         Text(
-            text = formatUptime(elapsedSec),
+            text = label,
             style = MaterialTheme.typography.labelMedium.copy(
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
             ),
-            fontSize = 12.sp,
-            lineHeight = 13.2.sp,
+            fontSize = if (tv) 13.sp else 12.sp,
+            lineHeight = if (tv) 14.3.sp else 13.2.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
-            color = RvColor.description,
+            color = textColor,
         )
     }
 }

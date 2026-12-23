@@ -60,10 +60,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.resultv.android.R
 import com.resultv.android.theme.CategoryTint
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvMotion
+import com.resultv.android.theme.isTelevision
 import com.resultv.android.theme.rvBorder
 import com.resultv.android.theme.RvSpace
 import com.resultv.android.theme.SegoeUi
@@ -73,6 +76,8 @@ import com.resultv.android.ui.components.RvButton
 import com.resultv.android.ui.components.RvButtonColors
 import com.resultv.android.ui.components.RvButtonLabel
 import com.resultv.android.ui.components.RvSelectMenu
+import com.resultv.android.ui.components.TvClickToEditBox
+import com.resultv.android.ui.components.tvFocusRing
 
 /*
  * Детали шторок настроек — по эталону «Сеть» мобильного макета (Figma
@@ -103,6 +108,60 @@ internal fun SettingsSheet(
     showClose: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (isTelevision()) {
+        val dialogShape = RoundedCornerShape(24.dp)
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .heightIn(max = 480.dp)
+                    .clip(dialogShape)
+                    .background(RvColor.Black)
+                    .rvBorder(dialogShape)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
+                ) {
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(CircleShape).background(tint.tile),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(icon, contentDescription = null, tint = tint.glyph, modifier = Modifier.size(24.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                        Text(title, style = SheetTitle, color = RvColor.White)
+                        Text(description, style = SheetDesc, color = RvColor.description)
+                    }
+                    if (showClose) Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(RvColor.Grey)
+                            .tvFocusRing(CircleShape)
+                            .clickable(role = Role.Button, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = RvColor.whiteA50,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                content()
+            }
+        }
+        return
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
@@ -140,6 +199,7 @@ internal fun SettingsSheet(
                         .size(32.dp)
                         .clip(CircleShape)
                         .background(RvColor.Grey)
+                        .tvFocusRing(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -253,7 +313,9 @@ internal fun SheetToggleRow(
         tint = tint,
         title = title,
         subtitle = subtitle,
-        modifier = Modifier.toggleable(
+        modifier = Modifier
+            .tvFocusRing(RoundedCornerShape(12.dp))
+            .toggleable(
             value = checked,
             enabled = enabled,
             role = Role.Switch,
@@ -351,31 +413,37 @@ internal fun SheetField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val shape = RoundedCornerShape(16.dp)
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = FieldStyle.copy(color = RvColor.White),
-        cursorBrush = SolidColor(RvColor.whiteA50),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-        visualTransformation = visualTransformation,
+    TvClickToEditBox(
+        shape = shape,
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-        decorationBox = { inner ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(shape)
-                    .background(RvColor.DarkGrey)
-                    .rvBorder(if (isError) RvColor.errorsA50 else Color.Transparent, shape)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (value.isEmpty()) Text(placeholder, style = FieldStyle, color = RvColor.whiteA20)
-                inner()
-            }
-        },
-    )
+    ) { inputMod, tvReadOnly, _ ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            readOnly = tvReadOnly,
+            singleLine = true,
+            textStyle = FieldStyle.copy(color = RvColor.White),
+            cursorBrush = SolidColor(RvColor.whiteA50),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            visualTransformation = visualTransformation,
+            modifier = inputMod.fillMaxWidth().heightIn(min = 44.dp),
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(shape)
+                        .background(RvColor.DarkGrey)
+                        .rvBorder(if (isError) RvColor.errorsA50 else Color.Transparent, shape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (value.isEmpty()) Text(placeholder, style = FieldStyle, color = RvColor.whiteA20)
+                    inner()
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -399,6 +467,7 @@ internal fun <T> SheetDropdown(
                 .clip(shape)
                 .background(RvColor.Grey)
                 .rvBorder(shape)
+                .tvFocusRing(shape)
                 .clickable(role = Role.DropdownList) { open = true }
                 .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

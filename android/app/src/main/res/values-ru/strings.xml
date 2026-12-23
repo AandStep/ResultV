@@ -11,6 +11,7 @@
     <string name="tab_add">Добавить</string>
     <string name="tab_rules">Правила</string>
     <string name="rules_title">Умные правила</string>
+    <string name="tv_navigation_logs">Журнал логов</string>
     <string name="tab_settings">Настройки</string>
     <string name="servers_title">Список серверов</string>
     <string name="servers_search">Поиск серверов...</string>
@@ -152,6 +153,18 @@
     <string name="add_msg_qr_unsupported">Сканер QR недоступен на этом устройстве</string>
     <string name="add_msg_qr_imported">Импортировано из QR</string>
     <string name="add_msg_qr_invalid">QR не содержит корректную ссылку или подписку</string>
+    <string name="qr_scan_prompt">Наведите камеру на QR-код</string>
+    <string name="tv_qr_button">С телефона (QR)</string>
+    <string name="tv_qr_title">Передать с телефона</string>
+    <string name="tv_qr_hint">Откройте ResultV на телефоне, нажмите значок QR на главной или в разделе «Добавить» и наведите камеру на этот код.\n\nТелефон и телевизор должны быть в одной Wi-Fi сети.</string>
+    <string name="tv_qr_no_network">Не найден локальный IP-адрес. Подключите телевизор к Wi-Fi или Ethernet.</string>
+    <string name="tv_qr_received">Данные получены с телефона, импортируем…</string>
+    <string name="tv_send_title">Отправить на телевизор</string>
+    <string name="tv_send_nothing">На телефоне пока нет подписок или серверов для отправки</string>
+    <string name="tv_send_subscription_badge">Подписка</string>
+    <string name="tv_send_action">Отправить на TV (%1$d)</string>
+    <string name="tv_send_done">Отправлено на телевизор</string>
+    <string name="tv_send_failed">Не удалось подключиться к телевизору. Проверьте, что оба устройства в одной Wi-Fi сети.</string>
     <string name="add_msg_file_empty">Файл пуст или не читается</string>
     <string name="add_msg_imported_file">Импортировано: %1$d</string>
     <string name="add_msg_no_valid_uris_file">В файле нет корректных ссылок</string>

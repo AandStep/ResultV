@@ -2,9 +2,26 @@ package com.resultv.android.ui.screens
 
 import android.widget.Toast
 import kotlin.math.roundToInt
+import com.resultv.android.theme.isTelevision
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.onFocusChanged
+import com.resultv.android.ui.components.LocalTvNavBridge
+import com.resultv.android.ui.components.PageHeader
+import com.resultv.android.ui.components.RvKitButton
+import com.resultv.android.ui.components.RvSortPopup
+import com.resultv.android.ui.components.SendToTvSheet
+import com.resultv.android.ui.components.rememberQrScanner
+import com.resultv.android.ui.components.tvFocusRing
+import com.resultv.android.vpn.TvPairTarget
+import com.resultv.android.vpn.parseTvPairUrl
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,7 +44,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material3.Card
@@ -66,6 +82,16 @@ import com.resultv.android.ui.components.CompactHeaderFlagStyle
 import com.resultv.android.ui.components.CompactHeaderTitleStyle
 import com.resultv.android.ui.components.CompactProtocolLine
 import com.resultv.android.ui.components.HomeLook
+import com.resultv.android.ui.components.ConnectionTitle
+import com.resultv.android.ui.components.ConnectionChip
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import com.resultv.android.ui.components.PowerButton
 import com.resultv.android.ui.components.ProfileEditSheet
 import com.resultv.android.ui.components.ProfileSortMenu
@@ -138,113 +164,145 @@ fun HomeScreen(
     val canConnect = active != null && (status is VpnStatus.Idle || status is VpnStatus.Error)
     val canDisconnect = status is VpnStatus.Connecting || status is VpnStatus.Connected
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            // Ритм мобильного макета (Figma 6856:4885): поле 12, между
-            // крупными блоками 24, панель над карточкой — 16, карточка и
-            // плитки скорости — 8, до кнопок снова 16.
-            .padding(start = HomeGap.page, end = HomeGap.page, top = HomeGap.block, bottom = HomeGap.page),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        PowerButton(
-            look = homeLook(status),
-            enabled = canConnect || canDisconnect,
-            onClick = onPowerPressed,
+    val tv = isTelevision()
+    if (tv) {
+        TvHomeContent(
+            status = status,
+            active = active,
+            activeId = profilesState.activeId,
+            profiles = profilesState.profiles,
+            visibleHomeProfiles = visibleHomeProfiles,
+            subscriptions = subsState.subs,
+            pings = pings,
+            pingInflight = pingInflight,
+            countries = countries,
+            canConnect = canConnect,
+            canDisconnect = canDisconnect,
+            dropdownOpen = dropdownOpen,
+            onDropdownOpenChange = { dropdownOpen = it },
+            sortMode = sortMode,
+            onSortModeChange = { sortMode = it },
+            onPowerPressed = onPowerPressed,
+            onOpenAdd = onOpenAdd,
+            onEditProfile = { editingProfileId = it.id },
         )
-        Spacer(Modifier.height(HomeGap.block))
-
-        // Панель над карточкой: слева таймер соединения, справа замер задержки
-        // и сортировка. На ПК эти кнопки живут в шапке карточки, но здесь
-        // решено иначе — им место над списком, а не внутри строки выбора.
-        // Высота фиксирована — по плашке времени, 30: иначе стандартный
-        // IconButton забирает 48 dp и панель отрывается от карточки, а без
-        // плашки (она видна только при соединении) ряд прыгал бы по высоте.
-        // Кнопки по 36 ради пальца: между глифами 20, как в макете, и край
-        // последнего глифа сдвигом ложится на поле страницы.
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = HomeGap.page, end = HomeGap.page, top = HomeGap.block, bottom = HomeGap.page),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            UptimeChip(status = status)
-            Spacer(Modifier.weight(1f))
+            PowerButton(
+                look = homeLook(status),
+                enabled = canConnect || canDisconnect,
+                onClick = onPowerPressed,
+            )
+            Spacer(Modifier.height(HomeGap.block))
+
             Row(
-                modifier = Modifier.offset(x = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 30.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(
-                    onClick = { PingRepository.refreshAll(profilesState.profiles) },
-                    modifier = Modifier.size(36.dp),
+                UptimeChip(status = status)
+                Spacer(Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.offset(x = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_ping),
-                        contentDescription = stringResource(R.string.ping_refresh_cd),
-                        tint = RvColor.whiteA50,
-                        modifier = Modifier.size(RvIcon.glyph),
-                    )
+                    IconButton(
+                        onClick = { PingRepository.refreshAll(profilesState.profiles) },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_ping),
+                            contentDescription = stringResource(R.string.ping_refresh_cd),
+                            tint = RvColor.whiteA50,
+                            modifier = Modifier.size(RvIcon.glyph),
+                        )
+                    }
+                    ProfileSortMenu(mode = sortMode, onModeChange = { sortMode = it })
                 }
-                ProfileSortMenu(mode = sortMode, onModeChange = { sortMode = it })
             }
-        }
-        Spacer(Modifier.height(HomeGap.panel))
+            Spacer(Modifier.height(HomeGap.panel))
 
-        // Active profile selector + expandable picker — one Card.
-        val listShape = RoundedCornerShape(if (compact) 16.dp else RvRadius.panel)
-        Card(
-            shape = listShape,
-            colors = CardDefaults.cardColors(containerColor = RvColor.Black),
-            modifier = Modifier.fillMaxWidth().rvBorder(listShape),
-        ) {
-            // Обрезка живёт внутри, а не на карточке: обрезка по внешнему
-            // краю съела бы собственную обводку вместе со сглаживанием.
-            Column(modifier = Modifier.clip(listShape)) {
-                ActiveProfileRow(
-                    active = active,
-                    activeCountry = active?.let { it.country ?: countries[it.id] },
-                    accent = homeLook(status),
-                    expanded = dropdownOpen,
-                    compact = compact,
-                    onToggle = { dropdownOpen = !dropdownOpen },
-                )
-                AnimatedVisibility(visible = dropdownOpen) {
-                    ProfileDropdown(
-                        profiles = visibleHomeProfiles,
-                        subscriptions = subsState.subs,
-                        activeId = profilesState.activeId,
+            // Active profile selector + expandable picker — one Card.
+            val listShape = RoundedCornerShape(if (compact) 16.dp else RvRadius.panel)
+            Card(
+                shape = listShape,
+                colors = CardDefaults.cardColors(containerColor = RvColor.Black),
+                modifier = Modifier.fillMaxWidth().rvBorder(listShape),
+            ) {
+                // Обрезка живёт внутри, а не на карточке: обрезка по внешнему
+                // краю съела бы собственную обводку вместе со сглаживанием.
+                Column(modifier = Modifier.clip(listShape)) {
+                    ActiveProfileRow(
+                        modifier = Modifier,
+                        active = active,
+                        activeCountry = active?.let { it.country ?: countries[it.id] },
                         accent = homeLook(status),
-                        pings = pings,
-                        pingInflight = pingInflight,
-                        countries = countries,
-                        sortMode = sortMode,
+                        expanded = dropdownOpen,
                         compact = compact,
-                        // Список не сворачивается сам: промахнувшийся
-                        // перевыбирает сразу, закрывают его стрелкой.
-                        onSelect = { ProfileRepository.setActive(it.id) },
-                        onLongPress = { editingProfileId = it.id },
+                        onToggle = { dropdownOpen = !dropdownOpen },
                     )
+                    AnimatedVisibility(visible = dropdownOpen) {
+                        ProfileDropdown(
+                            profiles = visibleHomeProfiles,
+                            subscriptions = subsState.subs,
+                            activeId = profilesState.activeId,
+                            accent = homeLook(status),
+                            pings = pings,
+                            pingInflight = pingInflight,
+                            countries = countries,
+                            sortMode = sortMode,
+                            compact = compact,
+                            // Список не сворачивается сам: промахнувшийся
+                            // перевыбирает сразу, закрывают его стрелкой.
+                            onSelect = { ProfileRepository.setActive(it.id) },
+                            onLongPress = { editingProfileId = it.id },
+                        )
+                    }
                 }
             }
+
+            Spacer(Modifier.height(HomeGap.tight))
+            TrafficStatsRow(active = status is VpnStatus.Connected)
+            Spacer(Modifier.height(HomeGap.panel))
+
+            // Кнопки добавления видны в любом состоянии — сервер часто
+            // добавляют посреди сессии, не отключаясь.
+            var pendingTvTarget by remember { mutableStateOf<TvPairTarget?>(null) }
+            val startHomeQrScan = rememberQrScanner(
+                onScanned = { raw ->
+                    val tvTarget = parseTvPairUrl(raw)
+                    if (tvTarget != null) {
+                        pendingTvTarget = tvTarget
+                    } else {
+                        handleScannedImportQr(ctx, raw) { msg ->
+                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
+                onMessage = { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() },
+            )
+            HomeActions(
+                onAdd = onOpenAdd,
+                onPaste = {
+                    pasteFromClipboard(ctx, scope, dataDir) { msg ->
+                        msg?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+                    }
+                },
+                onScan = startHomeQrScan,
+            )
+            pendingTvTarget?.let { target ->
+                SendToTvSheet(
+                    target = target,
+                    onDismiss = { pendingTvTarget = null },
+                )
+            }
         }
-
-        Spacer(Modifier.height(HomeGap.tight))
-        TrafficStatsRow(active = status is VpnStatus.Connected)
-        Spacer(Modifier.height(HomeGap.panel))
-
-        // Кнопки добавления видны в любом состоянии — сервер часто
-        // добавляют посреди сессии, не отключаясь.
-        HomeActions(
-            onAdd = onOpenAdd,
-            onPaste = {
-                pasteFromClipboard(ctx, scope, dataDir) { msg ->
-                    msg?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
-                }
-            },
-            onScan = {
-                scanQr(ctx) { msg -> Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
-            },
-        )
     }
 
     editingProfileId?.let { id ->
@@ -290,6 +348,479 @@ fun HomeScreen(
             },
             onDismiss = { pendingDeleteProfile = null },
         )
+    }
+}
+
+private sealed interface TvPickerItem {
+    data class GroupHeader(val key: String, val group: HomeGroup) : TvPickerItem
+    data class Section(val key: String, val name: String) : TvPickerItem
+    data class Entry(val profile: Profile, val ordinal: Int) : TvPickerItem
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun TvHomeContent(
+    status: VpnStatus,
+    active: Profile?,
+    activeId: String?,
+    profiles: List<Profile>,
+    visibleHomeProfiles: List<Profile>,
+    subscriptions: List<Subscription>,
+    pings: Map<String, PingRepository.Sample>,
+    pingInflight: Set<String>,
+    countries: Map<String, String>,
+    canConnect: Boolean,
+    canDisconnect: Boolean,
+    dropdownOpen: Boolean,
+    onDropdownOpenChange: (Boolean) -> Unit,
+    sortMode: ProfileSortMode,
+    onSortModeChange: (ProfileSortMode) -> Unit,
+    onPowerPressed: () -> Unit,
+    onOpenAdd: () -> Unit,
+    onEditProfile: (Profile) -> Unit,
+) {
+    val tvNav = LocalTvNavBridge.current
+    val look = homeLook(status)
+    val powerEnabled = canConnect || canDisconnect
+    val hasProfiles = remember(visibleHomeProfiles) { visibleHomeProfiles.any { !it.isSection } }
+
+    val powerRequester = remember { FocusRequester() }
+    val selectorRequester = remember { FocusRequester() }
+    val pingRequester = remember { FocusRequester() }
+    val sortRequester = remember { FocusRequester() }
+    val pickerActiveRequester = remember { FocusRequester() }
+    var restoreSelectorFocus by remember { mutableStateOf(false) }
+    var sortPopupOpen by remember { mutableStateOf(false) }
+
+    // If profiles disappear while picker is open, close it and restore focus cleanly.
+    LaunchedEffect(hasProfiles, dropdownOpen) {
+        if (dropdownOpen && !hasProfiles) {
+            onDropdownOpenChange(false)
+            kotlinx.coroutines.delay(40)
+            runCatching { (if (canDisconnect) powerRequester else selectorRequester).requestFocus() }
+        }
+    }
+
+    LaunchedEffect(restoreSelectorFocus, dropdownOpen) {
+        if (restoreSelectorFocus && !dropdownOpen) {
+            kotlinx.coroutines.delay(50)
+            runCatching { selectorRequester.requestFocus() }
+            restoreSelectorFocus = false
+        }
+    }
+
+    // Initial focus when entering Home on TV.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(60)
+        if (!dropdownOpen) {
+            runCatching { (if (powerEnabled) powerRequester else selectorRequester).requestFocus() }
+        }
+    }
+
+    DisposableEffect(tvNav, powerEnabled, dropdownOpen) {
+        val unregister = tvNav?.registerContentFocus {
+            val target = when {
+                dropdownOpen -> pickerActiveRequester
+                powerEnabled -> powerRequester
+                else -> selectorRequester
+            }
+            runCatching { target.requestFocus() }
+        }
+        onDispose { unregister?.invoke() }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = dropdownOpen && hasProfiles) {
+        onDropdownOpenChange(false)
+        restoreSelectorFocus = true
+    }
+
+    Box(Modifier.fillMaxSize().background(RvColor.Black)) {
+        val selectorShape = RoundedCornerShape(RvRadius.panel)
+        val actionShape = RoundedCornerShape(RvRadius.card)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 32.dp, vertical = RvSpace.page),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            ConnectionTitle()
+            Spacer(Modifier.height(RvSpace.page))
+            PowerButton(
+                look = look,
+                enabled = powerEnabled,
+                onClick = onPowerPressed,
+                focusModifier = Modifier
+                    .focusRequester(powerRequester)
+                    .focusProperties {
+                        down = selectorRequester
+                        up = FocusRequester.Cancel
+                        right = if (hasProfiles) pingRequester else FocusRequester.Cancel
+                        if (tvNav != null) left = tvNav.activeRailRequester
+                    },
+            )
+            Spacer(Modifier.height(RvSpace.page))
+
+            // Top bar above the full-width server card: speed/uptime badges on the
+            // left, Ping & Sort action buttons on the right.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+            ) {
+                TvSpeedChips(status)
+                Spacer(Modifier.weight(1f))
+                if (hasProfiles) {
+                    RvKitButton(
+                        label = stringResource(R.string.ping_refresh_cd),
+                        onClick = { PingRepository.refreshAll(profiles) },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .focusRequester(pingRequester)
+                            .focusProperties {
+                                left = if (powerEnabled) powerRequester else selectorRequester
+                                right = sortRequester
+                                up = if (powerEnabled) powerRequester else FocusRequester.Cancel
+                                down = selectorRequester
+                            }
+                            .tvFocusRing(actionShape),
+                        icon = painterResource(R.drawable.ic_ping),
+                        iconOnly = true,
+                    )
+                    Box {
+                        RvKitButton(
+                            label = stringResource(R.string.sort_cd),
+                            onClick = { sortPopupOpen = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .focusRequester(sortRequester)
+                                .focusProperties {
+                                    left = pingRequester
+                                    right = FocusRequester.Cancel
+                                    up = if (powerEnabled) powerRequester else FocusRequester.Cancel
+                                    down = selectorRequester
+                                }
+                                .tvFocusRing(actionShape),
+                            icon = painterResource(R.drawable.ic_sort),
+                            iconOnly = true,
+                        )
+                        val sortOptions = ProfileSortMode.entries.map { it to stringResource(it.labelRes) }
+                        RvSortPopup(
+                            expanded = sortPopupOpen,
+                            onDismissRequest = { sortPopupOpen = false },
+                            options = sortOptions,
+                            selected = sortMode,
+                            onSelect = onSortModeChange,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(RvSpace.nest2))
+
+            val activeCountry = active?.let { it.country ?: countries[it.id] }
+            val shownBadges = when {
+                active == null -> emptyList()
+                active.isAuto -> listOf(stringResource(R.string.badge_auto))
+                else -> active.badges
+            }
+            val selectorTitle = active?.let { serverDisplayName(it.name, activeCountry) }
+                ?: stringResource(R.string.home_add_server)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(selectorRequester)
+                    .focusProperties {
+                        up = if (powerEnabled) powerRequester else FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                        right = if (hasProfiles) pingRequester else FocusRequester.Cancel
+                        if (tvNav != null) left = tvNav.activeRailRequester
+                    }
+                    .clip(selectorShape)
+                    .background(RvColor.Grey)
+                    .rvBorder(selectorShape)
+                    .tvFocusRing(selectorShape)
+                    .clickable {
+                        if (active == null || !hasProfiles) {
+                            onOpenAdd()
+                        } else {
+                            onDropdownOpenChange(true)
+                        }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.nest3),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProfileTile(
+                    accent = look,
+                    isAuto = active?.isAuto ?: false,
+                    countryCode = activeCountry,
+                    size = 50.dp,
+                    glyph = 25.dp,
+                    flagStyle = MaterialTheme.typography.headlineSmall,
+                )
+                Column(Modifier.weight(1f)) {
+                    if (shownBadges.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                            shownBadges.forEachIndexed { index, text ->
+                                ProtocolBadge(text = text, first = index == 0, accent = look)
+                            }
+                        }
+                    }
+                    Text(
+                        text = selectorTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RvColor.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = if (shownBadges.isNotEmpty()) 5.dp else 0.dp),
+                    )
+                }
+                if (active == null || !hasProfiles) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_nav_add),
+                        contentDescription = stringResource(R.string.home_add_server),
+                        tint = RvColor.whiteA50,
+                        modifier = Modifier.size(24.dp),
+                    )
+                } else {
+                    val activePing = pings[active.id]
+                    val activePingLoading = active.id in pingInflight
+                    when {
+                        activePingLoading -> androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = RvColor.description,
+                            strokeWidth = 2.dp,
+                        )
+                        activePing != null && activePing.reachable -> Text(
+                            text = if (activePing.latencyMs <= 0) stringResource(R.string.ping_online)
+                            else stringResource(R.string.ping_ms, activePing.latencyMs),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RvColor.description,
+                        )
+                        activePing != null && !activePing.reachable -> Text(
+                            text = activePing.reason.ifBlank { stringResource(R.string.ping_unreachable) },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RvColor.Errors,
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_menu_arrow),
+                        contentDescription = stringResource(R.string.action_expand),
+                        tint = RvColor.whiteA50,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .graphicsLayer { rotationZ = 180f },
+                    )
+                }
+            }
+        }
+
+        if (dropdownOpen && hasProfiles) {
+            TvServerPicker(
+                profiles = visibleHomeProfiles,
+                subscriptions = subscriptions,
+                activeId = activeId,
+                accent = look,
+                pings = pings,
+                pingInflight = pingInflight,
+                countries = countries,
+                sortMode = sortMode,
+                activeRowRequester = pickerActiveRequester,
+                onSelect = { chosen ->
+                    ProfileRepository.setActive(chosen.id)
+                    onDropdownOpenChange(false)
+                    restoreSelectorFocus = true
+                },
+                onLongPress = onEditProfile,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvServerPicker(
+    profiles: List<Profile>,
+    subscriptions: List<Subscription>,
+    activeId: String?,
+    accent: HomeLook,
+    pings: Map<String, PingRepository.Sample>,
+    pingInflight: Set<String>,
+    countries: Map<String, String>,
+    sortMode: ProfileSortMode,
+    activeRowRequester: FocusRequester,
+    onSelect: (Profile) -> Unit,
+    onLongPress: (Profile) -> Unit,
+) {
+    val tvNav = LocalTvNavBridge.current
+    val groups = remember(profiles, subscriptions, sortMode, pings) {
+        buildHomeGroups(profiles, subscriptions, sortMode, pings)
+    }
+    val showHeaders = groups.size > 1 || groups.any { it.kind == HomeGroupKind.Favorites }
+    val items = remember(groups, showHeaders) {
+        buildList {
+            var ordinal = 0
+            groups.forEachIndexed { groupIdx, group ->
+                if (showHeaders) {
+                    add(TvPickerItem.GroupHeader("hdr-$groupIdx-${group.kind}-${group.subscription?.id}", group))
+                }
+                group.profiles.forEachIndexed { rowIdx, p ->
+                    if (p.isSection) {
+                        add(TvPickerItem.Section("sec-$groupIdx-$rowIdx-${p.id}", p.name))
+                    } else {
+                        add(TvPickerItem.Entry(p, ordinal++))
+                    }
+                }
+            }
+        }
+    }
+    val selectableCount = remember(items) { items.count { it is TvPickerItem.Entry } }
+    val initialEntryIndex = remember(items, activeId) {
+        items.indexOfFirst { it is TvPickerItem.Entry && it.profile.id == activeId }
+            .takeIf { it >= 0 }
+            ?: items.indexOfFirst { it is TvPickerItem.Entry }.coerceAtLeast(0)
+    }
+    val initialOrdinal = remember(items, initialEntryIndex) {
+        (items.getOrNull(initialEntryIndex) as? TvPickerItem.Entry)?.ordinal ?: 0
+    }
+    var focusedOrdinal by remember(initialOrdinal) { mutableStateOf(initialOrdinal) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(initialEntryIndex) {
+        if (items.isNotEmpty()) {
+            listState.scrollToItem((initialEntryIndex - 2).coerceAtLeast(0))
+            kotlinx.coroutines.delay(50)
+            runCatching { activeRowRequester.requestFocus() }
+        }
+    }
+
+    val panelShape = RoundedCornerShape(RvRadius.panel)
+    val rowShape = RoundedCornerShape(RvRadius.control)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RvColor.Black)
+            .padding(horizontal = 32.dp, vertical = RvSpace.page),
+    ) {
+        PageHeader(title = stringResource(R.string.servers_title)) {
+            if (selectableCount > 0) {
+                Text(
+                    text = "${(focusedOrdinal + 1).coerceIn(1, selectableCount)} / $selectableCount",
+                    color = RvColor.description,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(end = RvSpace.nest3),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .clip(panelShape)
+                .background(RvColor.ServerList)
+                .rvBorder(panelShape)
+                .padding(RvSpace.nest3),
+        ) {
+            LazyColumn(
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+            ) {
+                itemsIndexed(
+                    items = items,
+                    key = { _, item ->
+                        when (item) {
+                            is TvPickerItem.GroupHeader -> item.key
+                            is TvPickerItem.Section -> item.key
+                            is TvPickerItem.Entry -> item.profile.id
+                        }
+                    },
+                ) { index, item ->
+                    when (item) {
+                        is TvPickerItem.GroupHeader -> HomeGroupHeader(item.group, compact = false)
+                        is TvPickerItem.Section -> SectionLabel(item.name)
+                        is TvPickerItem.Entry -> {
+                            val p = item.profile
+                            val isSelected = p.id == activeId
+                            val isInitialFocusTarget = index == initialEntryIndex
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (isInitialFocusTarget) Modifier.focusRequester(activeRowRequester) else Modifier)
+                                    .onFocusChanged { if (it.hasFocus) focusedOrdinal = item.ordinal }
+                                    .focusProperties {
+                                        if (tvNav != null) left = tvNav.activeRailRequester
+                                    }
+                                    .clip(rowShape),
+                            ) {
+                                ServerRow(
+                                    name = serverDisplayName(p.name, p.country ?: countries[p.id]),
+                                    badges = p.badges,
+                                    countryCode = p.country ?: countries[p.id],
+                                    isAuto = p.isAuto,
+                                    isActive = isSelected,
+                                    isFavorite = p.isFavorite,
+                                    accent = if (isSelected) accent else HomeLook.Idle,
+                                    surface = RvColor.ServerList,
+                                    activeSurface = RvColor.ActiveServer,
+                                    onClick = { onSelect(p) },
+                                    onLongClick = { onLongPress(p) },
+                                    latencyMs = pings[p.id]?.takeIf { it.reachable }?.latencyMs,
+                                    offlineReason = pings[p.id]?.takeUnless { it.reachable }?.reason,
+                                    isLoading = p.id in pingInflight,
+                                    trailing = if (isSelected) {
+                                        {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(RvIcon.glyph),
+                                                tint = RvColor.successText,
+                                            )
+                                        }
+                                    } else null,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvSpeedChips(status: VpnStatus) {
+    val stats by com.resultv.android.vpn.TrafficStats.snapshot.collectAsStateWithLifecycle()
+    val connected = status is VpnStatus.Connected
+    val speedAlpha = if (connected) 1f else 0.7f
+    val downColor = RvColor.Main.copy(alpha = speedAlpha)
+    val upColor = RvColor.Second.copy(alpha = speedAlpha)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(HomeGap.tight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ConnectionChip(
+            label = rateText(if (connected) stats.downloadBps else 0L),
+            icon = rememberVectorPainter(Icons.Filled.ArrowDownward),
+            description = stringResource(R.string.home_stat_download),
+            iconTint = downColor,
+            textColor = downColor,
+        )
+        ConnectionChip(
+            label = rateText(if (connected) stats.uploadBps else 0L),
+            icon = rememberVectorPainter(Icons.Filled.ArrowUpward),
+            description = stringResource(R.string.home_stat_upload),
+            iconTint = upColor,
+            textColor = upColor,
+        )
+        if (connected) UptimeChip(status = status)
     }
 }
 
@@ -339,6 +870,7 @@ private fun rateText(bytesPerSec: Long): String =
 
 @Composable
 private fun ActiveProfileRow(
+    modifier: Modifier,
     active: Profile?,
     activeCountry: String?,
     accent: HomeLook,
@@ -346,17 +878,17 @@ private fun ActiveProfileRow(
     compact: Boolean = false,
     onToggle: () -> Unit,
 ) {
-    // Метрики — ServerItem мобильного макета (Figma 6859:5086).
+    val tv = isTelevision()
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(RvColor.Grey)
             .clickable(onClick = onToggle)
             .padding(
-                start = if (compact) 12.dp else 15.dp,
-                end = if (compact) 12.dp else 14.dp,
-                top = if (compact) 11.dp else 14.dp,
-                bottom = if (compact) 11.dp else 14.dp,
+                start = if (tv) 20.dp else if (compact) 12.dp else 15.dp,
+                end = if (tv) 20.dp else if (compact) 12.dp else 14.dp,
+                top = if (tv) 18.dp else if (compact) 11.dp else 14.dp,
+                bottom = if (tv) 18.dp else if (compact) 11.dp else 14.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compact) 9.dp else RvSpace.nest3),
@@ -368,8 +900,8 @@ private fun ActiveProfileRow(
             accent = accent,
             isAuto = active?.isAuto ?: false,
             countryCode = activeCountry,
-            size = if (compact) 38.dp else 46.dp,
-            glyph = if (compact) 21.dp else 23.dp,
+            size = if (tv) 50.dp else if (compact) 38.dp else 46.dp,
+            glyph = if (tv) 25.dp else if (compact) 21.dp else 23.dp,
             flagStyle = if (compact) CompactHeaderFlagStyle else MaterialTheme.typography.headlineSmall,
             transparentTile = false,
             cornerRadius = if (compact) 9.dp else RvRadius.chip,
@@ -401,8 +933,12 @@ private fun ActiveProfileRow(
             }
             Text(
                 text = title,
-                style = if (compact) CompactHeaderTitleStyle else MaterialTheme.typography.titleMedium,
-                lineHeight = if (compact) 17.sp else 19.6.sp,
+                style = when {
+                    tv -> MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp)
+                    compact -> CompactHeaderTitleStyle
+                    else -> MaterialTheme.typography.titleMedium
+                },
+                lineHeight = if (tv) 22.sp else if (compact) 17.sp else 19.6.sp,
                 fontWeight = FontWeight.Bold,
                 color = RvColor.White,
                 maxLines = 1,

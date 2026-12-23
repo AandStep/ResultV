@@ -2,6 +2,8 @@ package com.resultv.android.ui.screens
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import com.resultv.android.theme.SegoeUi
 import androidx.compose.ui.unit.sp
@@ -51,8 +53,14 @@ import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvRadius
 import com.resultv.android.theme.RvSpace
+import com.resultv.android.theme.isTelevision
 import com.resultv.android.theme.rvBorder
+import com.resultv.android.ui.components.LocalTvNavBridge
 import com.resultv.android.ui.components.SettingIcon
+import com.resultv.android.ui.components.tvFocusRing
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import com.resultv.android.vpn.SettingsRepository
 import com.resultv.android.vpn.TelegramConnectViewModel
 
@@ -149,17 +157,46 @@ internal fun SettingsScreen(
         }
     }
 
+    val ctx = LocalContext.current
+    val tv = isTelevision()
+    val tvNav = LocalTvNavBridge.current
+    val firstEntryRequester = remember { FocusRequester() }
+    val logsEntryRequester = remember { FocusRequester() }
+    val canOpenBrowser = remember(ctx, tv) {
+        if (!tv) true
+        else Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL))
+            .resolveActivity(ctx.packageManager) != null
+    }
+
+    if (tv && tvNav != null) {
+        DisposableEffect(tvNav) {
+            val unregister = tvNav.registerContentFocus { runCatching { firstEntryRequester.requestFocus() } }
+            onDispose { unregister() }
+        }
+        LaunchedEffect(tvNav.restoreLogsEntryFocus) {
+            if (tvNav.restoreLogsEntryFocus) {
+                kotlinx.coroutines.delay(60)
+                runCatching { logsEntryRequester.requestFocus() }
+                tvNav.restoreLogsEntryFocus = false
+            }
+        }
+    }
+
     // Макет Settings (Figma 6871:4916): ровный список карточек через 8,
     // без подзаголовков категорий — у каждой строки свой цвет и пункты.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            .padding(
+                start = if (tv) 32.dp else 12.dp,
+                end = if (tv) 32.dp else 12.dp,
+                bottom = if (tv) 24.dp else 12.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
-        listOfNotNull(
-            SettingsSubcategory.Telegram,
+        val entries = listOfNotNull(
+            SettingsSubcategory.Telegram.takeIf { !tv },
             SettingsSubcategory.Appearance,
             SettingsSubcategory.Subscriptions,
             SettingsSubcategory.Security,
@@ -167,13 +204,25 @@ internal fun SettingsScreen(
             SettingsSubcategory.Network,
             SettingsSubcategory.Ping,
             SettingsSubcategory.Experimental,
-        ).forEach { sub ->
+        )
+        entries.forEachIndexed { index, sub ->
+            val itemsText = if (tv && sub == SettingsSubcategory.AdBlock) {
+                stringResource(AdBlockGroupRes.tvItems)
+            } else {
+                stringResource(sub.itemsRes)
+            }
             SettingsEntry(
                 icon = sub.icon(),
                 tint = sub.tint,
                 title = stringResource(sub.labelRes),
-                description = stringResource(sub.itemsRes),
+                description = itemsText,
                 onClick = { activeSheet = sub },
+                modifier = Modifier
+                    .then(if (tv && index == 0) Modifier.focusRequester(firstEntryRequester) else Modifier)
+                    .then(
+                        if (tv && tvNav != null) Modifier.focusProperties { left = tvNav.activeRailRequester }
+                        else Modifier
+                    ),
             )
         }
         SettingsEntry(
@@ -182,17 +231,29 @@ internal fun SettingsScreen(
             title = stringResource(R.string.settings_group_logs),
             description = stringResource(R.string.settings_group_logs_items),
             onClick = onOpenLogs,
+            modifier = Modifier
+                .then(if (tv) Modifier.focusRequester(logsEntryRequester) else Modifier)
+                .then(
+                    if (tv && tvNav != null) Modifier.focusProperties { left = tvNav.activeRailRequester }
+                    else Modifier
+                ),
         )
         // Play требует, чтобы политика была доступна и из самого приложения,
-        // а не только по ссылке в консоли.
-        val uriHandler = LocalUriHandler.current
-        SettingsEntry(
-            icon = Icons.Outlined.Policy,
-            tint = RvCategory.Violet,
-            title = stringResource(R.string.settings_privacy_policy),
-            description = stringResource(R.string.settings_privacy_policy_items),
-            onClick = { runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) } },
-        )
+        // а не только по ссылке в консоли. На TV без браузера скрываем, чтобы
+        // нажатие не было пустым.
+        if (canOpenBrowser) {
+            val uriHandler = LocalUriHandler.current
+            SettingsEntry(
+                icon = Icons.Outlined.Policy,
+                tint = RvCategory.Violet,
+                title = stringResource(R.string.settings_privacy_policy),
+                description = stringResource(R.string.settings_privacy_policy_items),
+                onClick = { runCatching { uriHandler.openUri(PRIVACY_POLICY_URL) } },
+                modifier = if (tv && tvNav != null) {
+                    Modifier.focusProperties { left = tvNav.activeRailRequester }
+                } else Modifier,
+            )
+        }
     }
 
     activeSheet?.let { sheet ->
@@ -250,14 +311,16 @@ private fun SettingsEntry(
     title: String,
     description: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(20.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(RvColor.Grey)
             .rvBorder(shape)
+            .tvFocusRing(shape)
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
