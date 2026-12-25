@@ -260,6 +260,9 @@ type SingBoxEngine struct {
 
 	verifiedTLSKey []byte
 
+	lastConfigJSON string
+	bootTimingsMu  sync.Mutex
+	bootTimings    string
 
 	uploadBytes   atomic.Int64
 	downloadBytes atomic.Int64
@@ -586,7 +589,11 @@ func (e *SingBoxEngine) Start(ctx context.Context, cfg EngineConfig) error {
 		return fmt.Errorf("data directory: %w", err)
 	}
 
-	if err := awaitPendingClose(ctx, e.pendingClose, e.pendingSince, pendingCloseCeiling, e.log); err != nil {
+	prepCtx := cfg.ConnectCtx
+	if prepCtx == nil {
+		prepCtx = ctx
+	}
+	if err := awaitPendingClose(prepCtx, e.pendingClose, e.pendingSince, pendingCloseCeiling, e.log); err != nil {
 		return err
 	}
 	e.pendingClose = nil
@@ -614,6 +621,7 @@ func (e *SingBoxEngine) Start(ctx context.Context, cfg EngineConfig) error {
 // (in-place reload). When announceMode is true an info line about the chosen
 // mode is logged — silenced during reload to avoid noise.
 func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announceMode bool) error {
+	tBuild := time.Now()
 	var sbConfig SingBoxConfig
 	var buildErr error
 	switch cfg.Mode {
@@ -631,17 +639,26 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 	if buildErr != nil {
 		return fmt.Errorf("sing-box config: %w", buildErr)
 	}
+	buildDur := time.Since(tBuild)
+
 	// A routing-only reload uses the key already verified for this session.
+	tCertPin := time.Now()
 	var verifiedKey []byte
 	if !announceMode {
 		verifiedKey = e.verifiedTLSKey
 	}
-	verifiedKey, err := prepareXrayCertificatePin(ctx, cfg.Proxy, &sbConfig, verifiedKey)
+	prepCtx := cfg.ConnectCtx
+	if prepCtx == nil {
+		prepCtx = ctx
+	}
+	verifiedKey, err := prepareXrayCertificatePin(prepCtx, cfg.Proxy, &sbConfig, verifiedKey)
 	if err != nil {
 		return err
 	}
+	certPinDur := time.Since(tCertPin)
 
-	configJSON, err := json.MarshalIndent(sbConfig, "", "  ")
+	tJSON := time.Now()
+	configJSON, err := json.Marshal(sbConfig)
 	if err != nil {
 		return fmt.Errorf("marshaling sing-box config: %w", err)
 	}
@@ -655,9 +672,14 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 			return fmt.Errorf("marshaling diagnostic config: %w", err)
 		}
 	}
-	if err := os.WriteFile(configPath, diagnosticJSON, 0o600); err != nil {
-		return fmt.Errorf("writing sing-box config: %w", err)
-	}
+	// Write the diagnostic copy asynchronously so disk I/O and pretty-printing
+	// stay off the connect critical path; GetConfigJSON() serves lastConfigJSON
+	// immediately from memory.
+	diagCopy := append([]byte(nil), diagnosticJSON...)
+	go func(path string, payload []byte) {
+		_ = os.WriteFile(path, payload, 0o600)
+	}(configPath, diagCopy)
+	marshalDur := time.Since(tJSON)
 
 	boxCtx, cancel := context.WithCancel(ctx)
 	// The verdict store has to reach the smart outbound, and the outbound is
@@ -699,11 +721,13 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 	}
 	boxCtx = extendedBoxContext(boxCtx)
 
+	tUnmarshal := time.Now()
 	var options option.Options
 	if err := singjson.UnmarshalContext(boxCtx, configJSON, &options); err != nil {
 		cancel()
 		return fmt.Errorf("parsing options: %w", err)
 	}
+	unmarshalDur := time.Since(tUnmarshal)
 
 	// Opened before the core exists so the very first lines — the ones a failed
 	// start produces — are already being captured. Nil unless the level was
@@ -713,6 +737,7 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 		e.log.Info(fmt.Sprintf("[SING-BOX] Подробный лог ядра пишется в %s", path))
 	}
 
+	tNew := time.Now()
 	instance, err := box.New(box.Options{
 		Context:           boxCtx,
 		Options:           options,
@@ -723,6 +748,7 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 		coreLog.Close()
 		return fmt.Errorf("creating sing-box instance: %w", err)
 	}
+	boxNewDur := time.Since(tNew)
 
 	if announceMode {
 		// Counters reset on first start; preserved across reloads.
@@ -737,6 +763,7 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 	if cfg.Verdicts != nil {
 		cfg.Verdicts.SetEgress(smartEgressKey(cfg))
 	}
+	tBoxStart := time.Now()
 	if err := instance.Start(); err != nil {
 		// Start can partially bring up the TUN inbound (Wintun adapter + WFP
 		// filters for strict_route) before failing. Releasing it here lets the
@@ -746,11 +773,15 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 		// Keep the handle even though this instance never became ours: a start
 		// that failed late still opened the cache file, and the next attempt has
 		// to wait for that to be released.
-		e.pendingClose = closeInstanceBounded(instance, boxCtx, cancel, 5*time.Second, e.log)
+		e.pendingClose = closeInstanceBounded(instance, boxCtx, cancel, singBoxCloseCeiling, e.log)
 		e.pendingSince = time.Now()
 		closeCoreLogAfter(coreLog, e.pendingClose)
 		return fmt.Errorf("starting sing-box: %w", err)
 	}
+	boxStartDur := time.Since(tBoxStart)
+	e.setBootTimings(fmt.Sprintf("build=%dms certPin=%dms marshal=%dms unmarshal=%dms boxNew=%dms boxStart=%dms",
+		buildDur.Milliseconds(), certPinDur.Milliseconds(), marshalDur.Milliseconds(),
+		unmarshalDur.Milliseconds(), boxNewDur.Milliseconds(), boxStartDur.Milliseconds()))
 
 	if knobs := awg31KnobsFor(cfg.Proxy); !knobs.empty() {
 		e.log.Info("[PROXY] AmneziaWG 3.1: " + knobs.describe())
@@ -766,12 +797,28 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 
 	updateInboundPortValue.Store(int64(inboundPort(sbConfig, updateInboundTag)))
 	e.configPath = configPath
+	e.lastConfigJSON = string(diagnosticJSON)
 	e.instance = instance
 	e.cancel = cancel
 	e.boxCtx = boxCtx
 	e.coreLog = coreLog
 	e.verifiedTLSKey = verifiedKey
 	return nil
+}
+
+func (e *SingBoxEngine) setBootTimings(s string) {
+	e.bootTimingsMu.Lock()
+	e.bootTimings = s
+	e.bootTimingsMu.Unlock()
+}
+
+// TakeBootTimings returns and clears the per-step breakdown of the last bootLocked.
+func (e *SingBoxEngine) TakeBootTimings() string {
+	e.bootTimingsMu.Lock()
+	out := e.bootTimings
+	e.bootTimings = ""
+	e.bootTimingsMu.Unlock()
+	return out
 }
 
 // DialWireGuard dials through the live session's WireGuard endpoint directly,
@@ -886,23 +933,45 @@ func abortStackEndpoints(s *stack.Stack) {
 // here describes the user's own session, and a probe sweep tearing down one
 // throwaway engine per node would otherwise bury that session's log in its own
 // bookkeeping.
+// singBoxCloseCeiling caps how long Stop() waits for inst.Close() before
+// returning control to Disconnect. Non-WireGuard instances now cancel boxCtx
+// before Close so hung dials abort immediately; this ceiling mainly guards
+// against a wedged Wintun Adapter.Close or WireGuard stack teardown. A var so
+// tests can shorten it.
+var singBoxCloseCeiling = 2500 * time.Millisecond
+
 func closeInstanceBounded(inst *box.Box, boxCtx context.Context, cancel context.CancelFunc, ceiling time.Duration, log *logger.Logger) <-chan struct{} {
 	if cancel == nil {
 		cancel = func() {}
 	}
+	// Only WireGuard/AmneziaWG needs cancel() deferred until after Close
+	// (an early cancel kills the WG bind while the device is still up). For
+	// every other protocol (VLESS, Trojan, Hysteria2, XHTTP, gRPC, SS),
+	// cancelling boxCtx up front immediately aborts in-flight dials and DoH
+	// exchanges to a dead/unreachable server instead of stalling inst.Close()
+	// for the full ceiling.
+	hasWG := wgGVisorStack(boxCtx) != nil
 	closeDone := make(chan struct{})
 	started := time.Now()
 	go func() {
-		stopAborting := abortWGStackWhileClosing(boxCtx)
+		var stopAborting func()
+		if hasWG {
+			stopAborting = abortWGStackWhileClosing(boxCtx)
+		} else {
+			cancel()
+			inst.CloseIdleConnections()
+		}
 		closeTrackedConnections(boxCtx, log)
 		_ = inst.Close()
-		stopAborting()
+		if stopAborting != nil {
+			stopAborting()
+		}
 		cancel()
 		close(closeDone)
 	}()
 	select {
 	case <-closeDone:
-		if elapsed := time.Since(started); elapsed > 3*time.Second && log != nil {
+		if elapsed := time.Since(started); elapsed > 1500*time.Millisecond && log != nil {
 			log.Warning(fmt.Sprintf("[SING-BOX] Close занял %s", elapsed.Round(100*time.Millisecond)))
 		}
 	case <-time.After(ceiling):
@@ -1021,7 +1090,7 @@ func (e *SingBoxEngine) shutdownInstanceLocked() {
 	if e.instance != nil {
 		inst := e.instance
 		e.instance = nil
-		e.pendingClose = closeInstanceBounded(inst, e.boxCtx, cancel, 5*time.Second, e.log)
+		e.pendingClose = closeInstanceBounded(inst, e.boxCtx, cancel, singBoxCloseCeiling, e.log)
 		e.pendingSince = time.Now()
 		e.boxCtx = nil
 		closeCoreLogAfter(e.coreLog, e.pendingClose)
@@ -1359,10 +1428,17 @@ func marshalDiagnosticConfig(cfg SingBoxConfig) ([]byte, error) {
 }
 
 func (e *SingBoxEngine) GetConfigJSON() (string, error) {
-	if e.configPath == "" {
+	e.mu.Lock()
+	cached := e.lastConfigJSON
+	path := e.configPath
+	e.mu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
+	if path == "" {
 		return "", fmt.Errorf("no config available")
 	}
-	data, err := os.ReadFile(e.configPath)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("reading config: %w", err)
 	}

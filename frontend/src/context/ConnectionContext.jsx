@@ -191,6 +191,12 @@ export const ConnectionProvider = ({ children }) => {
     };
 
     useEffect(() => {
+        if (isConnecting && startupPendingRef.current) {
+            markStartupPending(false);
+        }
+    }, [isConnecting]);
+
+    useEffect(() => {
         if (!isConfigLoaded || resumeTakenRef.current) return;
         resumeTakenRef.current = true;
         (async () => {
@@ -200,20 +206,34 @@ export const ConnectionProvider = ({ children }) => {
             }
             const id = await wailsAPI.takePendingConnect();
             const wasPending = startupPendingRef.current;
-            markStartupPending(false);
-            if (!id || startupCancelledRef.current) return;
+            if (!id || startupCancelledRef.current) {
+                markStartupPending(false);
+                return;
+            }
             const { proxies: list, isConnected: connected, selectAndConnect: connect } =
                 resumeStateRef.current;
-            if (connected || isSwitchingRef.current) return;
+            if (connected || isSwitchingRef.current) {
+                markStartupPending(false);
+                return;
+            }
             const proxy = list.find((p) => String(p.id) === String(id));
             if (!proxy) {
+                markStartupPending(false);
                 addLog("Сервер для подключения при запуске не найден.", "warning");
                 return;
             }
             if (wasPending) {
                 startupGuardUntilRef.current = Date.now() + STARTUP_CLICK_GUARD_MS;
             }
-            await connect(proxy);
+            // Держим startupPending до тех пор, пока selectAndConnect сам не
+            // переведёт экран в isConnecting (или не завершится на отказе прав),
+            // чтобы при холодном подборе релейной пары кнопка не проваливалась
+            // в idle на секунду между takePendingConnect и setIsConnecting.
+            try {
+                await connect(proxy);
+            } finally {
+                markStartupPending(false);
+            }
             if (await wailsAPI.verifyTunnelTraffic()) return;
             addLog("Страховка автоподключения: трафик не идёт — переподключение.", "warning");
             await resumeStateRef.current.disconnectOnly();

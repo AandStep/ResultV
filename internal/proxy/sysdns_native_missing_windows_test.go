@@ -40,3 +40,33 @@ func TestSetInterfaceDNSNative_MissingProcIsError(t *testing.T) {
 		t.Fatal("expected an error for a missing procedure")
 	}
 }
+
+// Windows SetInterfaceDnsSettings with DNS_SETTING_NAMESERVER rejects a NULL
+// NameServer pointer with ERROR_INVALID_PARAMETER (87). Resetting to DHCP must
+// pass a non-NULL pointer to an empty UTF-16 string (L""), matching winipcfg.
+func TestBuildDNSInterfaceSettings_ResetUsesEmptyUTF16String(t *testing.T) {
+	settings, ns, err := buildDNSInterfaceSettings(nil, true)
+	if err != nil {
+		t.Fatalf("buildDNSInterfaceSettings(reset=true): %v", err)
+	}
+	if settings.Version != dnsInterfaceSettingsVersion1 {
+		t.Fatalf("Version = %d, want %d", settings.Version, dnsInterfaceSettingsVersion1)
+	}
+	if settings.Flags != dnsSettingNameServer {
+		t.Fatalf("Flags = %#x, want %#x", settings.Flags, dnsSettingNameServer)
+	}
+	if settings.NameServer == nil || ns == nil {
+		t.Fatal("NameServer must be non-nil (L\"\") on DHCP reset")
+	}
+	if got := windows.UTF16PtrToString(settings.NameServer); got != "" {
+		t.Fatalf("NameServer = %q, want empty string", got)
+	}
+
+	settings, _, err = buildDNSInterfaceSettings([]string{"1.1.1.1", "8.8.8.8"}, false)
+	if err != nil {
+		t.Fatalf("buildDNSInterfaceSettings(reset=false): %v", err)
+	}
+	if got := windows.UTF16PtrToString(settings.NameServer); got != "1.1.1.1,8.8.8.8" {
+		t.Fatalf("NameServer = %q, want %q", got, "1.1.1.1,8.8.8.8")
+	}
+}

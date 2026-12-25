@@ -433,7 +433,6 @@ export const useDaemonControl = (
                                 : `Основной релей не ответил, пробуем резервный (${label})...`,
                             "info",
                         );
-                        try { await wailsAPI.disconnect(); } catch {}
                     }
                     res = await wailsAPI.connect(
                         { ...candidate, port: parseInt(candidate.port, 10) || 0, id: targetProxy.id, name: targetProxy.name },
@@ -688,6 +687,13 @@ export const useDaemonControl = (
                 if (String(settings?.lastSelectedProxyId) !== String(proxy.id)) {
                     updateSetting("lastSelectedProxyId", proxy.id);
                 }
+                // Если живого соединения нет, сразу показываем «Подключение...»
+                // до getConnectCandidates: релейной паре нужен живой пинг при
+                // холодном кэше, и без этого экран на секунду остаётся в idle
+                // (а при автоподключении мигает из connecting в idle и обратно).
+                if (!live) {
+                    setIsConnecting(true);
+                }
 
                 let candidates;
                 // Scoped narrowly around the one await: this function and
@@ -725,6 +731,7 @@ export const useDaemonControl = (
                        поднят: подбор шёл поверх живого соединения, и оставить
                        в шапке несостоявшуюся группу значило бы показывать не
                        то, к чему подключён пользователь. */
+                    if (!live) setIsConnecting(false);
                     setActiveProxy(live ? previousActive ?? null : null);
                     reportEmptyAutoGroup(proxy);
                     bumpGen();
@@ -768,7 +775,6 @@ export const useDaemonControl = (
                                 : `Основной релей не ответил, пробуем резервный (${label})...`,
                             "info",
                         );
-                        try { await wailsAPI.disconnect(); } catch {}
                     }
                     res = await wailsAPI.connect(
                         { ...candidate, port: parseInt(candidate.port, 10) || 0, id: proxy.id, name: proxy.name },

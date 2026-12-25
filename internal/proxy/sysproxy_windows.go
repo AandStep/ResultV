@@ -36,9 +36,34 @@ const (
 )
 
 var (
-	modWinINET            = windows.NewLazyDLL("wininet.dll")
-	procInternetSetOption = modWinINET.NewProc("InternetSetOptionW")
+	modWinINET                = windows.NewLazySystemDLL("wininet.dll")
+	procInternetSetOption     = modWinINET.NewProc("InternetSetOptionW")
+	modDNSAPI                 = windows.NewLazySystemDLL("dnsapi.dll")
+	procDnsFlushResolverCache = modDNSAPI.NewProc("DnsFlushResolverCache")
 )
+
+// flushDNSResolverCacheFn is overridable in tests to cover the missing-proc fallback.
+var (
+	findDnsFlushProcFn     = func() error { return procDnsFlushResolverCache.Find() }
+	callDnsFlushProcFn     = func() { _, _, _ = procDnsFlushResolverCache.Call() }
+	flushDNSFallbackCmdFn  = func() { _ = hiddenCommand("ipconfig", "/flushdns").Run() }
+	resetWinHTTPProxyAsync = func() {
+		go func() {
+			_ = hiddenCommand("netsh", "winhttp", "reset", "proxy").Run()
+		}()
+	}
+)
+
+// flushDNSResolverCache flushes the Windows DNS client cache natively via
+// dnsapi.dll!DnsFlushResolverCache (<1ms, no subprocess spawn), falling back
+// to `ipconfig /flushdns` if the export is unavailable.
+func flushDNSResolverCache() {
+	if findDnsFlushProcFn() == nil {
+		callDnsFlushProcFn()
+		return
+	}
+	flushDNSFallbackCmdFn()
+}
 
 const (
 	internetOptionSettingsChanged = 39 // INTERNET_OPTION_SETTINGS_CHANGED
@@ -108,7 +133,7 @@ func (w *WindowsSystemProxy) Set(addr string, bypass []string) error {
 	// failure only costs us the detection, not the proxy itself.
 	_ = writeProxySnapshot(w.snapshotPath, addr)
 
-	_ = hiddenCommand("ipconfig", "/flushdns").Run()
+	flushDNSResolverCache()
 
 	notifyWinINETSettingsChanged()
 
@@ -116,6 +141,21 @@ func (w *WindowsSystemProxy) Set(addr string, bypass []string) error {
 }
 
 func (w *WindowsSystemProxy) Disable() error {
+	// Fast no-op when we never enabled system proxy (the common case in Tunnel
+	// mode): avoid registry writes, WinINET broadcast, and spawning external
+	// processes on every TUN disconnect or failover.
+	_, snapErr := os.Stat(w.snapshotPath)
+	hasSnapshot := snapErr == nil
+	if !hasSnapshot {
+		if qk, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE); err == nil {
+			enabled, _, qerr := qk.GetIntegerValue("ProxyEnable")
+			qk.Close()
+			if qerr == nil && enabled == 0 {
+				return nil
+			}
+		}
+	}
+
 	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.SET_VALUE)
 	if err != nil {
 		return fmt.Errorf("opening Internet Settings registry key: %w", err)
@@ -132,9 +172,9 @@ func (w *WindowsSystemProxy) Disable() error {
 
 	_ = os.Remove(w.snapshotPath)
 
-	_ = hiddenCommand("ipconfig", "/flushdns").Run()
+	flushDNSResolverCache()
 
-	_ = hiddenCommand("netsh", "winhttp", "reset", "proxy").Run()
+	resetWinHTTPProxyAsync()
 
 	notifyWinINETSettingsChanged()
 
@@ -180,7 +220,7 @@ func (w *WindowsSystemProxy) ApplyKillSwitch() error {
 
 	_ = key.DeleteValue("ProxyOverride")
 
-	_ = hiddenCommand("ipconfig", "/flushdns").Run()
+	flushDNSResolverCache()
 
 	notifyWinINETSettingsChanged()
 

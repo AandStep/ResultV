@@ -72,17 +72,8 @@ func (a *App) waitForOnline(max time.Duration) {
 	if a.netmon == nil {
 		return
 	}
-	deadline := time.Now().Add(max)
-	for st := a.netmon.GetStatus(); !st.Online || st.CheckedAt == 0; st = a.netmon.GetStatus() {
-		if time.Now().After(deadline) {
-			a.log.Warning("[СЕТЬ] Сеть так и не появилась — подключаемся всё равно")
-			return
-		}
-		select {
-		case <-a.ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
+	if !a.netmon.WaitOnline(a.ctx, max) && a.ctx.Err() == nil {
+		a.log.Warning("[СЕТЬ] Сеть так и не появилась — подключаемся всё равно")
 	}
 }
 

@@ -291,3 +291,51 @@ func TestRunPostStartProbe_Hysteria2CancelInterruptsLivenessProbe(t *testing.T) 
 		t.Fatalf("отмена ждала пробу живости: %v", elapsed)
 	}
 }
+
+// Hysteria2, Trojan и NaiveProxy в tunnel-режиме обязаны возвращаться сразу
+// после успешной пробы, а не проваливаться в общий tunnel pollProbe второй раз.
+func TestRunPostStartProbe_NoDoubleProbeInTunnelMode(t *testing.T) {
+	oldHTTP := probeHTTPThroughProxyProbe
+	t.Cleanup(func() { probeHTTPThroughProxyProbe = oldHTTP })
+
+	for _, proto := range []string{"hysteria2", "trojan", "naiveproxy", "naive"} {
+		t.Run(proto, func(t *testing.T) {
+			calls := 0
+			probeHTTPThroughProxyProbe = func(string) (bool, string) {
+				calls++
+				return true, ""
+			}
+			code, reason := runPostStartProbe(context.Background(), proto, "1.2.3.4", 443, 1080, ProxyModeTunnel)
+			if code != "" || reason != "" {
+				t.Fatalf("%s: unexpected error code=%q reason=%q", proto, code, reason)
+			}
+			if calls != 1 {
+				t.Fatalf("%s: expected 1 post-start probe call, got %d", proto, calls)
+			}
+		})
+	}
+}
+
+// WireGuard/AmneziaWG не должны спать 2-3с вслепую перед первой проверкой,
+// если туннель уже отвечает.
+func TestRunPostStartProbe_WireGuardConfirmsEarly(t *testing.T) {
+	oldWG, oldHTTP := pingWireGuardProbe, probeHTTPThroughProxyProbe
+	t.Cleanup(func() {
+		pingWireGuardProbe = oldWG
+		probeHTTPThroughProxyProbe = oldHTTP
+	})
+	pingWireGuardProbe = func(string, int, time.Duration) (int64, bool, string) { return 10, true, "" }
+	probeHTTPThroughProxyProbe = func(string) (bool, string) { return true, "" }
+
+	for _, proto := range []string{"wireguard", "amneziawg"} {
+		start := time.Now()
+		code, reason := runPostStartProbe(context.Background(), proto, "1.2.3.4", 51820, 1080, ProxyModeTunnel)
+		elapsed := time.Since(start)
+		if code != "" || reason != "" {
+			t.Fatalf("%s: unexpected error code=%q reason=%q", proto, code, reason)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("%s: expected early confirmation without 2-3s fixed sleep, took %v", proto, elapsed)
+		}
+	}
+}

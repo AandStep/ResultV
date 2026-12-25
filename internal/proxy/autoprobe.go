@@ -344,6 +344,11 @@ func probeAutoNodesResolved(ctx context.Context, nodes []config.ProxyEntry, dept
 	return probeNodesWithPrior(ctx, nodes, depth, resolved, nil)
 }
 
+// cascadeAutoProbeTimeout bounds one cascade warm-HTTPS measurement during an
+// AUTO sweep. Healthy two-hop cascades answer in ~300-900ms; 2.5s avoids
+// holding pingEngineSem slots for dead nodes longer than needed.
+var cascadeAutoProbeTimeout = 2500 * time.Millisecond
+
 // autoProbeBudget bounds how long a sweep phase waits for stragglers (dead or
 // blackholed nodes) once enough healthy nodes have already answered.
 // Zero values disable the corresponding cutoff (preserving full-wait semantics
@@ -351,6 +356,12 @@ func probeAutoNodesResolved(ctx context.Context, nodes []config.ProxyEntry, dept
 type autoProbeBudget struct {
 	minOK       int
 	graceWindow time.Duration
+	// softTimeout, when >0, cancels remaining stragglers once elapsed IF at
+	// least one node has already answered OK (or arms graceWindow as soon as
+	// the first OK arrives after softTimeout). Prevents dead waves from
+	// stalling cascade AUTO groups without returning empty when live nodes
+	// sit in a later wave.
+	softTimeout time.Duration
 	hardTimeout time.Duration
 }
 
@@ -424,7 +435,7 @@ func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth 
 						bind = ip.String()
 					}
 				}
-				r := measureCascade(phaseCtx, node, bind, 3*time.Second)
+				r := measureCascade(phaseCtx, node, bind, cascadeAutoProbeTimeout)
 				results <- indexedResult{
 					idx: i,
 					res: AutoProbeResult{Key: key, RTTms: r.LatencyMs, OK: r.Reachable, Stage: r.CheckType, Reason: r.Reason},
@@ -456,7 +467,7 @@ func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth 
 
 	// Fast path: no cutoff configured — wait for every worker to finish,
 	// preserving exact historical ProbeAutoNodes semantics.
-	if budget.minOK <= 0 && budget.hardTimeout <= 0 {
+	if budget.minOK <= 0 && budget.softTimeout <= 0 && budget.hardTimeout <= 0 {
 		wg.Wait()
 		close(results)
 		out := make([]AutoProbeResult, len(targets))
@@ -475,6 +486,14 @@ func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth 
 		hardC = hardTimer.C
 	}
 
+	var softC <-chan time.Time
+	var softTimer *time.Timer
+	if budget.softTimeout > 0 {
+		softTimer = time.NewTimer(budget.softTimeout)
+		defer softTimer.Stop()
+		softC = softTimer.C
+	}
+
 	var graceC <-chan time.Time
 	var graceTimer *time.Timer
 	defer func() {
@@ -483,8 +502,21 @@ func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth 
 		}
 	}()
 
+	drainAndReturn := func() []AutoProbeResult {
+		phaseCancel()
+		for {
+			select {
+			case item := <-results:
+				out[item.idx] = item.res
+			default:
+				return out
+			}
+		}
+	}
+
 	received := 0
 	okCount := 0
+	softExpired := false
 	for received < len(targets) {
 		select {
 		case item := <-results:
@@ -492,42 +524,32 @@ func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth 
 			received++
 			if item.res.OK {
 				okCount++
-				if graceTimer == nil && budget.minOK > 0 && okCount >= budget.minOK && budget.graceWindow > 0 {
+				if softExpired {
+					if graceTimer == nil {
+						if budget.graceWindow > 0 {
+							graceTimer = time.NewTimer(budget.graceWindow)
+							graceC = graceTimer.C
+						} else {
+							return drainAndReturn()
+						}
+					}
+				} else if graceTimer == nil && budget.minOK > 0 && okCount >= budget.minOK && budget.graceWindow > 0 {
 					graceTimer = time.NewTimer(budget.graceWindow)
 					graceC = graceTimer.C
 				}
 			}
+		case <-softC:
+			softExpired = true
+			softC = nil
+			if okCount > 0 {
+				return drainAndReturn()
+			}
 		case <-graceC:
-			phaseCancel()
-			// Drain any results that already arrived in the buffer.
-			for {
-				select {
-				case item := <-results:
-					out[item.idx] = item.res
-				default:
-					return out
-				}
-			}
+			return drainAndReturn()
 		case <-hardC:
-			phaseCancel()
-			for {
-				select {
-				case item := <-results:
-					out[item.idx] = item.res
-				default:
-					return out
-				}
-			}
+			return drainAndReturn()
 		case <-ctx.Done():
-			phaseCancel()
-			for {
-				select {
-				case item := <-results:
-					out[item.idx] = item.res
-				default:
-					return out
-				}
-			}
+			return drainAndReturn()
 		}
 	}
 	return out

@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -43,6 +44,8 @@ type adapterDNS struct {
 	InterfaceIndex  int      `json:"InterfaceIndex"`
 	InterfaceAlias  string   `json:"InterfaceAlias"`
 	ServerAddresses []string `json:"ServerAddresses"`
+	DHCP            bool     `json:"dhcp,omitempty"`
+	operDown        bool
 }
 
 type dnsSnapshot struct {
@@ -95,18 +98,31 @@ func (w *windowsSystemDNS) Override(servers []string) error {
 		return fmt.Errorf("save dns snapshot: %w", err)
 	}
 
-	var firstErr error
+	var (
+		errMu    sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
 	for _, a := range adapters {
 		if skipAdapterDNS(a.InterfaceAlias) {
 			continue
 		}
-		tSet := time.Now()
-		path, setErr := setAdapterDNS(a.InterfaceIndex, servers)
-		w.timings.recordSet(time.Since(tSet), path)
-		if setErr != nil && firstErr == nil {
-			firstErr = fmt.Errorf("set dns on %q: %w", a.InterfaceAlias, setErr)
-		}
+		wg.Add(1)
+		go func(a adapterDNS) {
+			defer wg.Done()
+			tSet := time.Now()
+			path, setErr := setAdapterDNS(a.InterfaceIndex, servers)
+			w.timings.recordSet(time.Since(tSet), path)
+			if setErr != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("set dns on %q: %w", a.InterfaceAlias, setErr)
+				}
+				errMu.Unlock()
+			}
+		}(a)
 	}
+	wg.Wait()
 	return firstErr
 }
 
@@ -114,6 +130,12 @@ func (w *windowsSystemDNS) Override(servers []string) error {
 // it. Implements dnsTimingSource. See dnsPhaseTimings.
 func (w *windowsSystemDNS) TakeDNSTimings() string {
 	return w.timings.take()
+}
+
+// TakeDNSRestoreTimings returns the path summary (native vs netsh/ps) of the
+// last Restore() call and clears it.
+func (w *windowsSystemDNS) TakeDNSRestoreTimings() string {
+	return w.timings.takeRestore()
 }
 
 // OverrideTunnelAdapter sets the resolver on the sing-tun adapter (located by
@@ -129,6 +151,13 @@ func (w *windowsSystemDNS) OverrideTunnelAdapter(adapterIP, dnsIP string) error 
 		return err
 	}
 	tSet := time.Now()
+	// sing-tun with DNSMode="hijack" already configures the TUN adapter's DNS
+	// natively during instance.Start(). Confirm first so the common case is a
+	// sub-millisecond read-back instead of a redundant write.
+	if verifyAdapterDNSFn(idx, []string{dnsIP}) {
+		w.timings.recordTun(time.Since(tSet), dnsPathNative)
+		return nil
+	}
 	path, err := setAdapterDNS(idx, []string{dnsIP})
 	w.timings.recordTun(time.Since(tSet), path)
 	return err
@@ -176,28 +205,42 @@ func (w *windowsSystemDNS) Restore() error {
 		return fmt.Errorf("parse dns snapshot: %w", err)
 	}
 
-	var firstErr error
+	w.timings.resetRestore()
+	var (
+		errMu    sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
 	for _, a := range snap.Adapters {
 		if skipAdapterDNS(a.InterfaceAlias) {
 			continue
 		}
-		var err error
-		if len(a.ServerAddresses) == 0 {
-			_, err = resetAdapterDNS(a.InterfaceIndex)
-		} else {
-			_, err = setAdapterDNS(a.InterfaceIndex, a.ServerAddresses)
-		}
-		if err != nil {
-			// TUN is torn down before Restore runs; a stale snapshot may still
-			// reference its old InterfaceIndex — treat as success.
-			if isAdapterGoneError(err) {
-				continue
+		wg.Add(1)
+		go func(a adapterDNS) {
+			defer wg.Done()
+			var path dnsPath
+			var err error
+			if a.DHCP || len(a.ServerAddresses) == 0 {
+				path, err = resetAdapterDNS(a.InterfaceIndex)
+			} else {
+				path, err = setAdapterDNS(a.InterfaceIndex, a.ServerAddresses)
 			}
-			if firstErr == nil {
-				firstErr = fmt.Errorf("restore dns on %q: %w", a.InterfaceAlias, err)
+			w.timings.recordRestore(path)
+			if err != nil {
+				// TUN is torn down before Restore runs; a stale snapshot may still
+				// reference its old InterfaceIndex — treat as success.
+				if isAdapterGoneError(err) {
+					return
+				}
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("restore dns on %q: %w", a.InterfaceAlias, err)
+				}
+				errMu.Unlock()
 			}
-		}
+		}(a)
 	}
+	wg.Wait()
 
 	// Remove the snapshot only on success; otherwise the next start gets
 	// another shot at restoring.
@@ -315,12 +358,17 @@ func resetAdapterDNS(ifIdx int) (dnsPath, error) {
 // command inside it fails.
 func netshSetDNSCommands(ifIdx int, servers []string) ([][]string, error) {
 	var v4, v6 []string
+	seen := make(map[string]struct{}, len(servers))
 	for _, s := range servers {
 		s = strings.TrimSpace(s)
 		ip := net.ParseIP(s)
 		if !isSafeDNSToken(s) || ip == nil {
 			return nil, fmt.Errorf("unsafe dns server token: %q", s)
 		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
 		if ip.To4() != nil {
 			v4 = append(v4, s)
 		} else {
@@ -554,7 +602,7 @@ func buildRestorePSScript(adapters []adapterDNS) string {
 		if skipAdapterDNS(a.InterfaceAlias) {
 			continue
 		}
-		if len(a.ServerAddresses) == 0 {
+		if a.DHCP || len(a.ServerAddresses) == 0 {
 			fmt.Fprintf(&b, "Set-DnsClientServerAddress -InterfaceIndex %d -ResetServerAddresses\n", a.InterfaceIndex)
 			continue
 		}
@@ -626,7 +674,7 @@ func (w *windowsSystemDNS) RestoreCommands() ([]string, error) {
 		if skipAdapterDNS(a.InterfaceAlias) {
 			continue
 		}
-		if len(a.ServerAddresses) == 0 {
+		if a.DHCP || len(a.ServerAddresses) == 0 {
 			cmds = append(cmds, fmt.Sprintf("netsh interface ipv4 set dnsservers name=%d source=dhcp", a.InterfaceIndex))
 			cmds = append(cmds, fmt.Sprintf("netsh interface ipv6 set dnsservers name=%d source=dhcp", a.InterfaceIndex))
 		} else {
