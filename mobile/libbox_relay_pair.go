@@ -14,14 +14,15 @@ import (
 
 const (
 	mobileRelayCacheTTL       = 3 * time.Minute
-	mobileRelayConnectTimeout = 2500 * time.Millisecond
+	mobileRelayConnectTimeout = 4500 * time.Millisecond
 )
 
 type mobileRelayCacheEntry struct {
-	order     []int
-	rtts      []int64
-	reachable bool
-	at        time.Time
+	order            []int
+	rtts             []int64
+	reachable        bool
+	verifiedEndToEnd bool
+	at               time.Time
 }
 
 var (
@@ -56,6 +57,15 @@ func mobileRelayCacheKey(endpoints []config.ProxyEntry) string {
 		parts[i] = fmt.Sprintf("%s:%d:%s", ep.IP, ep.Port, strings.ToUpper(ep.Type))
 	}
 	return strings.Join(parts, "|")
+}
+
+func isEndToEndRelayCheck(checkType string) bool {
+	switch strings.ToLower(strings.TrimSpace(checkType)) {
+	case "cascade_https", config.PingTypeHTTPHead, config.PingTypeHTTPGet:
+		return true
+	default:
+		return false
+	}
 }
 
 func pingRelayPairMobile(endpoints []config.ProxyEntry, opts proxy.PingOptions) (PingResult, []int, []int64) {
@@ -102,12 +112,18 @@ func pingRelayPairMobile(endpoints []config.ProxyEntry, opts proxy.PingOptions) 
 	})
 
 	key := mobileRelayCacheKey(endpoints)
+	verified := opts.Priority || isEndToEndRelayCheck(results[order[0]].CheckType)
 	mobileRelayCacheMu.Lock()
-	mobileRelayCache[key] = mobileRelayCacheEntry{
-		order:     order,
-		rtts:      rtts,
-		reachable: results[order[0]].Reachable,
-		at:        time.Now(),
+	// Background TCP/QUIC list pings only check the domestic ingress socket and
+	// must never poison the end-to-end verified relay order used at connect time.
+	if verified {
+		mobileRelayCache[key] = mobileRelayCacheEntry{
+			order:            order,
+			rtts:             rtts,
+			reachable:        results[order[0]].Reachable,
+			verifiedEndToEnd: true,
+			at:               time.Now(),
+		}
 	}
 	mobileRelayCacheMu.Unlock()
 
@@ -127,7 +143,7 @@ func resolveRelayPairCandidatesMobile(entry config.ProxyEntry, timeoutMs int) (s
 
 	var order []int
 	var rtts []int64
-	if ok && cached.reachable && len(cached.order) == len(endpoints) && time.Since(cached.at) < mobileRelayCacheTTL {
+	if ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < mobileRelayCacheTTL {
 		order = cached.order
 		rtts = cached.rtts
 	} else {

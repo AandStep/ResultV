@@ -37,10 +37,20 @@ func TestMobileRelayPairPingAndResolve(t *testing.T) {
 	var calls atomic.Int32
 	mobileRelayPingFn = func(ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
 		calls.Add(1)
-		if ep.IP == "45.145.59.107" {
-			return PingResult{Reachable: false, Reason: "timeout"}
+		if !opts.Priority {
+			// Background TCP/QUIC list probe: ingress socket on 45.145.59.107
+			// responds fast even when its exit leg is dead.
+			if ep.IP == "45.145.59.107" {
+				return PingResult{Reachable: true, LatencyMs: 42, CheckType: "tcp"}
+			}
+			return PingResult{Reachable: true, LatencyMs: 55, CheckType: "tcp"}
 		}
-		return PingResult{Reachable: true, LatencyMs: 55, CheckType: "tcp"}
+		// Connect-time end-to-end cascade probe: 45.145.59.107 fails through-node,
+		// 93.188.187.44 succeeds end-to-end.
+		if ep.IP == "45.145.59.107" {
+			return PingResult{Reachable: false, Reason: "timeout", CheckType: "cascade_https"}
+		}
+		return PingResult{Reachable: true, LatencyMs: 185, CheckType: "cascade_https"}
 	}
 
 	pingRaw, err := PingEntry(string(rawPair), "")
@@ -51,19 +61,21 @@ func TestMobileRelayPairPingAndResolve(t *testing.T) {
 	if err := json.Unmarshal([]byte(pingRaw), &pingRes); err != nil {
 		t.Fatal(err)
 	}
-	if !pingRes.Reachable || pingRes.LatencyMs != 55 {
-		t.Fatalf("PingEntry = %+v, want Reachable=true LatencyMs=55", pingRes)
+	if !pingRes.Reachable || pingRes.LatencyMs != 42 {
+		t.Fatalf("PingEntry = %+v, want Reachable=true LatencyMs=42", pingRes)
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("expected 2 parallel relay pings, got %d", calls.Load())
 	}
 
+	// Background non-end-to-end PingEntry must NOT poison connect-time relay
+	// selection: ResolveAutoCandidates must run a priority end-to-end probe.
 	resolvedRaw, err := ResolveAutoCandidates(string(rawPair), t.TempDir(), 5000, false)
 	if err != nil {
 		t.Fatalf("ResolveAutoCandidates: %v", err)
 	}
-	if calls.Load() != 2 {
-		t.Fatalf("expected cached relay order with 0 extra pings, calls=%d", calls.Load())
+	if calls.Load() != 4 {
+		t.Fatalf("expected priority end-to-end probe after background TCP ping, calls=%d", calls.Load())
 	}
 	var resolved autoResolveResult
 	if err := json.Unmarshal([]byte(resolvedRaw), &resolved); err != nil {
@@ -78,5 +90,13 @@ func TestMobileRelayPairPingAndResolve(t *testing.T) {
 	}
 	if first.IP != "93.188.187.44" {
 		t.Fatalf("first candidate IP = %q, want 93.188.187.44", first.IP)
+	}
+
+	// Second resolve within TTL should reuse the verified end-to-end cache.
+	if _, err := ResolveAutoCandidates(string(rawPair), t.TempDir(), 5000, false); err != nil {
+		t.Fatalf("second ResolveAutoCandidates: %v", err)
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("expected cached verified relay order with 0 extra pings, calls=%d", calls.Load())
 	}
 }
