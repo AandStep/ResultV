@@ -110,15 +110,24 @@ object AppInventory {
         val own = ctx.packageName
         val pm = ctx.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val launchablePackages = pm.queryIntentActivities(launcher, 0)
-            .mapNotNull { it.activityInfo?.packageName }
-            .toSet()
+        val leanbackLauncher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+        val infoLauncher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_INFO)
+        val launchablePackages = buildSet {
+            pm.queryIntentActivities(launcher, 0).mapNotNullTo(this) { it.activityInfo?.packageName }
+            pm.queryIntentActivities(leanbackLauncher, 0).mapNotNullTo(this) { it.activityInfo?.packageName }
+            pm.queryIntentActivities(infoLauncher, 0).mapNotNullTo(this) { it.activityInfo?.packageName }
+        }
         val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
         val apps = pm.getInstalledApplications(0)
             .asSequence()
             .filter { app ->
-                app.packageName != own &&
-                    ((app.flags and systemFlags) == 0 || app.packageName in launchablePackages)
+                app.packageName != own && (
+                    (app.flags and systemFlags) == 0 ||
+                        app.packageName in launchablePackages ||
+                        app.packageName.contains("youtube", ignoreCase = true) ||
+                        app.packageName.contains("smarttube", ignoreCase = true) ||
+                        app.packageName.contains("startube", ignoreCase = true)
+                    )
             }
             .map { it.packageName }
             .toList()

@@ -26,6 +26,7 @@ var youTubeCoreDomains = []string{
 	"yt3.googleusercontent.com",
 	"lh3.googleusercontent.com",
 	"googlevideo.com",
+	"jnn-pa.googleapis.com",
 	"accounts.google.com",
 	"gstatic.com",
 }

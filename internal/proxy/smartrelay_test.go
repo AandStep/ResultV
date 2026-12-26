@@ -127,6 +127,9 @@ func TestSmartRelayRoutesFirstTLSRequestViaNodeWhenProbeConfirmsBlock(t *testing
 
 // A single race can connect through the tunnel without persisting a verdict.
 func TestSmartRelay_UnknownRaces_UsesTunnel(t *testing.T) {
+	origLoopback := smartRelayAllowLoopbackForTest
+	smartRelayAllowLoopbackForTest = true
+	defer func() { smartRelayAllowLoopbackForTest = origLoopback }()
 	tunnelSite := echoServer(t, "tunnel")
 	dir := t.TempDir()
 

@@ -30,6 +30,28 @@ type PingOptions struct {
 	// budget; for auto it is an outer ceiling on top of each probe's own
 	// internal limit, so it can shorten a wait but not extend one.
 	Timeout time.Duration
+	// Priority bypasses pingEngineSem for connect-critical cascade/relay probes
+	// so background server-list pings cannot stall a user-initiated connect.
+	Priority bool
+}
+
+const cascadeStage = "cascade_https"
+
+// isCascadeEntry reports whether e is a cascade relay route whose full-path
+// latency must be measured end-to-end through the node rather than only to the
+// domestic ingress socket.
+func isCascadeEntry(e config.ProxyEntry) bool {
+	if !strings.EqualFold(e.Type, "VLESS") && !strings.EqualFold(e.Type, "HYSTERIA2") {
+		return false
+	}
+	for _, name := range []string{e.Name, e.AutoGroup} {
+		for _, word := range strings.Fields(name) {
+			if strings.EqualFold(word, "Каскад") || strings.EqualFold(word, "Cascade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // PingNode measures latency to one node the way the user asked for.
@@ -58,12 +80,21 @@ func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyM
 
 	switch strings.TrimSpace(opts.Type) {
 	case config.PingTypeHTTPGet:
-		return pingViaNode(entry, http.MethodGet, opts.TestURL, timeout)
+		return pingViaNode(entry, http.MethodGet, opts.TestURL, timeout, opts.Priority)
 	case config.PingTypeHTTPHead:
-		return pingViaNode(entry, http.MethodHead, opts.TestURL, timeout)
+		return pingViaNode(entry, http.MethodHead, opts.TestURL, timeout, opts.Priority)
 	case config.PingTypeICMP:
 		return pingViaICMP(entry, timeout)
 	default:
+		// Only connect-critical priority probes (e.g. dual-relay selection)
+		// spin up a throwaway sing-box engine in auto mode. Background list
+		// sweeps stay lightweight TCP/QUIC probes so opening the app on a low-
+		// power Smart TV never launches dozens of sing-box instances or jams
+		// pingEngineSem ahead of an Auto Cascade connect.
+		if isCascadeEntry(entry) && opts.Priority {
+			ms, ok, reason := measureCascadeNode(context.Background(), entry, timeout, true)
+			return ms, ok, reason, cascadeStage
+		}
 		if keyedWGAllowed && (strings.EqualFold(entry.Type, "WIREGUARD") || strings.EqualFold(entry.Type, "AMNEZIAWG")) {
 			if ms, ok := WireGuardEcho(entry.IP, timeout); ok {
 				return ms, true, "", "icmp"
@@ -73,13 +104,33 @@ func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyM
 	}
 }
 
+// measureCascadeNode measures full-route HTTPS latency through a cascade relay
+// node. Background sweeps acquire pingEngineSem (cancellable via parent ctx);
+// connect-critical probes set priority=true to bypass semaphore contention.
+func measureCascadeNode(parent context.Context, entry config.ProxyEntry, timeout time.Duration, priority bool) (int64, bool, string) {
+	if !priority {
+		select {
+		case pingEngineSem <- struct{}{}:
+			defer func() { <-pingEngineSem }()
+		case <-parent.Done():
+			return 0, false, "canceled"
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	_, ms, ok, reason := probeRealityMLKEM(proxyConfigFromEntry(entry), func(p ProxyConfig) (int64, bool, string) {
+		return pingThroughNodeProbe(ctx, p, http.MethodHead, config.DefaultPingTestURL)
+	})
+	return ms, ok, reason
+}
+
 // WireGuardEcho reserves the same share of the automatic ping budget as desktop.
 func WireGuardEcho(host string, timeout time.Duration) (int64, bool) {
 	return pingICMPProbe(host, "", min(timeout/3, time.Second))
 }
 
 // pingViaNode fetches the test URL through the node itself.
-func pingViaNode(entry config.ProxyEntry, method, testURL string, timeout time.Duration) (int64, bool, string, string) {
+func pingViaNode(entry config.ProxyEntry, method, testURL string, timeout time.Duration, priority bool) (int64, bool, string, string) {
 	url := strings.TrimSpace(testURL)
 	if config.ValidatePingTestURL(url) != nil {
 		// A stored URL that cannot work is the user's own setting, and saying
@@ -88,10 +139,12 @@ func pingViaNode(entry config.ProxyEntry, method, testURL string, timeout time.D
 	}
 	// Место в очереди берётся ДО бюджета. Считать ожидание очереди частью
 	// замера — значит показать ложный «Таймаут» каждому узлу, который всего
-	// лишь дождался своей очереди: список пингуется шестнадцатью работниками,
-	// а движков одновременно живёт четыре.
-	pingEngineSem <- struct{}{}
-	defer func() { <-pingEngineSem }()
+	// лишь дождался своей очереди. Приоритетные пробы подключения не ждут
+	// фонового обхода списка.
+	if !priority {
+		pingEngineSem <- struct{}{}
+		defer func() { <-pingEngineSem }()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

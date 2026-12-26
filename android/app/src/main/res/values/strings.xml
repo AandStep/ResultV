@@ -389,8 +389,13 @@
     <string name="settings_group_logs_items">• Connection and app events</string>
     <string name="settings_privacy_policy">Privacy policy</string>
     <string name="settings_privacy_policy_items">• What leaves the device and where</string>
-    <string name="settings_group_appearance_items">• Interface language  • Theme  • Compact list</string>
+    <string name="settings_group_appearance_items">• Language  • Theme  • Interface mode</string>
     <string name="settings_appearance_language_desc">Language of the app\'s labels</string>
+    <string name="settings_appearance_ui_mode_title">Interface mode</string>
+    <string name="settings_appearance_ui_mode_desc">Auto-detect or switch between Phone and TV</string>
+    <string name="settings_ui_mode_auto">Auto</string>
+    <string name="settings_ui_mode_phone">Phone</string>
+    <string name="settings_ui_mode_tv">TV</string>
     <string name="settings_label_interface">Interface</string>
     <string name="settings_label_update">Refresh</string>
     <string name="settings_label_provider_data">Data for the provider</string>

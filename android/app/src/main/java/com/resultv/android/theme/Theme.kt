@@ -1,5 +1,8 @@
 package com.resultv.android.theme
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -10,7 +13,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -20,7 +28,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.resultv.android.R
+import com.resultv.android.vpn.SettingsRepository
 
 /** Benzin Bold. Им набрано слово «ResultV» — и больше ничего. */
 val BenzinBold = FontFamily(Font(R.font.benzin_bold, FontWeight.Bold))
@@ -155,9 +165,96 @@ private val ResultVShapes = Shapes(
 private const val DESIGN_WIDTH_DP = 360f
 private const val TV_HEIGHT_DP = 540f
 
+/**
+ * Pure decision function for TV vs Phone UI mode.
+ *
+ * - Explicit user overrides ([UiModePreference.Tv], [UiModePreference.Phone])
+ *   always win — rescues non-certified AOSP TV boxes that ship tablet ROMs
+ *   (UI_MODE_TYPE_NORMAL + fake FEATURE_TOUCHSCREEN) as well as phones on docks.
+ * - In [UiModePreference.Auto], returns true on any reliable TV signal:
+ *   Configuration UI_MODE_TYPE_TELEVISION, UiModeManager TELEVISION,
+ *   FEATURE_LEANBACK, FEATURE_TELEVISION, or a non-PC device with no
+ *   touchscreen (touchscreen == NOTOUCH or missing FEATURE_TOUCHSCREEN with
+ *   D-pad/non-touch navigation). Never triggers on phones, tablets, foldables,
+ *   or Samsung DeX (which all report touchscreen hardware).
+ */
+internal fun resolveIsTelevision(
+    preference: UiModePreference,
+    configUiMode: Int,
+    uiModeManagerType: Int,
+    hasLeanback: Boolean,
+    hasTelevisionFeature: Boolean,
+    hasTouchscreen: Boolean,
+    touchscreenConfig: Int,
+    navigationType: Int,
+    isPc: Boolean = false,
+): Boolean = when (preference) {
+    UiModePreference.Tv -> true
+    UiModePreference.Phone -> false
+    UiModePreference.Auto -> {
+        val configTv = (configUiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+        val managerTv = uiModeManagerType == Configuration.UI_MODE_TYPE_TELEVISION
+        val noTouchHardware = !hasTouchscreen && !isPc && (
+            touchscreenConfig == Configuration.TOUCHSCREEN_NOTOUCH ||
+                navigationType == Configuration.NAVIGATION_DPAD ||
+                navigationType == Configuration.NAVIGATION_TRACKBALL ||
+                navigationType == Configuration.NAVIGATION_WHEEL
+            )
+        configTv || managerTv || hasLeanback || hasTelevisionFeature || noTouchHardware
+    }
+}
+
+private data class DeviceTvSignals(
+    val uiModeManagerType: Int,
+    val hasLeanback: Boolean,
+    val hasTelevisionFeature: Boolean,
+    val hasTouchscreen: Boolean,
+    val isPc: Boolean,
+)
+
+@Suppress("DEPRECATION")
+private fun readDeviceTvSignals(context: Context): DeviceTvSignals {
+    val pm = context.packageManager
+    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    val hasLeanback = runCatching { pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }.getOrDefault(false)
+    val hasTelevision = runCatching { pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION) }.getOrDefault(false)
+    val hasTouchscreen = runCatching { pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) }.getOrDefault(true)
+    val isPc = runCatching { pm.hasSystemFeature(PackageManager.FEATURE_PC) }.getOrDefault(false)
+    return DeviceTvSignals(
+        uiModeManagerType = uiModeManager?.currentModeType ?: Configuration.UI_MODE_TYPE_UNDEFINED,
+        hasLeanback = hasLeanback,
+        hasTelevisionFeature = hasTelevision,
+        hasTouchscreen = hasTouchscreen,
+        isPc = isPc,
+    )
+}
+
+internal val LocalIsTelevision = staticCompositionLocalOf<Boolean?> { null }
+
 @Composable
-internal fun isTelevision(): Boolean =
-    (LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
+internal fun isTelevision(): Boolean {
+    LocalIsTelevision.current?.let { return it }
+    return computeIsTelevision()
+}
+
+@Composable
+private fun computeIsTelevision(): Boolean {
+    val ctx = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val settings by SettingsRepository.state.collectAsStateWithLifecycle()
+    val signals = remember(ctx) { readDeviceTvSignals(ctx) }
+    return resolveIsTelevision(
+        preference = settings.uiModePreference,
+        configUiMode = cfg.uiMode,
+        uiModeManagerType = signals.uiModeManagerType,
+        hasLeanback = signals.hasLeanback,
+        hasTelevisionFeature = signals.hasTelevisionFeature,
+        hasTouchscreen = signals.hasTouchscreen,
+        touchscreenConfig = cfg.touchscreen,
+        navigationType = cfg.navigation,
+        isPc = signals.isPc,
+    )
+}
 
 internal fun layoutScale(shortSideDp: Int, television: Boolean): Float =
     shortSideDp / (if (television) TV_HEIGHT_DP else DESIGN_WIDTH_DP)
@@ -173,8 +270,10 @@ internal fun layoutScale(shortSideDp: Int, television: Boolean): Float =
 @Composable
 fun ResultVTheme(dark: Boolean, content: @Composable () -> Unit) {
     val base = LocalDensity.current
-    val scale = layoutScale(LocalConfiguration.current.smallestScreenWidthDp, isTelevision())
+    val tv = computeIsTelevision()
+    val scale = layoutScale(LocalConfiguration.current.smallestScreenWidthDp, tv)
     CompositionLocalProvider(
+        LocalIsTelevision provides tv,
         LocalDensity provides Density(base.density * scale, base.fontScale),
         LocalRvPalette provides paletteFor(dark),
     ) {

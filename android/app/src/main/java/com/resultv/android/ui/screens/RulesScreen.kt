@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -268,6 +269,7 @@ private fun ProfilesCard(onClick: () -> Unit) {
             .clip(shape)
             .background(RvColor.Grey)
             .rvBorder(shape)
+            .tvFocusRing(shape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(15.dp),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.nest2),
@@ -347,7 +349,10 @@ private fun RulesSection(
             // Глиф 20, цель пальца 36: лишнее уходит сдвигом за край глифа.
             IconButton(
                 onClick = onClear,
-                modifier = Modifier.size(36.dp).offset(x = 8.dp, y = (-8).dp),
+                modifier = Modifier
+                    .size(36.dp)
+                    .offset(x = 8.dp, y = (-8).dp)
+                    .tvFocusRing(CircleShape),
             ) {
                 Icon(
                     imageVector = Icons.Filled.Delete,
@@ -374,6 +379,7 @@ private fun DirectionTabChip(
             .clip(shape)
             .background(if (selected) RvColor.mainA10 else RvColor.Grey)
             .then(if (selected) Modifier.rvBorder(RvColor.mainA20, shape) else Modifier.rvBorder(shape))
+            .tvFocusRing(shape)
             .clickable(role = Role.Tab, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,

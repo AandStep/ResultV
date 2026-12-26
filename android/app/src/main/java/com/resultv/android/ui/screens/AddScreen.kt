@@ -207,7 +207,7 @@ fun AddScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(RvSpace.nest3),
     ) {
-        // Быстрые источники: на TV первым идёт «С телефона (QR)», затем файл и буфер;
+        // Быстрые источники: на TV первым идёт «С телефона (QR)», затем буфер;
         // на телефоне — файл, буфер и сканер QR (с fallback на ZXing).
         Row(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -669,6 +669,7 @@ private fun LinkPane(dataDir: String, onDone: () -> Unit) {
                     }
                 }
                 if (realCount > 0) {
+                    val selectAllShape = RoundedCornerShape(8.dp)
                     Text(
                         text = stringResource(
                             if (allSelected) R.string.add_sub_clear_all
@@ -678,7 +679,8 @@ private fun LinkPane(dataDir: String, onDone: () -> Unit) {
                         fontWeight = FontWeight.Bold,
                         color = RvColor.Main,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(selectAllShape)
+                            .tvFocusRing(selectAllShape)
                             .clickable(role = androidx.compose.ui.semantics.Role.Button) {
                                 selected.value = if (allSelected) emptySet() else realKeys
                             }
@@ -728,10 +730,12 @@ private fun LinkPane(dataDir: String, onDone: () -> Unit) {
                         return@items
                     }
                     val checked = e.key in selected.value
+                    val rowShape = RoundedCornerShape(12.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(rowShape)
+                            .tvFocusRing(rowShape)
                             .toggleable(
                                 value = checked,
                                 role = androidx.compose.ui.semantics.Role.Checkbox,

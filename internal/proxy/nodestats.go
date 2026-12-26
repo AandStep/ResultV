@@ -222,8 +222,9 @@ var (
 // tests install a `t.TempDir()`-backed one and restore the previous value.
 func SetNodeStatStore(s *NodeStatStore) {
 	nodeStatsMu.Lock()
-	defer nodeStatsMu.Unlock()
 	nodeStatsStore = s
+	nodeStatsMu.Unlock()
+	ResetAutoSweepCache()
 }
 
 // nodeStats returns the active store, creating an in-memory one if the app has
@@ -266,9 +267,14 @@ func sanitizeStatReason(reason string) string {
 
 // RecordConnectOutcome folds a real connection attempt into the active store.
 // reason sanitization happens inside RecordConnect itself — see its comment.
+// A connect failure also invalidates cached AUTO sweep rankings so the next
+// connect attempt does not immediately pick the failed node from cache.
 func RecordConnectOutcome(key string, ok bool, reason string) {
 	nodeStats().RecordConnect(key, ok, reason)
 	_ = nodeStats().Flush()
+	if !ok {
+		ResetAutoSweepCache()
+	}
 }
 
 // LookupNodeStat reads the active store's record for key, or the zero value

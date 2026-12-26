@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.provider.Settings
 import com.resultv.android.theme.AppearanceTheme
+import com.resultv.android.theme.UiModePreference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,6 +90,7 @@ data class SettingsState(
      */
     val subscriptionUserAgent: String = "",
     val appearanceTheme: AppearanceTheme = AppearanceTheme.Dark,
+    val uiModePreference: UiModePreference = UiModePreference.Auto,
     val compactServerList: Boolean = false,
 )
 
@@ -116,6 +118,7 @@ object SettingsRepository {
     private const val K_SUB_HWID = "sub_send_hwid"
     private const val K_SUB_UA = "sub_user_agent"
     private const val K_APPEARANCE_THEME = "appearance_theme"
+    private const val K_UI_MODE_PREFERENCE = "ui_mode_preference"
     private const val K_COMPACT_SERVER_LIST = "compact_server_list"
 
     private lateinit var prefs: SharedPreferences
@@ -184,6 +187,7 @@ object SettingsRepository {
             subscriptionSendHwid = prefs.getBoolean(K_SUB_HWID, true),
             subscriptionUserAgent = prefs.getString(K_SUB_UA, "") ?: "",
             appearanceTheme = appearanceTheme(prefs),
+            uiModePreference = UiModePreference.fromPreference(prefs.getString(K_UI_MODE_PREFERENCE, null)),
             compactServerList = prefs.getBoolean(K_COMPACT_SERVER_LIST, false),
         )
     }
@@ -191,6 +195,11 @@ object SettingsRepository {
     fun setAppearanceTheme(theme: AppearanceTheme) = mutate {
         prefs.edit().putString(K_APPEARANCE_THEME, theme.preference).apply()
         it.copy(appearanceTheme = theme)
+    }
+
+    fun setUiModePreference(mode: UiModePreference) = mutate {
+        prefs.edit().putString(K_UI_MODE_PREFERENCE, mode.preference).apply()
+        it.copy(uiModePreference = mode)
     }
 
     fun setCompactServerList(enabled: Boolean) = mutate {

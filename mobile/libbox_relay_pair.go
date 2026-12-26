@@ -30,6 +30,12 @@ var (
 	mobileRelayPingFn  = defaultMobileRelayPing
 )
 
+func resetMobileRelayCache() {
+	mobileRelayCacheMu.Lock()
+	mobileRelayCache = map[string]mobileRelayCacheEntry{}
+	mobileRelayCacheMu.Unlock()
+}
+
 func defaultMobileRelayPing(ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
 	raw, err := json.Marshal(ep)
 	if err != nil {
@@ -130,9 +136,10 @@ func resolveRelayPairCandidatesMobile(entry config.ProxyEntry, timeoutMs int) (s
 			timeout = time.Duration(timeoutMs) * time.Millisecond
 		}
 		opts := proxy.PingOptions{
-			Type:    config.PingTypeAuto,
-			TestURL: config.DefaultPingTestURL,
-			Timeout: timeout,
+			Type:     config.PingTypeAuto,
+			TestURL:  config.DefaultPingTestURL,
+			Timeout:  timeout,
+			Priority: true,
 		}
 		_, order, rtts = pingRelayPairMobile(endpoints, opts)
 	}

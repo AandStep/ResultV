@@ -84,7 +84,7 @@ object AutoSelection {
      * cut short, or every member may be behind a probe-hostile path that still
      * carries traffic. The caller falls back to the group head.
      */
-    fun resolve(profile: Profile, dataDir: String, timeoutMs: Int = 8_000): Candidate? {
+    fun resolve(profile: Profile, dataDir: String, timeoutMs: Int = 10_000): Candidate? {
         if (!profile.supportsFailover || profile.entryJson.isBlank()) return null
         val raw = try {
             // BoxModule.isRunning, not VpnState — VpnState.set(Connecting) fires

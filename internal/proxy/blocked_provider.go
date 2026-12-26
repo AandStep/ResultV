@@ -329,14 +329,16 @@ func defaultPublicSourceTemplates(country string) []string {
 	if cc == "" {
 		return nil
 	}
-	if cc == "ru" {
-		// RU has proper RKN-registry-based blocklists, so we do NOT use the
-		// citizenlab test-lists here. Those are censorship-MEASUREMENT probe
-		// lists (sites to test, including popular controls) — for RU they inject
-		// ~2000 domestic/allowed domains (ok.ru, mail.ru, vk.com, yandex.ru,
-		// dzen.ru, even state media like kremlin.ru / tass.ru / ria.ru). As a
-		// blocklist that both routed those sites through the proxy and, on
-		// Android, matched their apps into the Smart per-app allowlist.
+	if cc == "ru" || cc == "ua" {
+		// RU (and UA — including Crimea/Donbas ISPs that resolve as UA in
+		// GeoIP while sitting behind RU TSPU) has proper RKN-registry-based
+		// blocklists, so we do NOT use the citizenlab test-lists here. Those
+		// are censorship-MEASUREMENT probe lists (sites to test, including
+		// popular controls) — for RU they inject ~2000 domestic/allowed
+		// domains (ok.ru, mail.ru, vk.com, yandex.ru, dzen.ru, even state
+		// media like kremlin.ru / tass.ru / ria.ru). As a blocklist that both
+		// routed those sites through the proxy and, on Android, matched their
+		// apps into the Smart per-app allowlist.
 		return []string{
 			// Реестровые + «режут RU» списки. Re:filter domains_all ~86k записей,
 			// 1.4 MB — в лимит 8 MB LimitReader укладывается с запасом.

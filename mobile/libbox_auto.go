@@ -61,6 +61,7 @@ func InitAutoStats(dataDir string) {
 		return
 	}
 	proxy.SetNodeStatStore(proxy.NewNodeStatStore(dataDir))
+	proxy.LoadRealityMLKEMCache(dataDir)
 	autoStatsOnce.dataDir = dataDir
 }
 
@@ -197,6 +198,8 @@ func RecordAutoConnectOutcome(key string, ok bool, reason string) {
 		lastAutoKey.Lock()
 		lastAutoKey.key = key
 		lastAutoKey.Unlock()
+	} else {
+		resetMobileRelayCache()
 	}
 	proxy.RecordConnectOutcome(key, ok, reason)
 }

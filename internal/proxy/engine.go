@@ -628,6 +628,7 @@ type SBRouteRule struct {
 	RuleSet     []string `json:"rule_set,omitempty"`
 	Outbound    string   `json:"outbound,omitempty"`
 	Action      string   `json:"action,omitempty"`
+	Method      string   `json:"method,omitempty"`
 	// OverrideAddress / OverridePort rewrite the destination of a matched
 	// connection before it is dialed (sing-box `route` action options). The
 	// stream itself is passed through untouched, which is what distinguishes
@@ -1455,6 +1456,26 @@ func splitSmartDomains(domains []string) (exact []string, suffix []string) {
 	return exact, suffix
 }
 
+// QuicRejectRule builds the UDP/443 reject that forces a QUIC (HTTP/3) client
+// back onto TCP/443 (HTTP/2). Callers pass the same selector as the
+// route-to-proxy rule it shadows, so the reject covers only the traffic we
+// tunnel (or unsniffed QUIC in Smart/Global backstop).
+//
+// Why this exists: UDP/443 does not survive every proxy transport reliably
+// (VLESS XHTTP xudp, Hysteria2 QUIC-in-QUIC, Android gvisor TUN). A silent
+// black hole leaves Cobalt/YouTube TV and Chromium retrying QUIC for 15s per
+// CDN host while thumbnails still load over TCP; rejecting with method
+// "default" (ICMP port unreachable) makes the client mark h3 broken and fall
+// back to HTTP/2 over TCP immediately.
+func QuicRejectRule(sel SBRouteRule) SBRouteRule {
+	sel.Action = "reject"
+	sel.Method = "default"
+	sel.Network = []string{"udp"}
+	sel.Port = []int{443}
+	sel.Outbound = ""
+	return sel
+}
+
 func buildRoute(cfg EngineConfig) *SBRoute {
 	// Smart list source: a compiled local SRS rule-set is preferred (Android;
 	// keeps the config ~10 KB instead of ~4.6 MB). Inline SmartBlockedDomains
@@ -1551,13 +1572,15 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// Android captive-portal / Private-DNS hosts bypass the reject list so the
 	// OS doesn't flag the VPN as offline (see adBlockConnectivityBypassDomains).
 	if cfg.AdBlock && adBlockSupported {
-		// Video CDN is often in ad SRS lists; pin to proxy before reject.
-		rules = append(rules, SBRouteRule{
+		// Video CDN is often in ad SRS lists; pin to proxy before reject,
+		// rejecting QUIC (UDP/443) first so YouTube players fall back to TCP.
+		ytCore := SBRouteRule{
 			Domain:       youTubeCoreDomains,
 			DomainSuffix: youTubeCoreSuffixes,
 			Outbound:     "proxy",
 			Action:       "route",
-		})
+		}
+		rules = append(rules, QuicRejectRule(ytCore), ytCore)
 		rules = append(rules, SBRouteRule{
 			Domain:   adBlockConnectivityBypassDomains,
 			Outbound: "direct",
@@ -1591,6 +1614,9 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	// (bare suffix matches the domain itself AND its subdomains) without
 	// putting 150k domains in the config.
 	if smartSRS {
+		rules = append(rules, QuicRejectRule(SBRouteRule{
+			RuleSet: []string{smartRuleSetTag},
+		}))
 		rules = append(rules, SBRouteRule{
 			Action:   "route",
 			RuleSet:  []string{smartRuleSetTag},
@@ -1599,12 +1625,13 @@ func buildRoute(cfg EngineConfig) *SBRoute {
 	} else if cfg.SmartMode && len(cfg.SmartBlockedDomains) > 0 {
 		exactDomains, domainSuffixes := splitSmartDomains(cfg.SmartBlockedDomains)
 		if len(exactDomains)+len(domainSuffixes) > 0 {
-			rules = append(rules, SBRouteRule{
+			smartRule := SBRouteRule{
 				Action:       "route",
 				Domain:       exactDomains,
 				DomainSuffix: domainSuffixes,
 				Outbound:     "proxy",
-			})
+			}
+			rules = append(rules, QuicRejectRule(smartRule), smartRule)
 		}
 	}
 

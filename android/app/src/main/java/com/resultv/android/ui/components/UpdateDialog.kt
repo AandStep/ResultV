@@ -1,5 +1,7 @@
 package com.resultv.android.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -25,12 +27,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -44,8 +51,10 @@ import com.resultv.android.theme.RvColor
 import com.resultv.android.theme.RvRadius
 import com.resultv.android.theme.RvSpace
 import com.resultv.android.theme.SegoeUi
+import com.resultv.android.theme.isTelevision
 import com.resultv.android.theme.rvBorder
 import com.resultv.android.update.AppUpdateState
+import com.resultv.android.update.GITHUB_RELEASES_PAGE_URL
 import com.resultv.android.update.UpdateFailureStage
 import com.resultv.android.update.UpdatePhase
 import java.util.Locale
@@ -95,6 +104,21 @@ internal fun UpdateDialog(
         1f
     }
 
+    val tv = isTelevision()
+    val ctx = LocalContext.current
+    val canOpenBrowser = remember(ctx, tv) {
+        if (!tv) true
+        else Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_RELEASES_PAGE_URL))
+            .resolveActivity(ctx.packageManager) != null
+    }
+    val primaryActionRequester = remember { FocusRequester() }
+    LaunchedEffect(tv, phase) {
+        if (tv) {
+            kotlinx.coroutines.delay(60)
+            runCatching { primaryActionRequester.requestFocus() }
+        }
+    }
+
     Dialog(
         onDismissRequest = { if (state.canClose) onDismiss() },
         properties = DialogProperties(
@@ -106,8 +130,10 @@ internal fun UpdateDialog(
         val shape = RoundedCornerShape(RvRadius.panel)
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = RvSpace.nest1)
+                .then(
+                    if (tv) Modifier.fillMaxWidth(0.62f)
+                    else Modifier.fillMaxWidth().padding(horizontal = RvSpace.nest1)
+                )
                 .clip(shape)
                 .background(RvColor.Black)
                 .rvBorder(shape)
@@ -154,6 +180,7 @@ internal fun UpdateDialog(
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(RvColor.Grey)
+                            .tvFocusRing(CircleShape)
                             .clickable(role = Role.Button, onClick = onDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -232,7 +259,9 @@ internal fun UpdateDialog(
                                 if (release.apk != null) onStartUpdate() else onOpenInBrowser()
                             },
                             variant = RvButtonVariant.Green,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (tv) Modifier.focusRequester(primaryActionRequester) else Modifier),
                         )
                     }
                 }
@@ -242,7 +271,9 @@ internal fun UpdateDialog(
                         label = stringResource(R.string.update_cancel),
                         onClick = onCancelDownload,
                         variant = RvButtonVariant.Red,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (tv) Modifier.focusRequester(primaryActionRequester) else Modifier),
                     )
                 }
 
@@ -260,7 +291,9 @@ internal fun UpdateDialog(
                             label = stringResource(R.string.update_permission_settings),
                             onClick = onOpenPermissionSettings,
                             variant = RvButtonVariant.Green,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (tv) Modifier.focusRequester(primaryActionRequester) else Modifier),
                         )
                     }
                 }
@@ -273,13 +306,17 @@ internal fun UpdateDialog(
                         RvKitButton(
                             label = stringResource(R.string.update_retry),
                             onClick = onRetry,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (tv) Modifier.focusRequester(primaryActionRequester) else Modifier),
                         )
-                        RvKitButton(
-                            label = stringResource(R.string.update_browser),
-                            onClick = onOpenInBrowser,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (canOpenBrowser) {
+                            RvKitButton(
+                                label = stringResource(R.string.update_browser),
+                                onClick = onOpenInBrowser,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
 

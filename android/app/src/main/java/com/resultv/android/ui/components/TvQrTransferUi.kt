@@ -1,6 +1,8 @@
 package com.resultv.android.ui.components
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Image
@@ -151,10 +153,22 @@ fun TvReceiveQrDialog(
     val closeRequester = remember { FocusRequester() }
     val noNetworkMsg = stringResource(R.string.tv_qr_no_network)
 
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val ctx = LocalContext.current
+    val isRussian = remember(ctx) {
+        val locale = ctx.resources.configuration.locales[0]
+        locale?.language.equals("ru", ignoreCase = true)
+    }
+
     DisposableEffect(Unit) {
-        val server = TvQrTransferServer { payload ->
-            receiving = true
-            onPayloadReceived(payload)
+        var disposed = false
+        val server = TvQrTransferServer(isRussian = isRussian) { payload ->
+            mainHandler.post {
+                if (!disposed) {
+                    receiving = true
+                    onPayloadReceived(payload)
+                }
+            }
         }
         val started = server.start()
         if (started == null) {
@@ -163,7 +177,10 @@ fun TvReceiveQrDialog(
             target = started
             qrBitmap = runCatching { generateQrBitmap(started.url, 512) }.getOrNull()
         }
-        onDispose { server.close() }
+        onDispose {
+            disposed = true
+            server.close()
+        }
     }
 
     LaunchedEffect(Unit) {

@@ -40,15 +40,30 @@ type WhitelistResult struct {
 
 
 type Router struct {
-	mu             sync.RWMutex
-	blockedDomains []string
+	mu               sync.RWMutex
+	blockedDomains   []string
+	effectiveBlocked []string
+	blockedVersion   uint64
 }
 
 
 func NewRouter() *Router {
-	return &Router{
+	r := &Router{
 		blockedDomains: defaultBlockedDomains(),
 	}
+	r.rebuildBlockedCacheLocked()
+	return r
+}
+
+func (r *Router) rebuildBlockedCacheLocked() {
+	r.effectiveBlocked = normalizeDomains(r.blockedDomains)
+	r.blockedVersion++
+}
+
+func (r *Router) BlockedDomainsVersion() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.blockedVersion
 }
 
 
@@ -64,12 +79,14 @@ func (r *Router) LoadBlockedLists(paths ...string) {
 			}
 		}
 	}
+	r.rebuildBlockedCacheLocked()
 }
 
 func (r *Router) SetBlockedDomains(domains []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.blockedDomains = normalizeDomains(domains)
+	r.rebuildBlockedCacheLocked()
 }
 
 
@@ -227,8 +244,11 @@ func (r *Router) GetSafeOSWhitelist(whitelist []string) []string {
 func (r *Router) GetBlockedDomains() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	result := make([]string, len(r.blockedDomains))
-	copy(result, r.blockedDomains)
+	if len(r.effectiveBlocked) == 0 {
+		return nil
+	}
+	result := make([]string, len(r.effectiveBlocked))
+	copy(result, r.effectiveBlocked)
 	return result
 }
 

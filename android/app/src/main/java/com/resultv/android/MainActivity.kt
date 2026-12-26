@@ -236,6 +236,21 @@ class MainActivity : ComponentActivity() {
         // arms based on SettingsRepository.subscriptionAutoUpdate / interval.
         com.resultv.android.vpn.SubscriptionRefresher.start(lifecycleScope, applicationContext)
         AppUpdater.init(applicationContext)
+        // Warm up the selected AUTO or dual-relay profile in the background so
+        // pressing Connect hits the warm Go cache immediately instead of waiting
+        // for a cold sweep (deduplicated with connect via autoSweepInflight).
+        val activeAtLaunch = ProfileRepository.state.value.active
+        if (activeAtLaunch != null && activeAtLaunch.supportsFailover &&
+            VpnState.status.value is VpnStatus.Idle
+        ) {
+            val dataDirPath = filesDir.absolutePath
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    mobile.Mobile.initAutoStats(dataDirPath)
+                    com.resultv.android.vpn.AutoSelection.resolve(activeAtLaunch, dataDirPath, timeoutMs = 10_000)
+                }
+            }
+        }
 
 
         
@@ -342,7 +357,8 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnect() {
         // Optimistic UI: state flips immediately so the button reacts on
-        // the same frame; the service repeats the same transition idempotently.
+        // the same frame; cancel any delayed reload restart before stopping.
+        ResultVpnService.cancelPendingReload()
         VpnState.set(VpnStatus.Idle)
         val intent = Intent(this, ResultVpnService::class.java).apply { action = ACTION_STOP }
         startService(intent)

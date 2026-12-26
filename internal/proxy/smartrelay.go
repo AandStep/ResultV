@@ -310,6 +310,10 @@ func (r *SmartRelay) serve(client net.Conn) {
 		tunnelPort = r.opts.ExitTunnelPort
 	}
 	addr, _ := netip.ParseAddr(host)
+	if addr.IsValid() && isLocalOrNonRoutableAddr(addr) && (!addr.IsLoopback() || !smartRelayAllowLoopbackForTest) {
+		r.pipeVia(client, reader, target, smartRelayDirect)
+		return
+	}
 	namedHTTPS := port == "443" && !addr.IsValid()
 
 	scope := r.store.ProbeScope()
@@ -655,6 +659,27 @@ func (r *SmartRelay) WaitForProxyVerdict(ctx context.Context, host string) bool 
 	}
 	rec, known = lookupSmart(r.store, key, netip.Addr{})
 	return known && rec.Decision == verdict.Proxy
+}
+
+// smartRelayAllowLoopbackForTest lets unit tests race against 127.0.0.1 mock
+// listeners; production always bypasses loopback directly.
+var smartRelayAllowLoopbackForTest bool
+
+var teredoPrefix = netip.MustParsePrefix("2001::/32")
+
+// isLocalOrNonRoutableAddr reports whether addr is a local, private,
+// link-local, multicast, or Teredo address that must never be raced through a
+// remote VPN node or counted against directHealth.
+func isLocalOrNonRoutableAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap()
+	if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	return teredoPrefix.Contains(addr)
 }
 
 func (r *SmartRelay) dialDirect(ctx context.Context, target string) (net.Conn, error) {

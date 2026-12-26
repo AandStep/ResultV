@@ -41,10 +41,21 @@ var pingHysteria2StrictProbe = PingHysteria2QUICStrict
 var pingWireGuardProbe = PingWireGuard
 
 // autoProbeConcurrency bounds in-flight probes. Probes are network-bound and
-// spend nearly all their time on timeouts, so a bounded pool turns
-// nodes×timeout into ~nodes/16×timeout. Matches PING_CONCURRENCY in
-// android/…/vpn/PingRepository.kt so both sweeps behave the same.
-const autoProbeConcurrency = 16
+// spend nearly all their time on timeouts, so 64 covers a whole subscription
+// in a single wave instead of paying multiple sequential timeout waves.
+const autoProbeConcurrency = 64
+
+// autoProbeTLSTimeout bounds a single TLS handshake in DepthFull. Healthy
+// nodes complete TLS in 50–400ms; 1.8s keeps SNI-dropped shortlist members
+// from stalling Phase 2 for 12s.
+const autoProbeTLSTimeout = 1800 * time.Millisecond
+
+// cascadeAutoProbeTimeout bounds one cascade HTTPS measurement during an AUTO
+// sweep. On phones and Smart TVs, spinning up a temporary sing-box instance
+// plus a two-hop HTTPS round-trip takes longer than on desktop; 4s avoids
+// false timeouts on low-power TV CPUs while softTimeout/minOK still finish
+// fast once healthy cascades answer.
+var cascadeAutoProbeTimeout = 4000 * time.Millisecond
 
 type AutoProbeDepth int
 
@@ -146,9 +157,35 @@ func isProbeableNode(e config.ProxyEntry) bool {
 	return strings.TrimSpace(e.IP) != "" && e.Port > 0
 }
 
+// CountProbeableNodes reports how many entries a sweep will actually dial.
+func CountProbeableNodes(nodes []config.ProxyEntry) int {
+	n := 0
+	for _, e := range nodes {
+		if isProbeableNode(e) {
+			n++
+		}
+	}
+	return n
+}
+
+// autoProbeBudget bounds how long a sweep phase waits for stragglers (dead or
+// blackholed nodes) once enough healthy nodes have already answered.
+// Zero values disable the corresponding cutoff (preserving full-wait semantics
+// for direct ProbeAutoNodes callers).
+type autoProbeBudget struct {
+	minOK       int
+	graceWindow time.Duration
+	softTimeout time.Duration
+	hardTimeout time.Duration
+}
+
 // ProbeAutoNodes probes every dialable node in parallel and returns one result
 // per probed node, in input order. Non-dialable entries are dropped.
 func ProbeAutoNodes(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth) []AutoProbeResult {
+	return probeNodesWithBudget(ctx, nodes, depth, nil, autoProbeBudget{})
+}
+
+func probeNodesWithBudget(ctx context.Context, nodes []config.ProxyEntry, depth AutoProbeDepth, prior map[string]AutoProbeResult, budget autoProbeBudget) []AutoProbeResult {
 	targets := make([]config.ProxyEntry, 0, len(nodes))
 	for _, n := range nodes {
 		if isProbeableNode(n) {
@@ -159,7 +196,15 @@ func ProbeAutoNodes(ctx context.Context, nodes []config.ProxyEntry, depth AutoPr
 		return nil
 	}
 
-	out := make([]AutoProbeResult, len(targets))
+	phaseCtx, phaseCancel := context.WithCancel(ctx)
+	defer phaseCancel()
+
+	type indexedResult struct {
+		idx int
+		res AutoProbeResult
+	}
+	results := make(chan indexedResult, len(targets))
+
 	var next int
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -176,10 +221,34 @@ func ProbeAutoNodes(ctx context.Context, nodes []config.ProxyEntry, depth AutoPr
 			next++
 			mu.Unlock()
 
-			if ctx.Err() != nil {
-				return
+			if phaseCtx.Err() != nil {
+				results <- indexedResult{idx: i}
+				continue
 			}
-			out[i] = probeOne(targets[i], depth)
+			target := targets[i]
+			if isCascadeEntry(target) {
+				key := AutoNodeKey(target)
+				if prior != nil {
+					if r, ok := prior[key]; ok {
+						results <- indexedResult{idx: i, res: r}
+						continue
+					}
+				}
+				ms, ok, reason := measureCascadeNode(phaseCtx, target, cascadeAutoProbeTimeout, false)
+				results <- indexedResult{
+					idx: i,
+					res: AutoProbeResult{
+						Key:      key,
+						RTTms:    ms,
+						OK:       ok,
+						RTTKnown: ok && ms >= 0,
+						Stage:    cascadeStage,
+						Reason:   reason,
+					},
+				}
+				continue
+			}
+			results <- indexedResult{idx: i, res: probeOne(target, depth)}
 		}
 	}
 
@@ -191,8 +260,92 @@ func ProbeAutoNodes(ctx context.Context, nodes []config.ProxyEntry, depth AutoPr
 	for i := 0; i < pool; i++ {
 		go worker()
 	}
-	wg.Wait()
 
+	if budget.minOK <= 0 && budget.softTimeout <= 0 && budget.hardTimeout <= 0 {
+		wg.Wait()
+		close(results)
+		out := make([]AutoProbeResult, len(targets))
+		for item := range results {
+			out[item.idx] = item.res
+		}
+		return out
+	}
+
+	out := make([]AutoProbeResult, len(targets))
+	var hardC <-chan time.Time
+	var hardTimer *time.Timer
+	if budget.hardTimeout > 0 {
+		hardTimer = time.NewTimer(budget.hardTimeout)
+		defer hardTimer.Stop()
+		hardC = hardTimer.C
+	}
+
+	var softC <-chan time.Time
+	var softTimer *time.Timer
+	if budget.softTimeout > 0 {
+		softTimer = time.NewTimer(budget.softTimeout)
+		defer softTimer.Stop()
+		softC = softTimer.C
+	}
+
+	var graceC <-chan time.Time
+	var graceTimer *time.Timer
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	drainAndReturn := func() []AutoProbeResult {
+		phaseCancel()
+		for {
+			select {
+			case item := <-results:
+				out[item.idx] = item.res
+			default:
+				return out
+			}
+		}
+	}
+
+	received := 0
+	okCount := 0
+	softExpired := false
+	for received < len(targets) {
+		select {
+		case item := <-results:
+			out[item.idx] = item.res
+			received++
+			if item.res.OK {
+				okCount++
+				if softExpired {
+					if graceTimer == nil {
+						if budget.graceWindow > 0 {
+							graceTimer = time.NewTimer(budget.graceWindow)
+							graceC = graceTimer.C
+						} else {
+							return drainAndReturn()
+						}
+					}
+				} else if graceTimer == nil && budget.minOK > 0 && okCount >= budget.minOK && budget.graceWindow > 0 {
+					graceTimer = time.NewTimer(budget.graceWindow)
+					graceC = graceTimer.C
+				}
+			}
+		case <-softC:
+			softExpired = true
+			softC = nil
+			if okCount > 0 {
+				return drainAndReturn()
+			}
+		case <-graceC:
+			return drainAndReturn()
+		case <-hardC:
+			return drainAndReturn()
+		case <-ctx.Done():
+			return drainAndReturn()
+		}
+	}
 	return out
 }
 
@@ -281,7 +434,7 @@ const autoProbeSamples = 3
 // present a certificate that does not match the dialed IP.
 var autoTLSProbe = func(host string, port int, sni string, alpn []string) (int64, bool, string) {
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	dialer := &net.Dialer{Timeout: autoProbeTLSTimeout}
 	start := time.Now()
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
 		ServerName:         sni,

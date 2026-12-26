@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -229,6 +230,11 @@ func SetTunnelActive(active bool) {
 	// The auto sweep runs its own WireGuard probe and needs the same rule: no
 	// keyed handshake against a server whose session we are currently using.
 	proxy.SetAutoKeyedWGProbe(!active)
+	if !active {
+		// Return Go heap pages promptly on disconnect so low-RAM Android TV
+		// boxes and phones don't kill the background process.
+		go debug.FreeOSMemory()
+	}
 }
 
 // keyedWGProbeAllowed reports whether PingEntry may use the keyed handshake
@@ -1186,9 +1192,15 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 	// unresolved UIDs) falls back to the general non-MITM passthrough inbound.
 	rules = append(rules, buildBrowserAdBlockRedirects(opts)...)
 	if opts.BidirectionalRules && !opts.KillSwitchPanic {
-		rules = append(rules, personalSiteRules(opts)...)
+		for _, r := range personalSiteRules(opts) {
+			if r.Outbound == "proxy" {
+				rules = append(rules, proxy.QuicRejectRule(r))
+			}
+			rules = append(rules, r)
+		}
 		if apps := splitRuleCSV(opts.IntoVpnApps); len(apps) > 0 {
-			rules = append(rules, proxy.SBRouteRule{Action: "route", Outbound: "proxy", PackageName: apps})
+			appRule := proxy.SBRouteRule{Action: "route", Outbound: "proxy", PackageName: apps}
+			rules = append(rules, proxy.QuicRejectRule(appRule), appRule)
 		}
 		if opts.BrowserAdBlock && len(nonBrowserIntoVpnApps(opts)) > 0 {
 			rules = append(rules, proxy.SBRouteRule{
@@ -1199,9 +1211,10 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 		}
 	} else if opts.SmartMode {
 		if apps := splitRuleCSV(opts.IntoVpnApps); len(apps) > 0 {
-			rules = append(rules, proxy.SBRouteRule{
+			appRule := proxy.SBRouteRule{
 				Action: "route", Outbound: "proxy", PackageName: apps,
-			})
+			}
+			rules = append(rules, proxy.QuicRejectRule(appRule), appRule)
 		}
 		if opts.BrowserAdBlock && len(nonBrowserIntoVpnApps(opts)) > 0 {
 			rules = append(rules, proxy.SBRouteRule{
@@ -1211,9 +1224,10 @@ func buildUserRules(opts BuildOptions) []proxy.SBRouteRule {
 			})
 		}
 		if doms := splitDomainRuleCSV(opts.IntoVpnDomains); len(doms) > 0 {
-			rules = append(rules, proxy.SBRouteRule{
+			domRule := proxy.SBRouteRule{
 				Action: "route", Outbound: "proxy", DomainSuffix: doms,
-			})
+			}
+			rules = append(rules, proxy.QuicRejectRule(domRule), domRule)
 		}
 	}
 	return rules
@@ -1327,8 +1341,10 @@ func buildBrowserAdBlockRedirects(opts BuildOptions) []proxy.SBRouteRule {
 func userRuleInsertIndex(rules []proxy.SBRouteRule) int {
 	idx := 0
 	for i, r := range rules {
-		isPortReject := r.Action == "reject" && len(r.Port) > 0
-		if r.Action == "sniff" || r.Action == "hijack-dns" || isPortReject {
+		isDoTReject := r.Action == "reject" && len(r.Port) == 1 && r.Port[0] == 853 &&
+			len(r.Network) == 0 && len(r.Domain) == 0 && len(r.DomainSuffix) == 0 &&
+			len(r.RuleSet) == 0 && len(r.PackageName) == 0
+		if r.Action == "sniff" || r.Action == "hijack-dns" || isDoTReject {
 			idx = i + 1
 		}
 	}
@@ -1830,6 +1846,7 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 	// kill switch узел уже признан мёртвым, и конфиг блокировки не должен ждать
 	// восемь секунд пробы.
 	if !opts.KillSwitchPanic {
+		proxy.LoadRealityMLKEMCache(dataDir)
 		cfg.Proxy = learnRealityMLKEM(context.Background(), cfg.Proxy)
 	}
 	if opts.DNSServers != "" {
@@ -2065,6 +2082,21 @@ func buildSingBoxConfigFromEntry(entry config.ProxyEntry, dataDir string, opts B
 	// rules above. See applyRoutingProfile for why that order and not the
 	// desktop's.
 	applyRoutingProfile(&sb, dataDir, opts)
+
+	// Reject UDP/443 (QUIC / HTTP/3) as a backstop outside AdaptiveSmart:
+	// - In Global mode (final=proxy), every direct exclusion & routing-profile
+	//   direct rule is already above this rule, so only tunneled QUIC hits it
+	//   and immediately falls back to TCP/443 (HTTP/2).
+	// - In classic Smart mode, multi-packet QUIC ClientHellos (e.g. YouTube TV
+	//   Cobalt / Chrome) fail sing-box's QUIC sniffer and would otherwise fall
+	//   through to final=direct and stall on ISP DPI; rejecting UDP/443 knocks
+	//   them onto TCP/443 where SNI sniffing and Smart routing work cleanly.
+	// - In AdaptiveSmart, FakeIP resolves names before routing so the targeted
+	//   QuicRejectRules above cover blocked/proxy destinations while keeping
+	//   verdict-direct + smart-relay as the final rules.
+	if sb.Route != nil && !adaptiveSmartActive(opts) {
+		sb.Route.Rules = append(sb.Route.Rules, proxy.QuicRejectRule(proxy.SBRouteRule{}))
+	}
 
 	// `type: local` resolves through the system resolver, which on Android
 	// means /etc/resolv.conf (absent) or 127.0.0.1:53 (no daemon) — every

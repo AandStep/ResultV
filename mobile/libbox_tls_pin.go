@@ -26,6 +26,7 @@ func setTLSCertificateSessionActive(active bool) {
 		certificateSession.CompareAndSwap(nil, &tlsCertificateSession{})
 	} else {
 		certificateSession.Store(nil)
+		proxy.ResetXrayCertificatePinCache()
 	}
 }
 

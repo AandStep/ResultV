@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sagernet/sing-box/experimental/libbox"
+
 	"resultproxy-wails/internal/proxy"
 )
 
@@ -192,7 +194,7 @@ func TestUserRuleOrder(t *testing.T) {
 	// The port-853 DoT reject must keep firing before an into-VPN rule could
 	// send port 853 to the proxy and re-introduce the 5s stall it prevents.
 	for i, r := range rules {
-		if p, ok := r["port"].([]any); ok && len(p) > 0 && r["action"] == "reject" {
+		if p, ok := r["port"].([]any); ok && len(p) == 1 && p[0] == float64(853) && r["action"] == "reject" {
 			if i > block {
 				t.Fatalf("port-853 reject at %d is behind user rules at %d", i, block)
 			}
@@ -219,4 +221,107 @@ func TestBlockedDomainsEmitRejectInBothModes(t *testing.T) {
 			t.Fatalf("blocked domain rule missing (smart=%v)", smart)
 		}
 	}
+}
+
+func isQuicRejectRuleMap(r map[string]any) bool {
+	if r["action"] != "reject" || r["method"] != "default" {
+		return false
+	}
+	nets, _ := r["network"].([]any)
+	ports, _ := r["port"].([]any)
+	return len(nets) == 1 && nets[0] == "udp" && len(ports) == 1 && ports[0] == float64(443)
+}
+
+func TestQuicRejectRulesGlobalAndSmart(t *testing.T) {
+	t.Run("global_backstop_after_direct_exclusions", func(t *testing.T) {
+		dir := t.TempDir()
+		raw, err := BuildSingBoxConfigV2(rulesTestURI, dir, encodeOptions(BuildOptions{
+			BypassLAN:       true,
+			ExcludedDomains: "sberbank.ru",
+		}))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if err := libbox.CheckConfig(raw); err != nil {
+			t.Fatalf("sing-box rejected global QUIC config: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		route, _ := m["route"].(map[string]any)
+		rawRules, _ := route["rules"].([]any)
+		directIdx, quicIdx := -1, -1
+		for i, ri := range rawRules {
+			r, _ := ri.(map[string]any)
+			if r["outbound"] == "direct" {
+				if sufs, _ := r["domain_suffix"].([]any); len(sufs) == 1 && sufs[0] == "sberbank.ru" {
+					directIdx = i
+				}
+			}
+			if isQuicRejectRuleMap(r) && r["domain"] == nil && r["domain_suffix"] == nil && r["rule_set"] == nil && r["package_name"] == nil {
+				quicIdx = i
+			}
+		}
+		if directIdx < 0 || quicIdx < 0 || quicIdx <= directIdx {
+			t.Fatalf("want blanket QUIC reject after direct exclusions: direct=%d quic=%d", directIdx, quicIdx)
+		}
+	})
+
+	t.Run("smart_targeted_and_backstop", func(t *testing.T) {
+		dir := t.TempDir()
+		opts := BuildOptions{
+			SmartMode:               true,
+			AdBlock:                 true,
+			IntoVpnApps:             "com.google.android.youtube.tv",
+			IntoVpnDomains:          "googlevideo.com",
+			SmartBlockedDomainsList: "youtube.com\ngooglevideo.com",
+		}
+		seedAdBlockSRS(t, dir)
+		raw, err := BuildSingBoxConfigV2(rulesTestURI, dir, encodeOptions(opts))
+		if err != nil {
+			t.Fatalf("build: %v", err)
+		}
+		if err := libbox.CheckConfig(raw); err != nil {
+			t.Fatalf("sing-box rejected smart QUIC config: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		route, _ := m["route"].(map[string]any)
+		rawRules, _ := route["rules"].([]any)
+		appQuic, appRoute := -1, -1
+		domQuic, domRoute := -1, -1
+		blanketQuic := -1
+		for i, ri := range rawRules {
+			r, _ := ri.(map[string]any)
+			if pkgs, _ := r["package_name"].([]any); len(pkgs) == 1 && pkgs[0] == "com.google.android.youtube.tv" {
+				if isQuicRejectRuleMap(r) {
+					appQuic = i
+				} else if r["outbound"] == "proxy" {
+					appRoute = i
+				}
+			}
+			if sufs, _ := r["domain_suffix"].([]any); len(sufs) == 1 && sufs[0] == "googlevideo.com" {
+				if isQuicRejectRuleMap(r) {
+					domQuic = i
+				} else if r["outbound"] == "proxy" {
+					domRoute = i
+				}
+			}
+			if isQuicRejectRuleMap(r) && r["domain"] == nil && r["domain_suffix"] == nil && r["rule_set"] == nil && r["package_name"] == nil {
+				blanketQuic = i
+			}
+		}
+		if appQuic < 0 || appRoute < 0 || appQuic >= appRoute {
+			t.Fatalf("want IntoVpnApps QUIC reject before route: appQuic=%d appRoute=%d", appQuic, appRoute)
+		}
+		if domQuic < 0 || domRoute < 0 || domQuic >= domRoute {
+			t.Fatalf("want IntoVpnDomains QUIC reject before route: domQuic=%d domRoute=%d", domQuic, domRoute)
+		}
+		if blanketQuic < 0 || blanketQuic != len(rawRules)-1 {
+			t.Fatalf("want classic Smart blanket QUIC reject last: blanketQuic=%d total=%d", blanketQuic, len(rawRules))
+		}
+	})
 }

@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	quic "github.com/quic-go/quic-go"
@@ -20,8 +21,59 @@ import (
 	"github.com/sagernet/sing-box/option"
 )
 
-const xrayCertificatePinTimeout = 5 * time.Second
+const (
+	xrayCertificatePinTimeout  = 5 * time.Second
+	xrayCertificatePinCacheTTL = 10 * time.Minute
+)
 const TLSCertificatePinFailureCode = "tls_certificate_pin_failed"
+
+type certPinCacheEntry struct {
+	key     []byte
+	expires time.Time
+}
+
+var (
+	certPinCacheMu sync.Mutex
+	certPinCache   = map[string]certPinCacheEntry{}
+)
+
+func certPinCacheKey(proxy ProxyConfig, out *SBOutbound, rawPin string) string {
+	sni := ""
+	if out != nil && out.TLS != nil {
+		sni = out.TLS.ServerName
+	}
+	return fmt.Sprintf("%s:%d|%s|%s|%s", strings.ToLower(strings.TrimSpace(proxy.IP)), proxy.Port, strings.ToLower(strings.TrimSpace(proxy.Type)), sni, strings.TrimSpace(rawPin))
+}
+
+func loadCertPinCache(k string) []byte {
+	certPinCacheMu.Lock()
+	defer certPinCacheMu.Unlock()
+	e, ok := certPinCache[k]
+	if !ok || time.Now().After(e.expires) {
+		return nil
+	}
+	return append([]byte(nil), e.key...)
+}
+
+func storeCertPinCache(k string, key []byte) {
+	if len(key) == 0 {
+		return
+	}
+	certPinCacheMu.Lock()
+	certPinCache[k] = certPinCacheEntry{
+		key:     append([]byte(nil), key...),
+		expires: time.Now().Add(xrayCertificatePinCacheTTL),
+	}
+	certPinCacheMu.Unlock()
+}
+
+// ResetXrayCertificatePinCache drops all cached verified certificate public
+// keys. Called on tunnel teardown so a new VPN session re-verifies the peer.
+func ResetXrayCertificatePinCache() {
+	certPinCacheMu.Lock()
+	certPinCache = map[string]certPinCacheEntry{}
+	certPinCacheMu.Unlock()
+}
 
 var (
 	errXrayCertificatePinCheck = errors.New("TLS certificate pin check failed")
@@ -79,11 +131,17 @@ func PrepareXrayCertificatePin(ctx context.Context, proxy ProxyConfig, cfg *Sing
 			return nil, errors.New("certificate pin requires a TLS proxy outbound")
 		}
 		if verifiedKey == nil {
-			key, err := resolveXrayCertificateKey(ctx, out, pins)
-			if err != nil {
-				return nil, err
+			ck := certPinCacheKey(proxy, out, raw)
+			if cached := loadCertPinCache(ck); cached != nil {
+				verifiedKey = cached
+			} else {
+				key, err := resolveXrayCertificateKey(ctx, out, pins)
+				if err != nil {
+					return nil, err
+				}
+				verifiedKey = key[:]
+				storeCertPinCache(ck, verifiedKey)
 			}
-			verifiedKey = key[:]
 		}
 		out.TLS.Insecure = false
 		out.TLS.CertificatePublicKeySHA256 = [][]byte{verifiedKey}

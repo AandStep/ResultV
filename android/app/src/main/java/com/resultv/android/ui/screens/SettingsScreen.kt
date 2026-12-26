@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobile.Mobile
 import com.resultv.android.theme.AppearanceTheme
+import com.resultv.android.theme.UiModePreference
 import com.resultv.android.theme.CategoryTint
 import com.resultv.android.theme.RvCategory
 import com.resultv.android.theme.RvColor
@@ -291,6 +292,7 @@ internal fun SettingsScreen(
                 SettingsSubcategory.Experimental -> ExperimentalGroup(settings)
                 SettingsSubcategory.Appearance -> AppearanceGroup(
                     theme = settings.appearanceTheme,
+                    uiModePreference = settings.uiModePreference,
                     compactServerList = settings.compactServerList,
                     onBeforeRecreate = { activeSheet = null },
                 )
@@ -604,6 +606,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 @Composable
 private fun AppearanceGroup(
     theme: AppearanceTheme,
+    uiModePreference: UiModePreference,
     compactServerList: Boolean,
     onBeforeRecreate: () -> Unit,
 ) {
@@ -646,6 +649,29 @@ private fun AppearanceGroup(
                         AppearanceTheme.System to stringResource(R.string.settings_theme_system),
                     ),
                     onSelect = SettingsRepository::setAppearanceTheme,
+                )
+            },
+        )
+        SheetDivider()
+        SheetRow(
+            icon = Icons.Outlined.Tv,
+            tint = RvCategory.Violet,
+            title = stringResource(R.string.settings_appearance_ui_mode_title),
+            subtitle = stringResource(R.string.settings_appearance_ui_mode_desc),
+            trailing = {
+                SheetDropdown(
+                    value = uiModePreference,
+                    options = listOf(
+                        UiModePreference.Auto to stringResource(R.string.settings_ui_mode_auto),
+                        UiModePreference.Phone to stringResource(R.string.settings_ui_mode_phone),
+                        UiModePreference.Tv to stringResource(R.string.settings_ui_mode_tv),
+                    ),
+                    onSelect = { mode ->
+                        if (mode != uiModePreference) {
+                            onBeforeRecreate()
+                            SettingsRepository.setUiModePreference(mode)
+                        }
+                    },
                 )
             },
         )

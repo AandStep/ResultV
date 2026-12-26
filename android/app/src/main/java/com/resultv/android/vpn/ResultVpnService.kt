@@ -62,6 +62,31 @@ const val EXTRA_IS_RELOAD = "isReload"
  */
 class ResultVpnService : VpnService() {
 
+    companion object {
+        private val reloadHandler = Handler(Looper.getMainLooper())
+        @Volatile private var pendingReloadRunnable: Runnable? = null
+
+        @Synchronized
+        internal fun cancelPendingReload() {
+            pendingReloadRunnable?.let { reloadHandler.removeCallbacks(it) }
+            pendingReloadRunnable = null
+        }
+
+        @Synchronized
+        internal fun schedulePendingReload(delayMs: Long, action: () -> Unit) {
+            cancelPendingReload()
+            val runnable = Runnable {
+                synchronized(this) {
+                    if (pendingReloadRunnable == null) return@Runnable
+                    pendingReloadRunnable = null
+                }
+                action()
+            }
+            pendingReloadRunnable = runnable
+            reloadHandler.postDelayed(runnable, delayMs)
+        }
+    }
+
     @Volatile var tunPfd: ParcelFileDescriptor? = null
 
     // When true, onDestroy is part of a reload cycle (stopSelf + scheduled
@@ -98,10 +123,12 @@ class ResultVpnService : VpnService() {
 
         when (intent?.action) {
             ACTION_STOP -> {
+                cancelPendingReload()
                 disconnectSession()
                 return START_NOT_STICKY
             }
             else -> {
+                cancelPendingReload()
                 // Need an active profile to connect. Cheap check up front so we
                 // can promise foreground immediately, then build the config off
                 // the main thread. Connect never blocks on a list download (see
@@ -486,6 +513,7 @@ class ResultVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        cancelPendingReload()
         // OS-initiated revoke: another VPN app took over, or the user
         // toggled VPN off in system settings. We MUST stop the tunnel
         // (the OS already pulled the fd out from under us), but instead
@@ -747,15 +775,16 @@ class ResultVpnService : VpnService() {
 
             // Schedule the fresh start on the main looper so it survives
             // this service instance's onDestroy. 1500ms past the stop gives
-            // Android time to fully tear down the VPN NetworkAgent.
-            Handler(Looper.getMainLooper()).postDelayed({
+            // Android time to fully tear down the VPN NetworkAgent. Cancelled
+            // automatically if the user stops or triggers another reload first.
+            schedulePendingReload(1500) {
                 Log.i(TAG, "triggerReload: dispatching ACTION_START to fresh service")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(restartIntent)
                 } else {
                     ctx.startService(restartIntent)
                 }
-            }, 1500)
+            }
 
             // Stop the current service on the main thread.
             Handler(Looper.getMainLooper()).post {

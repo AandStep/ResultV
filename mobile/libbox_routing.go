@@ -237,6 +237,7 @@ func applyRoutingProfile(sb *proxy.SingBoxConfig, dataDir string, opts BuildOpti
 		case "block":
 			rule.Action = "reject"
 		case "proxy":
+			sb.Route.Rules = append(sb.Route.Rules, proxy.QuicRejectRule(rule))
 			rule.Action = "route"
 			rule.Outbound = "proxy"
 		default: // "direct"

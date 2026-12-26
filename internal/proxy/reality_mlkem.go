@@ -17,8 +17,13 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -29,13 +34,72 @@ import (
 // The X25519MLKEM768 key share pushes a Reality ClientHello past one TCP
 // segment, and some networks drop the second segment. Servers on Xray-core
 // >= v26.9.8, on the other hand, refuse a ClientHello without it. Which of the
-// two a node needs is learned per node and kept for the life of the process.
+// two a node needs is learned per node and persisted by SHA-256 hash so
+// subsequent launches connect in 0ms without leaking server addresses to disk.
 var realityMLKEM = struct {
 	sync.Mutex
-	m map[string]bool
+	m         map[string]bool
+	cachePath string
 }{m: map[string]bool{}}
 
-const realityMLKEMConnectBudget = 8 * time.Second
+const (
+	realityMLKEMConnectBudget = 8 * time.Second
+	realityMLKEMCacheFileName = "reality_mlkem.json"
+)
+
+func realityMLKEMHashedKey(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:16])
+}
+
+// LoadRealityMLKEMCache loads previously learned Reality MLKEM choices from
+// dataDir/reality_mlkem.json. Only SHA-256 key prefixes are stored on disk so
+// no server IP or domain is ever written in plaintext. Safe to call repeatedly.
+func LoadRealityMLKEMCache(dataDir string) {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return
+	}
+	path := filepath.Join(dataDir, realityMLKEMCacheFileName)
+	realityMLKEM.Lock()
+	if realityMLKEM.cachePath == path {
+		realityMLKEM.Unlock()
+		return
+	}
+	realityMLKEM.Unlock()
+
+	data, err := os.ReadFile(path)
+	var disk map[string]bool
+	if err == nil {
+		_ = json.Unmarshal(data, &disk)
+	}
+	realityMLKEM.Lock()
+	realityMLKEM.cachePath = path
+	for k, v := range disk {
+		if _, exists := realityMLKEM.m[k]; !exists {
+			realityMLKEM.m[k] = v
+		}
+	}
+	realityMLKEM.Unlock()
+}
+
+func persistRealityMLKEMCache(path string, snapshot map[string]bool) {
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
 
 func realityNodeKey(proxy ProxyConfig) string {
 	switch strings.ToLower(strings.TrimSpace(proxy.Type)) {
@@ -54,14 +118,36 @@ func realityNodeKey(proxy ProxyConfig) string {
 func knownRealityMLKEM(key string) (need, known bool) {
 	realityMLKEM.Lock()
 	defer realityMLKEM.Unlock()
-	need, known = realityMLKEM.m[key]
-	return need, known
+	if need, known = realityMLKEM.m[key]; known {
+		return need, true
+	}
+	if need, known = realityMLKEM.m[realityMLKEMHashedKey(key)]; known {
+		return need, true
+	}
+	return false, false
 }
 
 func rememberRealityMLKEM(key string, need bool) {
+	hk := realityMLKEMHashedKey(key)
 	realityMLKEM.Lock()
+	prev, had := realityMLKEM.m[key]
 	realityMLKEM.m[key] = need
+	realityMLKEM.m[hk] = need
+	path := realityMLKEM.cachePath
+	var snap map[string]bool
+	if path != "" && (!had || prev != need) {
+		snap = make(map[string]bool, len(realityMLKEM.m))
+		for k, v := range realityMLKEM.m {
+			// Persist only hashed keys (32 hex chars, no '|' separator).
+			if !strings.Contains(k, "|") {
+				snap[k] = v
+			}
+		}
+	}
 	realityMLKEM.Unlock()
+	if snap != nil {
+		go persistRealityMLKEMCache(path, snap)
+	}
 }
 
 // withRealityMLKEM applies the learned choice; a node not learned yet goes

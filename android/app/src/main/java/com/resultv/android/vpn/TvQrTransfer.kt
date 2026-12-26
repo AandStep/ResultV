@@ -22,6 +22,7 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.util.Locale
 
 private const val PAIR_PATH_PREFIX = "/tv-pair/"
 private const val MAX_BODY_BYTES = 256 * 1024
@@ -185,6 +186,7 @@ suspend fun sendPayloadToTv(target: TvPairTarget, payload: TvTransferPayload): R
  * or a plain form POST from any phone browser.
  */
 class TvQrTransferServer(
+    private val isRussian: Boolean = Locale.getDefault().language.equals("ru", ignoreCase = true),
     private val onReceived: (TvTransferPayload) -> Unit,
 ) : AutoCloseable {
 
@@ -346,7 +348,15 @@ class TvQrTransferServer(
         out.flush()
     }
 
-    private fun buildFallbackHtml(actionPath: String): String = """
+    private fun buildFallbackHtml(actionPath: String): String {
+        val subtitle = if (isRussian) {
+            "Вставьте ссылку подписки или сервера и нажмите «Отправить»."
+        } else {
+            "Paste a subscription or server link and tap Send."
+        }
+        val placeholder = if (isRussian) "https://... или vless://..." else "https://... or vless://..."
+        val buttonLabel = if (isRussian) "Отправить на телевизор" else "Send to TV"
+        return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>ResultV TV</title>
@@ -359,18 +369,22 @@ class TvQrTransferServer(
         button{margin-top:12px;width:100%;height:48px;border:0;border-radius:14px;background:#16a34a;color:#fff;font-weight:700;font-size:15px}
         </style></head><body><div class="card">
         <h2>ResultV TV</h2>
-        <p>Вставьте ссылку подписки или сервера и нажмите «Отправить».</p>
+        <p>$subtitle</p>
         <form method="POST" action="$actionPath">
-        <textarea name="text" placeholder="https://... или vless://..."></textarea>
-        <button type="submit">Отправить на телевизор</button>
+        <textarea name="text" placeholder="$placeholder"></textarea>
+        <button type="submit">$buttonLabel</button>
         </form></div></body></html>
     """.trimIndent()
+    }
 
-    private fun buildDoneHtml(): String = """
+    private fun buildDoneHtml(): String {
+        val text = if (isRussian) "Отправлено на телевизор ✓" else "Sent to TV ✓"
+        return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>ResultV TV</title>
         <style>body{background:#121212;color:#22c55e;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;font-size:18px;font-weight:700}</style>
-        </head><body>Отправлено на телевизор ✓</body></html>
+        </head><body>$text</body></html>
     """.trimIndent()
+    }
 }

@@ -118,19 +118,28 @@ func TestRankAutoCandidates_NoReachableNodesReturnsNil(t *testing.T) {
 // the group head. It must instead degrade to the phase-1 (reachability-only)
 // order, which is strictly better than the group head.
 func TestRankAutoCandidates_Phase2CancelledFallsBackToPhase1Order(t *testing.T) {
+	ResetAutoSweepCache()
+	defer ResetAutoSweepCache()
 	oldTCP, oldTLS := pingTCPProbe, autoTLSProbe
 	defer func() { pingTCPProbe, autoTLSProbe = oldTCP, oldTLS }()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	rtt := map[string]int64{"a": 90, "b": 10}
+	var doneCount int
+	var mu sync.Mutex
 	pingTCPProbe = func(ip string, _ int) (int64, bool, string) {
-		// Outlives the whole ctx deadline on purpose — this is what a real
-		// dial does: its own internal timeout, not ctx, bounds how long it
-		// runs. By the time both of these return, ctx (and therefore the
-		// phase-2 sub-context derived from it) must already be expired.
-		time.Sleep(80 * time.Millisecond)
+		// Both probes complete phase 1, and the deadline expires right as
+		// phase 1 finishes so phase 2 starts with an already-cancelled ctx.
+		mu.Lock()
+		doneCount++
+		last := doneCount == 2
+		mu.Unlock()
+		if last {
+			time.Sleep(15 * time.Millisecond)
+			cancel()
+		}
 		return rtt[ip], true, ""
 	}
 	autoTLSProbe = func(ip string, _ int, _ string, _ []string) (int64, bool, string) {

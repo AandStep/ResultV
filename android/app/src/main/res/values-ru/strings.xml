@@ -351,8 +351,13 @@
     <string name="settings_group_logs_items">• События подключения и приложения</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>
     <string name="settings_privacy_policy_items">• Какие данные покидают устройство и куда</string>
-    <string name="settings_group_appearance_items">• Язык интерфейса  • Тема  • Компактный список</string>
+    <string name="settings_group_appearance_items">• Язык  • Тема  • Режим интерфейса</string>
     <string name="settings_appearance_language_desc">Язык подписей в приложении</string>
+    <string name="settings_appearance_ui_mode_title">Режим интерфейса</string>
+    <string name="settings_appearance_ui_mode_desc">Автоопределение или выбор вида Телефон / ТВ</string>
+    <string name="settings_ui_mode_auto">Авто</string>
+    <string name="settings_ui_mode_phone">Телефон</string>
+    <string name="settings_ui_mode_tv">ТВ</string>
     <string name="settings_label_interface">Интерфейс</string>
     <string name="settings_label_update">Обновление</string>
     <string name="settings_label_provider_data">Данные для провайдера</string>

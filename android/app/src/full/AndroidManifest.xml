@@ -5,6 +5,13 @@
          В play-сборке отсутствует намеренно (требование Google Play). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Полная видимость установленных приложений в full-сборке (вне Google Play).
+         Нужна на OEM Smart TV (Салют ТВ / SberOS, Яндекс ТВ и др.), где
+         предустановленные приложения (например YouTube) запускаются через
+         фирменный лаунчер без стандартных категорий LAUNCHER / LEANBACK_LAUNCHER
+         и без этого разрешения скрываются Android 11+ из списка правил. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
     <application>
         <provider
             android:name="androidx.core.content.FileProvider"

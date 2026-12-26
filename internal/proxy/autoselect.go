@@ -17,9 +17,13 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"resultproxy-wails/internal/config"
@@ -245,6 +249,125 @@ func detectClassWeights(members []config.ProxyEntry, fast []AutoProbeResult) map
 	return weights
 }
 
+// autoSweepCacheTTL is how long a completed ranking stays fresh without
+// triggering a background refresh.
+// autoSweepCacheStaleTTL is how long a completed ranking can still be served
+// immediately on click (stale-while-revalidate) while a background sweep
+// refreshes it in parallel. Real connect failures reset the cache outright via
+// ResetAutoSweepCache.
+const (
+	autoSweepCacheTTL      = 90 * time.Second
+	autoSweepCacheStaleTTL = 10 * time.Minute
+)
+
+// Phase timing budgets for RankAutoCandidates. Declared as vars so unit tests
+// can exercise early-cutoff paths in milliseconds without sleeping seconds.
+var (
+	autoPhase1GraceWindow        = 450 * time.Millisecond
+	autoPhase1HardTimeout        = 2200 * time.Millisecond
+	autoPhase2GraceWindow        = 500 * time.Millisecond
+	autoPhase2HardTimeout        = 2200 * time.Millisecond
+	autoCascadePhase1MinOK       = 2
+	autoCascadePhase1GraceWindow = 450 * time.Millisecond
+	autoCascadePhase1SoftTimeout = 4000 * time.Millisecond
+	autoCascadePhase1HardTimeout = 8000 * time.Millisecond
+)
+
+type autoSweepCacheEntry struct {
+	at         time.Time
+	candidates []config.ProxyEntry
+	diag       AutoProbeDiagnostics
+}
+
+type autoSweepFlight struct {
+	done       chan struct{}
+	candidates []config.ProxyEntry
+	diag       AutoProbeDiagnostics
+}
+
+var (
+	autoSweepMu       sync.Mutex
+	autoSweepCache    = map[string]autoSweepCacheEntry{}
+	autoSweepInflight = map[string]*autoSweepFlight{}
+)
+
+// ResetAutoSweepCache drops every cached ranking. Called on connect failure,
+// network changes, and in tests.
+func ResetAutoSweepCache() {
+	autoSweepMu.Lock()
+	autoSweepCache = map[string]autoSweepCacheEntry{}
+	autoSweepMu.Unlock()
+}
+
+func autoSweepCacheKey(members []config.ProxyEntry, previousKey string) string {
+	keys := make([]string, 0, len(members))
+	for _, m := range members {
+		if isProbeableNode(m) {
+			k := AutoNodeKey(m)
+			if isCascadeEntry(m) {
+				k = "cascade:" + k
+			}
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	h := sha1.New()
+	write := func(s string) { fmt.Fprintf(h, "%d:%s", len(s), s) }
+	write(previousKey)
+	for _, k := range keys {
+		write(k)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cloneCandidates(in []config.ProxyEntry) []config.ProxyEntry {
+	if in == nil {
+		return nil
+	}
+	out := make([]config.ProxyEntry, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneDiag(in AutoProbeDiagnostics) AutoProbeDiagnostics {
+	out := in
+	if in.Phase1 != nil {
+		out.Phase1 = append([]AutoProbeResult(nil), in.Phase1...)
+	}
+	if in.Phase2 != nil {
+		out.Phase2 = append([]AutoProbeResult(nil), in.Phase2...)
+	}
+	return out
+}
+
+func lookupAutoSweepCacheLocked(key string) ([]config.ProxyEntry, AutoProbeDiagnostics, bool, bool) {
+	entry, ok := autoSweepCache[key]
+	if !ok {
+		return nil, AutoProbeDiagnostics{}, false, false
+	}
+	age := time.Since(entry.at)
+	if age > autoSweepCacheStaleTTL {
+		delete(autoSweepCache, key)
+		return nil, AutoProbeDiagnostics{}, false, false
+	}
+	diag := cloneDiag(entry.diag)
+	diag.FromCache = true
+	return cloneCandidates(entry.candidates), diag, true, age > autoSweepCacheTTL
+}
+
+func storeAutoSweepCache(key string, candidates []config.ProxyEntry, diag AutoProbeDiagnostics) {
+	if len(candidates) == 0 {
+		return
+	}
+	autoSweepMu.Lock()
+	autoSweepCache[key] = autoSweepCacheEntry{
+		at:         time.Now(),
+		candidates: cloneCandidates(candidates),
+		diag:       cloneDiag(diag),
+	}
+	autoSweepMu.Unlock()
+}
+
 // AutoProbeDiagnostics carries both probe phases back to the caller's
 // diagnostic table. Phase1 is the wide, cheap sweep (TCP/UDP/QUIC connect,
 // every member); Phase2 is the narrow, accurate one (TLS handshake with real
@@ -254,8 +377,11 @@ func detectClassWeights(members []config.ProxyEntry, fast []AutoProbeResult) map
 // table need both, not just Phase1, or that member silently shows as a
 // healthy "NNms" row instead of the failure it actually is.
 type AutoProbeDiagnostics struct {
-	Phase1 []AutoProbeResult
-	Phase2 []AutoProbeResult
+	Phase1    []AutoProbeResult
+	Phase2    []AutoProbeResult
+	FromCache bool
+	Phase1Dur time.Duration
+	Phase2Dur time.Duration
 }
 
 // dropEmptyKeyResults removes probe slots ProbeAutoNodes left at their zero
@@ -295,7 +421,117 @@ func dropEmptyKeyResults(in []AutoProbeResult) []AutoProbeResult {
 // package-level "last snapshot" would let one caller's diagnostic table show
 // another caller's rows. Returning diag as an ordinary value ties it to the
 // call that produced it, so there is nothing left to race.
+// orderMembersForProbe returns a copy of members ordered so previously healthy,
+// fast nodes are probed first, unknown nodes second, and recently failed/dead
+// nodes last. For semaphore-limited sweeps (notably cascade AUTO groups), this
+// puts known-working nodes in wave 1 so minOK+graceWindow finishes in ~1s
+// instead of burning multiple waves on dead members first.
+func orderMembersForProbe(members []config.ProxyEntry, previousKey string) []config.ProxyEntry {
+	if len(members) <= 1 {
+		return members
+	}
+	type ranked struct {
+		entry       config.ProxyEntry
+		tier        int
+		isPrev      bool
+		ewmaRTT     float64
+		consecFails int
+		lastFailAt  time.Time
+	}
+	items := make([]ranked, len(members))
+	store := nodeStats()
+	for i, m := range members {
+		key := AutoNodeKey(m)
+		st := store.Get(key)
+		tier := 1 // unknown
+		switch {
+		case st.ConsecFails > 0 || st.LastReason != "":
+			tier = 2 // recently failed / dead
+		case st.EWMARTTms > 0 || !st.LastSuccessAt.IsZero():
+			tier = 0 // known healthy
+		case !st.LastFailAt.IsZero():
+			tier = 2
+		}
+		items[i] = ranked{
+			entry:       m,
+			tier:        tier,
+			isPrev:      previousKey != "" && key == previousKey,
+			ewmaRTT:     st.EWMARTTms,
+			consecFails: st.ConsecFails,
+			lastFailAt:  st.LastFailAt,
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		switch a.tier {
+		case 0:
+			if a.isPrev != b.isPrev {
+				return a.isPrev
+			}
+			aHasRTT, bHasRTT := a.ewmaRTT > 0, b.ewmaRTT > 0
+			if aHasRTT != bHasRTT {
+				return aHasRTT
+			}
+			if aHasRTT && a.ewmaRTT != b.ewmaRTT {
+				return a.ewmaRTT < b.ewmaRTT
+			}
+		case 2:
+			if a.consecFails != b.consecFails {
+				return a.consecFails < b.consecFails
+			}
+			if !a.lastFailAt.Equal(b.lastFailAt) {
+				return a.lastFailAt.Before(b.lastFailAt)
+			}
+		}
+		return false
+	})
+	out := make([]config.ProxyEntry, len(items))
+	for i, it := range items {
+		out[i] = it.entry
+	}
+	return out
+}
+
 func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previousKey string) (candidates []config.ProxyEntry, diag AutoProbeDiagnostics) {
+	cacheKey := autoSweepCacheKey(members, previousKey)
+
+	autoSweepMu.Lock()
+	if cached, cachedDiag, ok, stale := lookupAutoSweepCacheLocked(cacheKey); ok {
+		if stale {
+			if _, running := autoSweepInflight[cacheKey]; !running {
+				bgFlight := &autoSweepFlight{done: make(chan struct{})}
+				autoSweepInflight[cacheKey] = bgFlight
+				membersCopy := cloneCandidates(members)
+				go executeAutoSweep(context.Background(), cacheKey, membersCopy, previousKey, bgFlight)
+			}
+		}
+		autoSweepMu.Unlock()
+		return cached, cachedDiag
+	}
+	if flight, running := autoSweepInflight[cacheKey]; running {
+		autoSweepMu.Unlock()
+		<-flight.done
+		return cloneCandidates(flight.candidates), cloneDiag(flight.diag)
+	}
+	flight := &autoSweepFlight{done: make(chan struct{})}
+	autoSweepInflight[cacheKey] = flight
+	autoSweepMu.Unlock()
+
+	return executeAutoSweep(ctx, cacheKey, members, previousKey, flight)
+}
+
+func executeAutoSweep(ctx context.Context, cacheKey string, members []config.ProxyEntry, previousKey string, flight *autoSweepFlight) (candidates []config.ProxyEntry, diag AutoProbeDiagnostics) {
+	defer func() {
+		flight.candidates, flight.diag = candidates, diag
+		autoSweepMu.Lock()
+		delete(autoSweepInflight, cacheKey)
+		autoSweepMu.Unlock()
+		close(flight.done)
+	}()
+
 	// Deferred rather than a single call before the last return: this function
 	// has early returns (no reachable node in phase 1 or phase 2) and those
 	// probe results are exactly the diagnostic data worth keeping across a
@@ -307,13 +543,58 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 		byKey[AutoNodeKey(m)] = m
 	}
 
-	// See autoPhaseContext: phase 1 is capped below the full remaining budget
-	// so phase 2 is guaranteed a real slice of it, rather than whatever an
-	// uncapped phase 1 (which sweeps every member) happens to leave.
-	phase1Ctx, cancel1 := autoPhaseContext(ctx, autoPhase1BudgetFraction)
+	probeableCount := CountProbeableNodes(members)
+	hasCascade := false
+	for _, m := range members {
+		if isProbeableNode(m) && isCascadeEntry(m) {
+			hasCascade = true
+			break
+		}
+	}
+
+	phase1MinOK := autoShortlistSize
+	if probeableCount > 0 && probeableCount < phase1MinOK {
+		phase1MinOK = (probeableCount + 1) / 2
+		if phase1MinOK < 1 {
+			phase1MinOK = 1
+		}
+	}
+	phase1Budget := autoProbeBudget{
+		minOK:       phase1MinOK,
+		graceWindow: autoPhase1GraceWindow,
+		hardTimeout: autoPhase1HardTimeout,
+	}
+	if hasCascade {
+		cascadeMinOK := autoCascadePhase1MinOK
+		if probeableCount > 0 && probeableCount < cascadeMinOK {
+			cascadeMinOK = (probeableCount + 1) / 2
+			if cascadeMinOK < 1 {
+				cascadeMinOK = 1
+			}
+		}
+		phase1Budget.minOK = cascadeMinOK
+		phase1Budget.graceWindow = autoCascadePhase1GraceWindow
+		phase1Budget.softTimeout = autoCascadePhase1SoftTimeout
+		phase1Budget.hardTimeout = autoCascadePhase1HardTimeout
+	}
+
+	// See autoPhaseContext: non-cascade groups split the budget 60/40 so phase 2
+	// gets a guaranteed TLS-probe slice. Cascade groups reuse phase 1's full-path
+	// HTTPS results in phase 2 (0ms), so they get the full caller deadline.
+	var phase1Ctx context.Context
+	var cancel1 context.CancelFunc
+	if hasCascade {
+		phase1Ctx, cancel1 = ctx, func() {}
+	} else {
+		phase1Ctx, cancel1 = autoPhaseContext(ctx, autoPhase1BudgetFraction)
+	}
 	defer cancel1()
 
-	fast := ProbeAutoNodes(phase1Ctx, members, DepthFast)
+	probeOrder := orderMembersForProbe(members, previousKey)
+
+	tPhase1 := time.Now()
+	fast := probeNodesWithBudget(phase1Ctx, probeOrder, DepthFast, nil, phase1Budget)
+	diag.Phase1Dur = time.Since(tPhase1)
 	fast = dropEmptyKeyResults(fast)
 	diag.Phase1 = fast
 	for _, r := range fast {
@@ -348,10 +629,29 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	phase2Ctx, cancel2 := autoPhaseContext(ctx, 1.0)
 	defer cancel2()
 
-	full := ProbeAutoNodes(phase2Ctx, shortlist, DepthFull)
+	prior := make(map[string]AutoProbeResult, len(alive))
+	for _, r := range alive {
+		prior[r.Key] = r
+	}
+	phase2MinOK := 2
+	if len(shortlist) < phase2MinOK {
+		phase2MinOK = len(shortlist)
+	}
+	phase2Budget := autoProbeBudget{
+		minOK:       phase2MinOK,
+		graceWindow: autoPhase2GraceWindow,
+		hardTimeout: autoPhase2HardTimeout,
+	}
+
+	tPhase2 := time.Now()
+	full := probeNodesWithBudget(phase2Ctx, shortlist, DepthFull, prior, phase2Budget)
+	diag.Phase2Dur = time.Since(tPhase2)
 	full = dropEmptyKeyResults(full)
 	diag.Phase2 = full
 	for _, r := range full {
+		if r.Stage == cascadeStage {
+			continue
+		}
 		nodeStats().RecordProbe(r.Key, r.RTTms, r.JitterMs, r.OK, r.Reason)
 	}
 	scored := make([]AutoProbeResult, 0, len(full))
@@ -362,38 +662,13 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	}
 	if len(scored) == 0 {
 		if phase2Ctx.Err() != nil {
-			// Phase 2 never got to run, or was cut short mid-sweep — not the
-			// same fact as "every shortlist member's TLS probe actually
-			// failed". Returning nil here (as this used to, unconditionally)
-			// is indistinguishable from "nothing is reachable" to the
-			// caller, which falls back to the group head — turning AUTO off
-			// exactly when the network is too slow for phase 2, which is
-			// when a ranking matters most. Falling back to the phase-1
-			// order instead degrades to a rougher ranking, not to no
-			// ranking at all.
-			return alivePhase1Candidates(alive, byKey), diag
+			fallback := alivePhase1Candidates(alive, byKey)
+			storeAutoSweepCache(cacheKey, fallback, diag)
+			return fallback, diag
 		}
 		return nil, diag
 	}
-	// Score every candidate exactly once, into a parallel slice, before sorting.
-	// nodeStats() is a live store that other goroutines mutate concurrently —
-	// RecordConnectOutcome (called from the mobile bindings when a connect
-	// finishes) -> NodeStatStore.RecordConnect writes the very
-	// ConsecFails/LastFailAt fields scoreNode reads, for the same keys a
-	// concurrent ranking could be scoring. A comparator that called
-	// nodeStats().Get(...) and scoreNode(...) inline would re-read that
-	// mutating store up to O(n log n) times per sort, so two comparisons of the
-	// same element could legally disagree mid-sort, producing a quietly
-	// self-inconsistent order for one ranking cycle. Scoring once up front
-	// against a single now snapshot removes that inconsistency and does N
-	// mutex-guarded store lookups instead of N*logN.
 	now := time.Now()
-	// Class weights come from the phase-1 sweep (the wide, cheap one) so a
-	// handful of shortlist members never gets mistaken for the whole group's
-	// health signal. Looked up once per candidate here, in the same pass that
-	// computes score — not inside the comparator, which must stay a pure read
-	// of precomputed values (see the comment above on why scores are
-	// precomputed at all).
 	weights := detectClassWeights(members, fast)
 	classByKey := make(map[string]string, len(members))
 	for _, m := range members {
@@ -419,6 +694,7 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 		}
 		out = append(out, byKey[r.result.Key])
 	}
+	storeAutoSweepCache(cacheKey, out, diag)
 	return out, diag
 }
 

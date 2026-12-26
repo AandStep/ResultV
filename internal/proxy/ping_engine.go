@@ -138,10 +138,9 @@ const pingProbeEngineCeiling = 5 * time.Second
 
 // pingEngineMaxConcurrency caps how many throwaway probe engines run at once.
 //
-// PingRepository sweeps the list with sixteen workers (PING_CONCURRENCY), and
-// an engine costs orders of magnitude more than a socket, so the ceiling has
-// to live here rather than in Kotlin — a phone that started sixteen sing-box
-// instances at once would not be probing, it would be sabotaging itself.
+// Android phones and Smart TVs (often 1-2 GB RAM, 4 low-power ARM cores)
+// thrash CPU and time out if 8 sing-box instances boot simultaneously. Four
+// keeps Auto Cascade sweeps fast without saturating the device.
 const pingEngineMaxConcurrency = 4
 
 // pingEngineSem admits probe engines. Package-level rather than per-caller
