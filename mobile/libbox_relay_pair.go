@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -17,6 +18,8 @@ const (
 	mobileRelayConnectTimeout = 4500 * time.Millisecond
 )
 
+var mobileRelayGraceWindow = 400 * time.Millisecond
+
 type mobileRelayCacheEntry struct {
 	order            []int
 	rtts             []int64
@@ -26,9 +29,10 @@ type mobileRelayCacheEntry struct {
 }
 
 var (
-	mobileRelayCacheMu sync.Mutex
-	mobileRelayCache   = map[string]mobileRelayCacheEntry{}
-	mobileRelayPingFn  = defaultMobileRelayPing
+	mobileRelayCacheMu  sync.Mutex
+	mobileRelayCache    = map[string]mobileRelayCacheEntry{}
+	mobileRelayPingFn   = defaultMobileRelayPing
+	mobileRelayPingCtxFn = defaultMobileRelayPingContext
 )
 
 func resetMobileRelayCache() {
@@ -38,17 +42,33 @@ func resetMobileRelayCache() {
 }
 
 func defaultMobileRelayPing(ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
+	return defaultMobileRelayPingContext(context.Background(), ep, opts)
+}
+
+func defaultMobileRelayPingContext(ctx context.Context, ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
 	raw, err := json.Marshal(ep)
 	if err != nil {
 		return PingResult{Reason: "probe_error"}
 	}
-	latency, reachable, reason, checkType := proxy.PingNode(string(raw), opts, keyedWGProbeAllowed())
+	latency, reachable, reason, checkType := proxy.PingNodeContext(ctx, string(raw), opts, keyedWGProbeAllowed())
 	return PingResult{
 		Reachable: reachable,
 		LatencyMs: latency,
 		Reason:    reason,
 		CheckType: checkType,
 	}
+}
+
+func runMobileRelayPing(ctx context.Context, ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
+	// Keep backwards compatibility with unit tests that swap mobileRelayPingFn.
+	if mobileRelayPingFn != nil && !isDefaultRelayPingFn() {
+		return mobileRelayPingFn(ep, opts)
+	}
+	return mobileRelayPingCtxFn(ctx, ep, opts)
+}
+
+func isDefaultRelayPingFn() bool {
+	return fmt.Sprintf("%p", mobileRelayPingFn) == fmt.Sprintf("%p", defaultMobileRelayPing)
 }
 
 func mobileRelayCacheKey(endpoints []config.ProxyEntry) string {
@@ -74,15 +94,50 @@ func pingRelayPairMobile(endpoints []config.ProxyEntry, opts proxy.PingOptions) 
 		return PingResult{}, nil, nil
 	}
 	results := make([]PingResult, n)
-	var wg sync.WaitGroup
-	wg.Add(n)
+	for i := range results {
+		results[i] = PingResult{Reason: "timeout"}
+	}
+
+	type probeOutcome struct {
+		idx int
+		res PingResult
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ch := make(chan probeOutcome, n)
 	for i := 0; i < n; i++ {
 		go func(idx int) {
-			defer wg.Done()
-			results[idx] = mobileRelayPingFn(endpoints[idx], opts)
+			ch <- probeOutcome{idx: idx, res: runMobileRelayPing(ctx, endpoints[idx], opts)}
 		}(i)
 	}
-	wg.Wait()
+
+	received := 0
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	for received < n {
+		select {
+		case out := <-ch:
+			results[out.idx] = out.res
+			received++
+			// On connect-critical priority probes, once a healthy relay answers
+			// give slower siblings only a brief grace window instead of waiting
+			// out the full 4.5s timeout on a dead relay leg.
+			if opts.Priority && out.res.Reachable && graceTimer == nil && received < n {
+				graceTimer = time.NewTimer(mobileRelayGraceWindow)
+				graceCh = graceTimer.C
+			}
+		case <-graceCh:
+			cancel()
+			received = n
+		}
+	}
 
 	order := make([]int, n)
 	rtts := make([]int64, n)

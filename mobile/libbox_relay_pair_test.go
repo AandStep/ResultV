@@ -1,9 +1,11 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"resultproxy-wails/internal/config"
 	"resultproxy-wails/internal/proxy"
@@ -98,5 +100,69 @@ func TestMobileRelayPairPingAndResolve(t *testing.T) {
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("expected cached verified relay order with 0 extra pings, calls=%d", calls.Load())
+	}
+}
+
+func TestMobileRelayPairEarlyExitWhenOneRelayHangs(t *testing.T) {
+	origCtxFn := mobileRelayPingCtxFn
+	origGrace := mobileRelayGraceWindow
+	defer func() {
+		mobileRelayPingCtxFn = origCtxFn
+		mobileRelayGraceWindow = origGrace
+		resetMobileRelayCache()
+	}()
+	resetMobileRelayCache()
+	mobileRelayGraceWindow = 80 * time.Millisecond
+
+	pair := proxy.BuildRelayPairEntry(proxy.AutoGroup{
+		Name: "🇵🇱 Польша | Каскад Hysteria2",
+		Members: []config.ProxyEntry{
+			{Name: "PL", IP: "45.145.59.107", Port: 8443, Type: "HYSTERIA2"},
+			{Name: "PL", IP: "93.188.187.44", Port: 8443, Type: "HYSTERIA2"},
+		},
+	}, "", "", "")
+	rawPair, err := json.Marshal(pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var canceled atomic.Bool
+	mobileRelayPingCtxFn = func(ctx context.Context, ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
+		if ep.IP == "45.145.59.107" {
+			select {
+			case <-ctx.Done():
+				canceled.Store(true)
+				return PingResult{Reason: "canceled"}
+			case <-time.After(3 * time.Second):
+				return PingResult{Reason: "timeout"}
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		return PingResult{Reachable: true, LatencyMs: 140, CheckType: "cascade_https"}
+	}
+
+	start := time.Now()
+	resolvedRaw, err := ResolveAutoCandidates(string(rawPair), t.TempDir(), 5000, false)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ResolveAutoCandidates: %v", err)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("expected early exit after grace window, took %v", elapsed)
+	}
+	var resolved autoResolveResult
+	if err := json.Unmarshal([]byte(resolvedRaw), &resolved); err != nil {
+		t.Fatal(err)
+	}
+	var first config.ProxyEntry
+	if err := json.Unmarshal(resolved.Candidates[0].Entry, &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.IP != "93.188.187.44" {
+		t.Fatalf("first candidate IP = %q, want 93.188.187.44", first.IP)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if !canceled.Load() {
+		t.Fatal("expected hanging sibling relay probe context to be canceled after grace window")
 	}
 }

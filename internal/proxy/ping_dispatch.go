@@ -65,6 +65,16 @@ func isCascadeEntry(e config.ProxyEntry) bool {
 // is Kotlin's knowledge, not this package's: the keyed WireGuard handshake
 // probe attacks the live session and must not run while it is up.
 func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyMs int64, reachable bool, reason, checkType string) {
+	return PingNodeContext(context.Background(), entryJSON, opts, keyedWGAllowed)
+}
+
+// PingNodeContext behaves like PingNode while honouring ctx cancellation for
+// engine-backed cascade/HTTP probes so callers with an early-exit grace window
+// can tear down losing probes immediately.
+func PingNodeContext(ctx context.Context, entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyMs int64, reachable bool, reason, checkType string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var entry config.ProxyEntry
 	if err := json.Unmarshal([]byte(entryJSON), &entry); err != nil {
 		return 0, false, "probe_error", ""
@@ -80,9 +90,9 @@ func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyM
 
 	switch strings.TrimSpace(opts.Type) {
 	case config.PingTypeHTTPGet:
-		return pingViaNode(entry, http.MethodGet, opts.TestURL, timeout, opts.Priority)
+		return pingViaNodeContext(ctx, entry, http.MethodGet, opts.TestURL, timeout, opts.Priority)
 	case config.PingTypeHTTPHead:
-		return pingViaNode(entry, http.MethodHead, opts.TestURL, timeout, opts.Priority)
+		return pingViaNodeContext(ctx, entry, http.MethodHead, opts.TestURL, timeout, opts.Priority)
 	case config.PingTypeICMP:
 		return pingViaICMP(entry, timeout)
 	default:
@@ -92,7 +102,7 @@ func PingNode(entryJSON string, opts PingOptions, keyedWGAllowed bool) (latencyM
 		// power Smart TV never launches dozens of sing-box instances or jams
 		// pingEngineSem ahead of an Auto Cascade connect.
 		if isCascadeEntry(entry) && opts.Priority {
-			ms, ok, reason := measureCascadeNode(context.Background(), entry, timeout, true)
+			ms, ok, reason := measureCascadeNode(ctx, entry, timeout, true)
 			return ms, ok, reason, cascadeStage
 		}
 		if keyedWGAllowed && (strings.EqualFold(entry.Type, "WIREGUARD") || strings.EqualFold(entry.Type, "AMNEZIAWG")) {
@@ -131,6 +141,10 @@ func WireGuardEcho(host string, timeout time.Duration) (int64, bool) {
 
 // pingViaNode fetches the test URL through the node itself.
 func pingViaNode(entry config.ProxyEntry, method, testURL string, timeout time.Duration, priority bool) (int64, bool, string, string) {
+	return pingViaNodeContext(context.Background(), entry, method, testURL, timeout, priority)
+}
+
+func pingViaNodeContext(parent context.Context, entry config.ProxyEntry, method, testURL string, timeout time.Duration, priority bool) (int64, bool, string, string) {
 	url := strings.TrimSpace(testURL)
 	if config.ValidatePingTestURL(url) != nil {
 		// A stored URL that cannot work is the user's own setting, and saying
@@ -142,11 +156,15 @@ func pingViaNode(entry config.ProxyEntry, method, testURL string, timeout time.D
 	// лишь дождался своей очереди. Приоритетные пробы подключения не ждут
 	// фонового обхода списка.
 	if !priority {
-		pingEngineSem <- struct{}{}
-		defer func() { <-pingEngineSem }()
+		select {
+		case pingEngineSem <- struct{}{}:
+			defer func() { <-pingEngineSem }()
+		case <-parent.Done():
+			return 0, false, "canceled", pingCheckTypeFor(method)
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	// Проба Reality заодно выучивает, нужен ли узлу X25519MLKEM768, — и
 	// подключение потом берёт выученное, а не пробует заново.
