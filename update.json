@@ -1,5 +1,5 @@
 {
-  "version": "3.8.3",
+  "version": "3.8.4",
   "releaseTitle": {
     "ru": "Быстрое подключение, ускоренный Авто-каскад и sing-box 1.14.10",
     "en": "Faster connect/disconnect, quicker Auto Cascade, and sing-box 1.14.10"
@@ -29,29 +29,29 @@
   "downloadUrl": "https://result-proxy.ru/",
   "platforms": {
     "windows-amd64-portable": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.3/ResultV.exe",
-      "sha256": "8ae472b985643a8800977bd0abfeaca32e70674dc01d26a009a74fe85da8a53d",
-      "size": 66674176
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.4/ResultV.exe",
+      "sha256": "0e74251e097484cc1b973c481a8bd5deeeb0bbfd308f23d571813efcae133d5d",
+      "size": 66867200
     },
     "windows-amd64-installer": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.3/ResultV-amd64-installer.exe",
-      "sha256": "b54fb94368bc8e98f58563f2d245353da3616345e61f754431879fabc9b13b6d",
-      "size": 31183490
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.4/ResultV-amd64-installer.exe",
+      "sha256": "b0a5af01400696c387473adb0df1eb73aa7b05a5049f763d4ca6c6a5dbcf4e2d",
+      "size": 31229556
     },
     "darwin-universal": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.3/ResultV.dmg",
-      "sha256": "e21c42dff02ad4b09840dd63094a0d9c16ed39db681e904e7bda694d8e279f61",
-      "size": 67290763
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.4/ResultV.dmg",
+      "sha256": "7829ba12305cf382b01b2b3025cc9a92701d771179d7ded65e1fc6618e5d2976",
+      "size": 67398790
     },
     "linux-amd64-appimage": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.3/ResultV-3.8.3-x86_64.AppImage",
-      "sha256": "382db1456e6699273189b1de85637d044be1a93298f402f0741f8e3b29c10753",
-      "size": 28285432
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.4/ResultV-3.8.4-x86_64.AppImage",
+      "sha256": "2675b4c7bda26a2fbfb3695083793b83121eb6d20768525562bcca19acbbeb50",
+      "size": 28330488
     },
     "linux-amd64-deb": {
-      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.3/resultv_3.8.3_amd64.deb",
-      "sha256": "7de470e410864c2754b91a5ae125ae3ab5acae5aafb6627ee05f56df7684faca",
-      "size": 30069710
+      "url": "https://github.com/AandStep/ResultV/releases/download/v3.8.4/resultv_3.8.4_amd64.deb",
+      "sha256": "9b9191af5e657f6929cbd020620fc03780653e4b0b775e9ad1045a0c2b1153be",
+      "size": 30123624
     }
   }
 }
