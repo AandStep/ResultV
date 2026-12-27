@@ -1,29 +1,29 @@
 {
-  "version": "3.8.3",
+  "version": "3.8.4",
   "releaseTitle": {
-    "ru": "Меньше потребление памяти, быстрый AUTO и исправления стабильности",
-    "en": "Lower memory usage, faster AUTO selection, and stability fixes"
+    "ru": "Быстрое подключение, ускоренный Авто-каскад и sing-box 1.14.10",
+    "en": "Faster connect/disconnect, quicker Auto Cascade, and sing-box 1.14.10"
   },
   "releaseNotes": [
     {
       "type": "improve",
-      "ru": "Снижено потребление памяти и нагрузка на интерфейс: Go-рантайм ограничен по памяти и сбрасывает лишнее при сворачивании в трей и отключении, отключён GPU-рендер WebView2, а обновления трафика и логов больше не вызывают лишних перерисовок.",
-      "en": "Reduced memory usage and UI overhead: Go runtime memory is capped and trimmed when minimizing to tray or disconnecting, WebView2 GPU rendering is disabled, and traffic/log updates no longer trigger unnecessary re-renders."
+      "ru": "Значительно ускорены подключение и отключение: нативное применение и сброс DNS в Windows распараллелены по адаптерам, очистка DNS-кэша переведена на системный API, ускорены снятие kill-switch, остановка движка, DoH-резолв серверов и запуск WireGuard / AmneziaWG, а также добавлено кэширование Reality ML-KEM и TLS-пинов.",
+      "en": "Significantly faster connect and disconnect: native Windows DNS override/restore now runs in parallel per adapter, DNS cache flushing uses the native API, kill-switch teardown, engine shutdown, server DoH resolution, and WireGuard/AmneziaWG startup are faster, and Reality ML-KEM and TLS certificate pins are cached."
     },
     {
       "type": "improve",
-      "ru": "Ускорен автовыбор сервера (AUTO): рейтинг прогревается в фоне при запуске, обновлении подписки и смене сети, кэш отдаёт результат мгновенно с фоновым обновлением, а медленные и недоступные узлы больше не задерживают подключение.",
-      "en": "Faster AUTO server selection: rankings warm up in the background on startup, subscription refresh, and network changes, stale-while-revalidate caching responds immediately, and slow or unreachable nodes no longer delay connection."
+      "ru": "Ускорен подбор «Авто | Каскад» и работа двойных релеев: параллельный опрос расширен до 8 проб с приоритетом рабочих узлов, добавлен фоновый прогрев выбранной релейной пары при запуске и защита кэша релеев от неподтверждённых TCP/ICMP-пингов.",
+      "en": "Faster Auto Cascade selection and dual-relay handling: parallel probing is raised to 8 with healthy-node priority, selected relay pairs warm up at startup, and the relay cache is protected from unverified TCP/ICMP list pings."
+    },
+    {
+      "type": "improve",
+      "ru": "Обновлено ядро sing-box до версии 1.14.10 (sing-box-extended 2.7.6) вместе с компонентами sing-tun и Tailscale.",
+      "en": "Updated the sing-box core to 1.14.10 (sing-box-extended 2.7.6) along with sing-tun and Tailscale components."
     },
     {
       "type": "fix",
-      "ru": "Устранены зависания интерфейса при отключении и сворачивании/разворачивании окна Windows, а выбор файлов при импорте профилей и резервных копий переведён на нативный диалог системы.",
-      "en": "Fixed UI freezes during disconnect and Windows taskbar restore, and switched profile and backup file selection to the native OS file dialog."
-    },
-    {
-      "type": "fix",
-      "ru": "Улучшена совместимость на Linux (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): по умолчанию отключён DMA-BUF рендерер WebKitGTK и добавлена поддержка пакета libgtk-3-0t64.",
-      "en": "Improved Linux compatibility (Wayland, NVIDIA, Ubuntu 26.04 / Linux Mint 27): WebKitGTK DMA-BUF renderer is disabled by default and libgtk-3-0t64 packaging dependency is supported."
+      "ru": "Устранено кратковременное мерцание статуса кнопки при автоподключении к двойному каскаду, а Linux-сборка переведена на базовый профиль x86-64 (Ubuntu 24.04) для совместимости со старыми процессорами.",
+      "en": "Fixed brief button state flicker during startup auto-connect on dual-relay servers, and pinned the Linux build to baseline x86-64 (Ubuntu 24.04) for compatibility with older CPUs."
     }
   ],
   "downloadUrl": "https://result-proxy.ru/",

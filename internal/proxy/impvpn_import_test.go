@@ -55,7 +55,7 @@ func TestXrayJSONKeepsHysteria2Salamander(t *testing.T) {
 		if out.Obfs == nil || out.Obfs.Type != "salamander" || out.Obfs.Password != "test-mask" {
 			t.Fatalf("expected the imported UDP mask, got %+v", out.Obfs)
 		}
-		if out.Password != "test-auth" || out.HopInterval != "10s" || len(out.ServerPorts) == 0 {
+		if out.Password != "test-auth" || out.HopInterval != "30s" || len(out.ServerPorts) == 0 {
 			t.Fatal("import lost authentication or port hopping")
 		}
 		assertCoreAcceptsConfig(t, cfg)

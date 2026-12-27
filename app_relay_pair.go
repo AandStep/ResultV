@@ -37,9 +37,22 @@ const (
 var relayPairGraceWindow = 350 * time.Millisecond
 
 type relayPairCacheEntry struct {
-	order     []int
-	reachable bool
-	at        time.Time
+	order            []int
+	reachable        bool
+	verifiedEndToEnd bool
+	at               time.Time
+}
+
+func relayResultsVerifiedEndToEnd(results []proxy.PingResultDTO, opts proxy.PingOptions) bool {
+	if opts.Priority || opts.Type == config.PingTypeAuto {
+		return true
+	}
+	for _, r := range results {
+		if r.CheckType == "cascade_https" || strings.HasPrefix(r.CheckType, "http_") {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) getRelayCache(id string) (relayPairCacheEntry, bool) {
@@ -143,11 +156,15 @@ func (a *App) pingRelayPair(id string, endpoints []config.ProxyEntry, opts proxy
 	})
 
 	anyReachable := results[order[0]].Reachable
-	a.setRelayCache(id, relayPairCacheEntry{
-		order:     order,
-		reachable: anyReachable,
-		at:        time.Now(),
-	})
+	verified := relayResultsVerifiedEndToEnd(results, opts)
+	if verified {
+		a.setRelayCache(id, relayPairCacheEntry{
+			order:            order,
+			reachable:        anyReachable,
+			verifiedEndToEnd: true,
+			at:               time.Now(),
+		})
+	}
 	return results[order[0]], order
 }
 
@@ -184,10 +201,11 @@ func (a *App) warmupRelayPairAsync(proxyID string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if cached, ok := a.getRelayCache(target.ID); ok && cached.reachable && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
+		if cached, ok := a.getRelayCache(target.ID); ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
 			return
 		}
 		opts := pingOptionsFromSettings(settings)
+		opts.Type = config.PingTypeAuto
 		if opts.Timeout <= 0 || opts.Timeout > relayPairConnectTimeout {
 			opts.Timeout = relayPairConnectTimeout
 		}
@@ -212,7 +230,7 @@ func (a *App) resolveRelayPairCandidates(entry config.ProxyEntry) []config.Proxy
 	var order []int
 	tStart := time.Now()
 	fromCache := false
-	if cached, ok := a.getRelayCache(entry.ID); ok && cached.reachable && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
+	if cached, ok := a.getRelayCache(entry.ID); ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
 		order = cached.order
 		fromCache = true
 	} else if a.proxy != nil || a.relayPingOverride != nil {
@@ -222,6 +240,7 @@ func (a *App) resolveRelayPairCandidates(entry config.ProxyEntry) []config.Proxy
 		} else {
 			opts = pingOptionsFromSettings(config.AppSettings{})
 		}
+		opts.Type = config.PingTypeAuto
 		if opts.Timeout <= 0 || opts.Timeout > relayPairConnectTimeout {
 			opts.Timeout = relayPairConnectTimeout
 		}
