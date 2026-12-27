@@ -268,9 +268,9 @@ var (
 	autoPhase2GraceWindow        = 500 * time.Millisecond
 	autoPhase2HardTimeout        = 2200 * time.Millisecond
 	autoCascadePhase1MinOK       = 2
-	autoCascadePhase1GraceWindow = 450 * time.Millisecond
-	autoCascadePhase1SoftTimeout = 4000 * time.Millisecond
-	autoCascadePhase1HardTimeout = 8000 * time.Millisecond
+	autoCascadePhase1GraceWindow = 400 * time.Millisecond
+	autoCascadePhase1SoftTimeout = 3000 * time.Millisecond
+	autoCascadePhase1HardTimeout = 6000 * time.Millisecond
 )
 
 type autoSweepCacheEntry struct {

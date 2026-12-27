@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Rebuild the gomobile AAR for the ResultV Android app.
+    Rebuild libbox-full.aar for the Full distribution of ResultV Android.
 
 .DESCRIPTION
     Invokes `gomobile bind` with the correct tags and output path.
@@ -8,9 +8,7 @@
     paths relative to its own location.
 
 .PARAMETER WithNaive
-    Include the `with_naive_outbound` build tag. Currently blocked by
-    NDK 27.x ld.lld incompatibility with sagernet's precompiled
-    libcronet.a — see Known Issues in android-migration-plan.md.
+    Include the `with_naive_outbound` build tag. Requires NDK 28+.
 
 .EXAMPLE
     .\scripts\build-android-aar.ps1
@@ -25,7 +23,7 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
-$Output = Join-Path $RepoRoot "android\libs\libbox.aar"
+$Output = Join-Path $RepoRoot "android\libs\libbox-full.aar"
 $OutputDir = Split-Path -Parent $Output
 if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null }
 
@@ -36,6 +34,14 @@ $Tags = (Get-Content (Join-Path $RepoRoot "scripts\android-build-tags.txt") -Raw
 
 if ($WithNaive) {
     $Tags += ",with_naive_outbound"
+}
+
+# Match build-android-aar.sh for page alignment and encrypted imports.
+$LinkFlags = "-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384"
+if ($env:SUBSCRIPTION_ENCRYPT_KEY) {
+    $LinkFlags += " -X resultproxy-wails/internal/proxy.subscriptionEncryptKey=$env:SUBSCRIPTION_ENCRYPT_KEY"
+} else {
+    Write-Warning "SUBSCRIPTION_ENCRYPT_KEY is unset. Encrypted subscription imports will be unavailable."
 }
 
 Write-Host "Building AAR with tags: $Tags"
@@ -49,7 +55,7 @@ try {
         "bind",
         "-target=android",
         "-androidapi=26",
-        "-ldflags=-checklinkname=0",
+        "-ldflags=$LinkFlags",
         "-o",
         $Output,
         "./mobile",

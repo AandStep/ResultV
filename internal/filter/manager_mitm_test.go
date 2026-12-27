@@ -207,3 +207,51 @@ func TestManager_StartMITM_DegradesWhenScriptletIndexBuildFails(t *testing.T) {
 	}
 	m.StopMITM()
 }
+
+func TestManager_PrewarmAndStartMITM_ReuseMITMConfig(t *testing.T) {
+	list := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(strings.Repeat("! test list\n", 50)))
+	}))
+	defer list.Close()
+
+	orig := DefaultSources
+	DefaultSources = []ListSource{{ID: 1, Name: "adguard-base", URLs: []string{list.URL}}}
+	defer func() { DefaultSources = orig }()
+
+	dir, err := os.MkdirTemp("", "mitm-config-cache-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	m := NewManager(dir)
+	m.SetCASeed("cache-test-seed")
+	if err := m.Update(context.Background(), nil); err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if err := m.Prewarm(); err != nil {
+		t.Fatalf("Prewarm failed: %v", err)
+	}
+	m.mitmConfigMu.Lock()
+	cfgAfterPrewarm := m.cachedMITMConfig
+	m.mitmConfigMu.Unlock()
+	if cfgAfterPrewarm == nil {
+		t.Fatal("expected Prewarm to populate cachedMITMConfig")
+	}
+
+	if err := m.StartMITM(0, nil); err != nil {
+		t.Fatalf("first StartMITM failed: %v", err)
+	}
+	m.StopMITM()
+	if err := m.StartMITM(0, nil); err != nil {
+		t.Fatalf("second StartMITM failed: %v", err)
+	}
+	m.StopMITM()
+
+	m.mitmConfigMu.Lock()
+	cfgAfterRestart := m.cachedMITMConfig
+	m.mitmConfigMu.Unlock()
+	if cfgAfterRestart != cfgAfterPrewarm {
+		t.Fatal("expected StartMITM restarts to reuse cachedMITMConfig without regenerating RSA key")
+	}
+}

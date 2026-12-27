@@ -166,3 +166,78 @@ func TestMobileRelayPairEarlyExitWhenOneRelayHangs(t *testing.T) {
 		t.Fatal("expected hanging sibling relay probe context to be canceled after grace window")
 	}
 }
+
+func TestMobileRelayPairDeduplicatesConcurrentResolves(t *testing.T) {
+	origCtxFn := mobileRelayPingCtxFn
+	defer func() {
+		mobileRelayPingCtxFn = origCtxFn
+		resetMobileRelayCache()
+	}()
+	resetMobileRelayCache()
+
+	pair := proxy.BuildRelayPairEntry(proxy.AutoGroup{
+		Name: "🇩🇪 Германия | Каскад XHTTP",
+		Members: []config.ProxyEntry{
+			{Name: "DE", IP: "45.145.59.107", Port: 9443, Type: "VLESS"},
+			{Name: "DE", IP: "93.188.187.44", Port: 9443, Type: "VLESS"},
+		},
+	}, "", "", "")
+	rawPair, err := json.Marshal(pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	mobileRelayPingCtxFn = func(ctx context.Context, ep config.ProxyEntry, opts proxy.PingOptions) PingResult {
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		if ep.IP == "93.188.187.44" {
+			return PingResult{Reachable: true, LatencyMs: 95, CheckType: "cascade_https"}
+		}
+		return PingResult{Reachable: true, LatencyMs: 180, CheckType: "cascade_https"}
+	}
+
+	dir := t.TempDir()
+	resCh := make(chan string, 2)
+	errCh := make(chan error, 2)
+	go func() {
+		raw, err := ResolveAutoCandidates(string(rawPair), dir, 5000, false)
+		resCh <- raw
+		errCh <- err
+	}()
+	<-started
+	go func() {
+		raw, err := ResolveAutoCandidates(string(rawPair), dir, 5000, false)
+		resCh <- raw
+		errCh <- err
+	}()
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent ResolveAutoCandidates[%d]: %v", i, err)
+		}
+		raw := <-resCh
+		var resolved autoResolveResult
+		if err := json.Unmarshal([]byte(raw), &resolved); err != nil {
+			t.Fatal(err)
+		}
+		var first config.ProxyEntry
+		if err := json.Unmarshal(resolved.Candidates[0].Entry, &first); err != nil {
+			t.Fatal(err)
+		}
+		if first.IP != "93.188.187.44" {
+			t.Fatalf("caller[%d] first IP = %q, want 93.188.187.44", i, first.IP)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 total relay probes shared across both callers, got %d", calls.Load())
+	}
+}

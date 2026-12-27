@@ -1,6 +1,11 @@
 package com.resultv.android.vpn
 
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import mobile.Mobile
 import org.json.JSONObject
 
@@ -48,6 +53,12 @@ object AutoSelection {
     private var ranked: List<Candidate> = emptyList()
     private var index: Int = 0
 
+    // Process-scoped coroutine for background warmup so a reload's Service
+    // onDestroy never cancels an in-flight AUTO/dual-relay probe that the
+    // restarted Service is about to join via Go's singleflight cache.
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var warmupJob: Job? = null
+
     /** The member to connect through, or null when nothing has been resolved. */
     @Synchronized
     fun current(): Candidate? = ranked.getOrNull(index)
@@ -86,6 +97,7 @@ object AutoSelection {
      */
     fun resolve(profile: Profile, dataDir: String, timeoutMs: Int = 10_000): Candidate? {
         if (!profile.supportsFailover || profile.entryJson.isBlank()) return null
+        val t0 = System.currentTimeMillis()
         val raw = try {
             // BoxModule.isRunning, not VpnState — VpnState.set(Connecting) fires
             // before this coroutine starts (ResultVpnService.kt), so the
@@ -97,16 +109,47 @@ object AutoSelection {
             // over by a second handshake for the same peer.
             Mobile.resolveAutoCandidates(profile.entryJson, dataDir, timeoutMs.toLong(), BoxModule.isRunning)
         } catch (t: Throwable) {
-            Log.w(TAG, "resolve failed for ${profile.name}: ${t.message}")
+            Log.w(TAG, "resolve failed for ${profile.name} (${System.currentTimeMillis() - t0}ms): ${t.message}")
             return null
         }
         val list = parseCandidates(raw)
+        Log.i(TAG, "resolve ${profile.name}: ${System.currentTimeMillis() - t0}ms (candidates=${list.size})")
         synchronized(this) {
             profileId = profile.id
             profileEntryJson = profile.entryJson
             ranked = list
             index = 0
             return current()
+        }
+    }
+
+    /**
+     * Warm Go's AUTO / dual-relay probe cache for [profile] in the background
+     * without mutating the currently active session's [ranked] list. Subsequent
+     * [resolve] calls hit the warm cache in ~1ms or join the in-flight probe
+     * via Go singleflight.
+     */
+    fun warmup(profile: Profile, dataDir: String, timeoutMs: Int = 10_000) {
+        if (!profile.supportsFailover || profile.entryJson.isBlank()) return
+        val t0 = System.currentTimeMillis()
+        try {
+            Mobile.initAutoStats(dataDir)
+            Mobile.resolveAutoCandidates(profile.entryJson, dataDir, timeoutMs.toLong(), BoxModule.isRunning)
+            Log.i(TAG, "warmup ${profile.name}: ${System.currentTimeMillis() - t0}ms")
+        } catch (t: Throwable) {
+            Log.w(TAG, "warmup failed for ${profile.name}: ${t.message}")
+        }
+    }
+
+    /**
+     * Fire-and-forget wrapper around [warmup] on a process-scoped IO dispatcher.
+     * Cancels any superseded warmup job when the user selects another profile.
+     */
+    fun warmupAsync(profile: Profile, dataDir: String, timeoutMs: Int = 10_000) {
+        if (!profile.supportsFailover || profile.entryJson.isBlank()) return
+        warmupJob?.cancel()
+        warmupJob = warmupScope.launch {
+            warmup(profile, dataDir, timeoutMs)
         }
     }
 

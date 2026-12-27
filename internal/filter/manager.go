@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/AdguardTeam/golibs/log"
+	gomitm "github.com/AdguardTeam/gomitmproxy/mitm"
 	"github.com/AdguardTeam/urlfilter"
 	"github.com/AdguardTeam/urlfilter/rules"
 	"golang.org/x/sync/errgroup"
@@ -74,6 +75,14 @@ type Manager struct {
 	cosmeticIndexMu  sync.Mutex
 	cosmeticIndex    *filterproxy.CosmeticIndex
 	cosmeticIndexKey string
+
+	// Cached root CA and gomitmproxy MITM config (which owns the generated
+	// 2048-bit RSA leaf key and signed-cert cache). Generating that RSA key on
+	// every connect cost 80-340ms on mobile ARM CPUs.
+	mitmConfigMu     sync.Mutex
+	cachedRoot       *ca.Root
+	cachedMITMConfig *gomitm.Config
+	cachedRootSeed   string
 
 	networkBlocked  atomic.Uint64
 	cosmeticBlocked atomic.Uint64
@@ -296,10 +305,9 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 	// reproducible CA (empty seed here would write a random CA to disk, which
 	// every later EnsureRoot then reloads — defeating reinstall reproduction).
 	m.mu.RLock()
-	seed := m.caSeed
 	retryOnError := m.retryOnError
 	m.mu.RUnlock()
-	root, err := ca.EnsureRoot(m.FilterDir(), seed)
+	root, mitmConfig, err := m.ensureMITMConfig()
 	if err != nil {
 		return err
 	}
@@ -314,6 +322,7 @@ func (m *Manager) StartMITM(listenPort int, upstreamDial func(network, addr stri
 		ListenPort:     listenPort,
 		RootCert:       root.Certificate,
 		RootKey:        root.PrivateKey,
+		MITMConfig:     mitmConfig,
 		FilterPaths:    paths,
 		Engine:         engine,
 		ScriptletIndex: scriptletIndex,
@@ -387,16 +396,62 @@ func (m *Manager) ensureIndices(paths map[rules.ListID]string) (
 	return engine, scriptletIndex, cosmeticIndex, nil
 }
 
-// Prewarm builds and caches the urlfilter engine and cosmetic/scriptlet indices
-// in the background so the first StartMITM call after app launch binds the local
-// proxy in milliseconds instead of parsing ~19MB of text lists on the connect path.
+// ensureMITMConfig returns the cached root CA and gomitmproxy MITM config
+// (leaf RSA key + cert cache), loading/generating them once per CA seed so
+// StartMITM doesn't spend 80-340ms regenerating a 2048-bit RSA key on every
+// reconnect.
+func (m *Manager) ensureMITMConfig() (*ca.Root, *gomitm.Config, error) {
+	m.mu.RLock()
+	seed := m.caSeed
+	m.mu.RUnlock()
+
+	m.mitmConfigMu.Lock()
+	defer m.mitmConfigMu.Unlock()
+	if m.cachedRoot != nil && m.cachedMITMConfig != nil && m.cachedRootSeed == seed {
+		return m.cachedRoot, m.cachedMITMConfig, nil
+	}
+	root, err := ca.EnsureRoot(m.FilterDir(), seed)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := mitm.NewMITMConfig(root.Certificate, root.PrivateKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.cachedRoot = root
+	m.cachedMITMConfig = cfg
+	m.cachedRootSeed = seed
+	return root, cfg, nil
+}
+
+// Prewarm builds and caches the urlfilter engine, cosmetic/scriptlet indices,
+// and MITM leaf RSA config in the background so the first StartMITM call after
+// app launch binds the local proxy in a few milliseconds instead of parsing
+// ~19MB of text lists or generating a 2048-bit RSA key on the connect path.
 func (m *Manager) Prewarm() error {
 	paths, err := m.mitmFilterPaths()
 	if err != nil {
 		return err
 	}
-	_, _, _, err = m.ensureIndices(paths)
-	return err
+	var (
+		idxErr  error
+		mitmErr error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, _, idxErr = m.ensureIndices(paths)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _, mitmErr = m.ensureMITMConfig()
+	}()
+	wg.Wait()
+	if idxErr != nil {
+		return idxErr
+	}
+	return mitmErr
 }
 
 // IsEngineWarm reports whether the engine and auxiliary indices are already cached
@@ -526,8 +581,16 @@ func (m *Manager) IsMITMRunning() bool {
 // created deterministically rather than randomly.
 func (m *Manager) SetCASeed(seed string) {
 	m.mu.Lock()
+	changed := m.caSeed != seed
 	m.caSeed = seed
 	m.mu.Unlock()
+	if changed {
+		m.mitmConfigMu.Lock()
+		m.cachedRoot = nil
+		m.cachedMITMConfig = nil
+		m.cachedRootSeed = ""
+		m.mitmConfigMu.Unlock()
+	}
 }
 
 // SetRetryOnError installs the optional upstream retry predicate forwarded to

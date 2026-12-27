@@ -21,7 +21,7 @@
 #   - JDK 17+ (JAVA_HOME, or Android Studio's bundled JBR on macOS)
 #   - gomobile init (run once per machine)
 #
-# Output: android/libs/libbox.aar
+# Output: android/libs/libbox-full.aar or android/libs/libbox-play.aar
 
 set -euo pipefail
 

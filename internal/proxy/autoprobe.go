@@ -52,10 +52,10 @@ const autoProbeTLSTimeout = 1800 * time.Millisecond
 
 // cascadeAutoProbeTimeout bounds one cascade HTTPS measurement during an AUTO
 // sweep. On phones and Smart TVs, spinning up a temporary sing-box instance
-// plus a two-hop HTTPS round-trip takes longer than on desktop; 4s avoids
-// false timeouts on low-power TV CPUs while softTimeout/minOK still finish
-// fast once healthy cascades answer.
-var cascadeAutoProbeTimeout = 4000 * time.Millisecond
+// plus a two-hop HTTPS round-trip takes longer than on desktop; 3s avoids
+// false timeouts on mobile CPUs while softTimeout/minOK still finish fast
+// once healthy cascades answer.
+var cascadeAutoProbeTimeout = 3000 * time.Millisecond
 
 type AutoProbeDepth int
 

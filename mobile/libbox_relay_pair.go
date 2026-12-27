@@ -15,10 +15,10 @@ import (
 
 const (
 	mobileRelayCacheTTL       = 3 * time.Minute
-	mobileRelayConnectTimeout = 4500 * time.Millisecond
+	mobileRelayConnectTimeout = 3000 * time.Millisecond
 )
 
-var mobileRelayGraceWindow = 400 * time.Millisecond
+var mobileRelayGraceWindow = 350 * time.Millisecond
 
 type mobileRelayCacheEntry struct {
 	order            []int
@@ -28,10 +28,17 @@ type mobileRelayCacheEntry struct {
 	at               time.Time
 }
 
+type mobileRelayFlight struct {
+	done  chan struct{}
+	order []int
+	rtts  []int64
+}
+
 var (
-	mobileRelayCacheMu  sync.Mutex
-	mobileRelayCache    = map[string]mobileRelayCacheEntry{}
-	mobileRelayPingFn   = defaultMobileRelayPing
+	mobileRelayCacheMu   sync.Mutex
+	mobileRelayCache     = map[string]mobileRelayCacheEntry{}
+	mobileRelayInflight  = map[string]*mobileRelayFlight{}
+	mobileRelayPingFn    = defaultMobileRelayPing
 	mobileRelayPingCtxFn = defaultMobileRelayPingContext
 )
 
@@ -194,27 +201,44 @@ func resolveRelayPairCandidatesMobile(entry config.ProxyEntry, timeoutMs int) (s
 	key := mobileRelayCacheKey(endpoints)
 	mobileRelayCacheMu.Lock()
 	cached, ok := mobileRelayCache[key]
+	if ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < mobileRelayCacheTTL {
+		order := append([]int(nil), cached.order...)
+		rtts := append([]int64(nil), cached.rtts...)
+		mobileRelayCacheMu.Unlock()
+		return marshalRelayPairCandidates(endpoints, order, rtts)
+	}
+	if flight, running := mobileRelayInflight[key]; running {
+		mobileRelayCacheMu.Unlock()
+		<-flight.done
+		return marshalRelayPairCandidates(endpoints, append([]int(nil), flight.order...), append([]int64(nil), flight.rtts...))
+	}
+	flight := &mobileRelayFlight{done: make(chan struct{})}
+	mobileRelayInflight[key] = flight
 	mobileRelayCacheMu.Unlock()
 
-	var order []int
-	var rtts []int64
-	if ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < mobileRelayCacheTTL {
-		order = cached.order
-		rtts = cached.rtts
-	} else {
-		timeout := mobileRelayConnectTimeout
-		if timeoutMs > 0 && time.Duration(timeoutMs)*time.Millisecond < timeout {
-			timeout = time.Duration(timeoutMs) * time.Millisecond
-		}
-		opts := proxy.PingOptions{
-			Type:     config.PingTypeAuto,
-			TestURL:  config.DefaultPingTestURL,
-			Timeout:  timeout,
-			Priority: true,
-		}
-		_, order, rtts = pingRelayPairMobile(endpoints, opts)
+	timeout := mobileRelayConnectTimeout
+	if timeoutMs > 0 && time.Duration(timeoutMs)*time.Millisecond < timeout {
+		timeout = time.Duration(timeoutMs) * time.Millisecond
 	}
+	opts := proxy.PingOptions{
+		Type:     config.PingTypeAuto,
+		TestURL:  config.DefaultPingTestURL,
+		Timeout:  timeout,
+		Priority: true,
+	}
+	_, order, rtts := pingRelayPairMobile(endpoints, opts)
 
+	flight.order = append([]int(nil), order...)
+	flight.rtts = append([]int64(nil), rtts...)
+	mobileRelayCacheMu.Lock()
+	delete(mobileRelayInflight, key)
+	mobileRelayCacheMu.Unlock()
+	close(flight.done)
+
+	return marshalRelayPairCandidates(endpoints, order, rtts)
+}
+
+func marshalRelayPairCandidates(endpoints []config.ProxyEntry, order []int, rtts []int64) (string, error) {
 	if len(order) != len(endpoints) {
 		order = make([]int, len(endpoints))
 		rtts = make([]int64, len(endpoints))

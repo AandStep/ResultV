@@ -138,10 +138,9 @@ const pingProbeEngineCeiling = 5 * time.Second
 
 // pingEngineMaxConcurrency caps how many throwaway probe engines run at once.
 //
-// Android phones and Smart TVs (often 1-2 GB RAM, 4 low-power ARM cores)
-// thrash CPU and time out if 8 sing-box instances boot simultaneously. Four
-// keeps Auto Cascade sweeps fast without saturating the device.
-const pingEngineMaxConcurrency = 4
+// Six lets a typical Auto Cascade group cover its healthy wave in a single
+// pass without saturating low-RAM phones or Smart TVs the way desktop's 8 can.
+const pingEngineMaxConcurrency = 6
 
 // pingEngineSem admits probe engines. Package-level rather than per-caller
 // because the cost it protects — memory and sockets — is the process's. Taken

@@ -113,6 +113,9 @@ import com.resultv.android.update.isSafeBrowserUrl
 import android.widget.Toast
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.resultv.android.vpn.ACTION_START
@@ -130,6 +133,7 @@ import com.resultv.android.vpn.ResultVpnService
 import com.resultv.android.vpn.VpnState
 import com.resultv.android.vpn.VpnStatus
 import com.resultv.android.vpn.TelegramConnectViewModel
+import com.resultv.android.vpn.connectionRevision
 
 private const val TAG = "ResultV/UI"
 
@@ -236,20 +240,25 @@ class MainActivity : ComponentActivity() {
         // arms based on SettingsRepository.subscriptionAutoUpdate / interval.
         com.resultv.android.vpn.SubscriptionRefresher.start(lifecycleScope, applicationContext)
         AppUpdater.init(applicationContext)
-        // Warm up the selected AUTO or dual-relay profile in the background so
-        // pressing Connect hits the warm Go cache immediately instead of waiting
-        // for a cold sweep (deduplicated with connect via autoSweepInflight).
-        val activeAtLaunch = ProfileRepository.state.value.active
-        if (activeAtLaunch != null && activeAtLaunch.supportsFailover &&
-            VpnState.status.value is VpnStatus.Idle
-        ) {
-            val dataDirPath = filesDir.absolutePath
-            lifecycleScope.launch(Dispatchers.IO) {
-                runCatching {
-                    mobile.Mobile.initAutoStats(dataDirPath)
-                    com.resultv.android.vpn.AutoSelection.resolve(activeAtLaunch, dataDirPath, timeoutMs = 10_000)
+        // Warm up the selected AUTO or dual-relay profile both at launch and
+        // whenever the user picks another failover-capable server in the list,
+        // so pressing Connect (or switching while connected) hits the warm Go
+        // cache immediately instead of blocking on a cold sweep (deduplicated
+        // via Go's autoSweepInflight / mobileRelayInflight).
+        val dataDirPath = filesDir.absolutePath
+        lifecycleScope.launch {
+            ProfileRepository.state
+                .map { it.active }
+                .distinctUntilChangedBy { it?.connectionRevision() }
+                .collectLatest { active ->
+                    if (active != null && active.supportsFailover) {
+                        com.resultv.android.vpn.AutoSelection.warmupAsync(
+                            active,
+                            dataDirPath,
+                            timeoutMs = 10_000,
+                        )
+                    }
                 }
-            }
         }
 
 

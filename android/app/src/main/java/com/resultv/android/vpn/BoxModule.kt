@@ -48,11 +48,15 @@ const val BROWSER_ADBLOCK_PORT = 8130
  */
 object BoxModule {
     private var setupDone = false
-    private var commandServer: CommandServer? = null
+    @Volatile private var commandServer: CommandServer? = null
     private val exitChecks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Lock-free read via @Volatile commandServer: callers on the connect path
+    // (AutoSelection.resolve) must not stall for 250-400ms waiting on
+    // BoxModule.stop()'s synchronized closeService() just to check whether an
+    // engine is up.
     val isRunning: Boolean
-        @Synchronized get() = commandServer != null
+        get() = commandServer != null
 
     /**
      * Set by ResultVpnService BEFORE calling BoxModule.start(), only when

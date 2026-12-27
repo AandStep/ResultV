@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/AdguardTeam/gomitmproxy"
-	"github.com/AdguardTeam/gomitmproxy/mitm"
+	gomitm "github.com/AdguardTeam/gomitmproxy/mitm"
 	"github.com/AdguardTeam/urlfilter"
 	"github.com/AdguardTeam/urlfilter/rules"
 	filterproxy "resultproxy-wails/internal/filter/mitm/vendoredproxy"
@@ -26,6 +26,11 @@ type Config struct {
 	ListenPort  int
 	RootCert    *x509.Certificate
 	RootKey     *rsa.PrivateKey
+	// MITMConfig, when non-nil, is reused verbatim instead of calling
+	// gomitmproxy/mitm.NewConfig on every StartMITM (which generates a fresh
+	// 2048-bit RSA leaf key — 80-340ms on mobile ARM CPUs — and discards the
+	// generated leaf-certificate cache).
+	MITMConfig  *gomitm.Config
 	FilterPaths map[rules.ListID]string
 	OnBlocked   func(cosmetic bool)
 	// Engine, when non-nil, is reused instead of rebuilding from FilterPaths.
@@ -86,19 +91,33 @@ type Server struct {
 // while the VPN is up. The caller aims UpstreamDial at the engine's loopback
 // SOCKS inbound so filtered browser traffic re-enters the tunnel. When nil
 // (desktop), gomitmproxy's default direct dialer is used.
-func NewServer(cfg Config) (*Server, error) {
-	if cfg.RootCert == nil || cfg.RootKey == nil {
+// NewMITMConfig builds (and lets the caller cache) the gomitmproxy MITM config
+// including its shared leaf RSA key and certificate cache.
+func NewMITMConfig(rootCert *x509.Certificate, rootKey *rsa.PrivateKey) (*gomitm.Config, error) {
+	if rootCert == nil || rootKey == nil {
 		return nil, fmt.Errorf("root CA required")
 	}
-	if len(cfg.FilterPaths) == 0 {
-		return nil, fmt.Errorf("filter paths required")
-	}
-	mitmConfig, err := mitm.NewConfig(cfg.RootCert, cfg.RootKey, nil)
+	mitmConfig, err := gomitm.NewConfig(rootCert, rootKey, nil)
 	if err != nil {
 		return nil, err
 	}
 	mitmConfig.SetValidity(7 * 24 * time.Hour)
 	mitmConfig.SetOrganization("ResultV")
+	return mitmConfig, nil
+}
+
+func NewServer(cfg Config) (*Server, error) {
+	if len(cfg.FilterPaths) == 0 {
+		return nil, fmt.Errorf("filter paths required")
+	}
+	mitmConfig := cfg.MITMConfig
+	if mitmConfig == nil {
+		var err error
+		mitmConfig, err = NewMITMConfig(cfg.RootCert, cfg.RootKey)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: cfg.ListenPort}
 

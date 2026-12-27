@@ -153,6 +153,7 @@ class ResultVpnService : VpnService() {
                     AppLog.info(getString(R.string.log_connecting, serverName))
                 }
                 val connectedMsg = getString(R.string.log_connected)
+                val connectStartedAt = System.currentTimeMillis()
                 scope.launch {
                     // Connect NEVER waits on a list DOWNLOAD. The Smart
                     // rule-set is already on disk (bundled seed on a fresh
@@ -182,13 +183,23 @@ class ResultVpnService : VpnService() {
                     val active = ProfileRepository.state.value.active
                     val config = active?.let(::buildConfigFromActiveProfile)
                     coroutineContext.ensureActive()
-                    Log.i(TAG, "connect timing: buildConfig=${System.currentTimeMillis() - tCfg}ms, size=${config?.length ?: 0}")
+                    val buildConfigMs = System.currentTimeMillis() - tCfg
+                    Log.i(TAG, "connect timing: buildConfig=${buildConfigMs}ms, size=${config?.length ?: 0}")
                     if (active == null) {
                         Log.e(TAG, "no active profile — stopping")
                         withContext(Dispatchers.Main) { stopSelf() }
                         return@launch
                     }
-                    worker.execute { startWithConfig(config, active, isReload, connectedMsg, listsReady) }
+                    worker.execute {
+                        startWithConfig(
+                            config = config,
+                            active = active,
+                            isReload = isReload,
+                            connectedMsg = connectedMsg,
+                            listsReady = listsReady,
+                            connectStartedAt = connectStartedAt,
+                        )
+                    }
                 }
                 return START_STICKY
             }
@@ -309,6 +320,7 @@ class ResultVpnService : VpnService() {
         isReload: Boolean,
         connectedMsg: String,
         listsReady: Boolean,
+        connectStartedAt: Long = System.currentTimeMillis(),
     ) {
         if (VpnState.status.value !is VpnStatus.Connecting) return
         val t0 = System.currentTimeMillis()
@@ -318,12 +330,16 @@ class ResultVpnService : VpnService() {
             // Если CA уже доверен и фильтры прогреты, поднимаем MITM-прокси
             // до старта движка (~5 мс) — тогда openTun() сразу выставит
             // setHttpProxy и не придётся перезагружать sing-box второй раз.
+            val tMitm = System.currentTimeMillis()
             preAttachedBrowserAdBlock = browserAdBlock.tryStartPreConnect()
+            val mitmMs = System.currentTimeMillis() - tMitm
             // Реле адаптивного Smart поднимается ДО движка: конфиг уже
             // содержит аутбаунд, который в него смотрит, и первый же
             // незнакомый хост пошёл бы в никуда.
             startAdaptiveSmartIfEnabled()
+            val tBox = System.currentTimeMillis()
             BoxModule.start(this@ResultVpnService, config)
+            val boxMs = System.currentTimeMillis() - tBox
             if (ProfileRepository.state.value.active == null) {
                 Handler(Looper.getMainLooper()).post { disconnectSession() }
                 return
@@ -332,14 +348,19 @@ class ResultVpnService : VpnService() {
             // Real end-to-end success — the strongest signal the node ranking
             // gets, and the one that outweighs any amount of probe latency.
             AutoSelection.recordOutcome(ok = true)
-            Log.i(TAG, "connect timing: BoxModule.start=${connectedAt - t0}ms (preAttachedAdBlock=$preAttachedBrowserAdBlock)")
+            val totalMs = connectedAt - connectStartedAt
+            Log.i(
+                TAG,
+                "connect timing: total=${totalMs}ms, worker=${connectedAt - t0}ms " +
+                    "(mitm=${mitmMs}ms, BoxModule.start=${boxMs}ms, preAttachedAdBlock=$preAttachedBrowserAdBlock)",
+            )
             val connected = VpnStatus.Connected(connectedAt)
             VpnState.set(connected)
             if (!isReload) {
                 AppLog.success(connectedMsg)
                 AppLog.info(
                     R.string.log_connect_timing,
-                    connectedAt - t0,
+                    totalMs,
                     source = AppLog.resolve(R.string.log_source_proxy),
                 )
             }
@@ -377,7 +398,7 @@ class ResultVpnService : VpnService() {
                 AppLog.warning(getString(R.string.log_auto_failover, next.name))
                 worker.execute {
                     val retry = BuildOptionsBuilder.buildConfigFromEntry(next.entryJson, filesDir.absolutePath)
-                    startWithConfig(retry, active, isReload, connectedMsg, listsReady)
+                    startWithConfig(retry, active, isReload, connectedMsg, listsReady, connectStartedAt)
                 }
                 return
             }
@@ -628,7 +649,11 @@ class ResultVpnService : VpnService() {
                 .distinctUntilChanged()
                 .withIndex()
                 .filter { it.index > 0 || it.value.first != startedRevision }
-                .debounce(300)
+                // Server switch should feel snappy (50ms coalesces accidental
+                // double-taps without adding 300ms); keep 300ms for rule edits.
+                .debounce { emitted ->
+                    if (emitted.value.first != startedRevision) 50L else 300L
+                }
                 .onEach { triggerReload() }
                 .launchIn(this)
         }
@@ -753,6 +778,15 @@ class ResultVpnService : VpnService() {
         VpnState.set(VpnStatus.Connecting)
         renotify(buildNotification(VpnStatus.Connecting))
 
+        // Start warming the newly selected AUTO / dual-relay profile right now
+        // on the process-scoped warmupScope so its probes overlap with
+        // BoxModule.stop() and Android's VPN teardown delay instead of running
+        // cold after the fresh service starts.
+        val nextActive = ProfileRepository.state.value.active
+        if (nextActive != null && nextActive.supportsFailover && AutoSelection.currentFor(nextActive) == null) {
+            AutoSelection.warmupAsync(nextActive, filesDir.absolutePath)
+        }
+
         val ctx = applicationContext
         // No config extra: the fresh service rebuilds it from the same persisted
         // state. Passing it here would hit the same Binder size limit as the
@@ -774,10 +808,11 @@ class ResultVpnService : VpnService() {
             Log.i(TAG, "triggerReload: BoxModule.stop took ${System.currentTimeMillis() - t0}ms")
 
             // Schedule the fresh start on the main looper so it survives
-            // this service instance's onDestroy. 1500ms past the stop gives
-            // Android time to fully tear down the VPN NetworkAgent. Cancelled
-            // automatically if the user stops or triggers another reload first.
-            schedulePendingReload(1500) {
+            // this service instance's onDestroy. ConnectivityService broadcasts
+            // VPN DISCONNECTED ~180ms after closeTun (already while BoxModule.stop
+            // drains for ~300-400ms), so 600ms past stop gives Android ~900-1000ms
+            // total to tear down the old NetworkAgent without adding 1.5s of dead wait.
+            schedulePendingReload(600) {
                 Log.i(TAG, "triggerReload: dispatching ACTION_START to fresh service")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     ctx.startForegroundService(restartIntent)
