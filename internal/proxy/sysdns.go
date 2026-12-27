@@ -36,17 +36,20 @@ var ErrDNSRequiresAdmin = errors.New("system dns: administrator privileges requi
 // iphlpapi call and a PowerShell fallback that costs 300-700 ms per
 // invocation. Without the breakdown we cannot tell which one we are paying for.
 type dnsPhaseTimings struct {
-	mu       sync.Mutex
-	list     time.Duration
-	listPS   bool
-	snapshot time.Duration
-	set      time.Duration
-	adapters int
-	setNetsh int
-	setPS    int
-	tun      time.Duration
-	tunPath  dnsPath
-	touched  bool
+	mu           sync.Mutex
+	list         time.Duration
+	listPS       bool
+	snapshot     time.Duration
+	set          time.Duration
+	adapters     int
+	setNetsh     int
+	setPS        int
+	tun          time.Duration
+	tunPath      dnsPath
+	touched      bool
+	restoreCount int
+	restoreNetsh int
+	restorePS    int
 }
 
 func (t *dnsPhaseTimings) recordList(d time.Duration, usedPowerShell bool) {
@@ -84,6 +87,40 @@ func (t *dnsPhaseTimings) recordTun(d time.Duration, path dnsPath) {
 	t.tun = d
 	t.tunPath = path
 	t.touched = true
+}
+
+func (t *dnsPhaseTimings) recordRestore(path dnsPath) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.restoreCount++
+	switch path {
+	case dnsPathNetsh:
+		t.restoreNetsh++
+	case dnsPathPowerShell:
+		t.restorePS++
+	}
+}
+
+func (t *dnsPhaseTimings) resetRestore() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.restoreCount, t.restoreNetsh, t.restorePS = 0, 0, 0
+}
+
+func (t *dnsPhaseTimings) takeRestore() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.restoreCount == 0 {
+		return ""
+	}
+	var out string
+	if t.restoreNetsh == 0 && t.restorePS == 0 {
+		out = "native"
+	} else {
+		out = fmt.Sprintf("adapters=%d netsh=%d ps=%d", t.restoreCount, t.restoreNetsh, t.restorePS)
+	}
+	t.restoreCount, t.restoreNetsh, t.restorePS = 0, 0, 0
+	return out
 }
 
 func (t *dnsPhaseTimings) reset() {
@@ -149,6 +186,10 @@ func (p dnsPath) String() string {
 // silent elsewhere.
 type dnsTimingSource interface {
 	TakeDNSTimings() string
+}
+
+type dnsRestoreTimingSource interface {
+	TakeDNSRestoreTimings() string
 }
 
 // SystemDNS overrides the OS resolver list for the duration of a VPN session.

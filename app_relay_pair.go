@@ -16,9 +16,9 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"resultproxy-wails/internal/config"
@@ -26,14 +26,33 @@ import (
 )
 
 const (
-	relayPairCacheTTL        = 3 * time.Minute
-	relayPairConnectTimeout  = 2500 * time.Millisecond
+	relayPairCacheTTL       = 3 * time.Minute
+	relayPairConnectTimeout = 2500 * time.Millisecond
 )
 
+// relayPairGraceWindow bounds how long a connect-critical relay probe waits for
+// remaining relays after the first reachable relay has already answered. Cuts
+// connect latency from 2.5s down to ~RTT+350ms when one relay in the pair is
+// down or blackholed. Var so tests can tune it.
+var relayPairGraceWindow = 350 * time.Millisecond
+
 type relayPairCacheEntry struct {
-	order     []int
-	reachable bool
-	at        time.Time
+	order            []int
+	reachable        bool
+	verifiedEndToEnd bool
+	at               time.Time
+}
+
+func relayResultsVerifiedEndToEnd(results []proxy.PingResultDTO, opts proxy.PingOptions) bool {
+	if opts.Priority || opts.Type == config.PingTypeAuto {
+		return true
+	}
+	for _, r := range results {
+		if r.CheckType == "cascade_https" || strings.HasPrefix(r.CheckType, "http_") {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) getRelayCache(id string) (relayPairCacheEntry, bool) {
@@ -68,21 +87,51 @@ func (a *App) pingOneRelayEndpoint(ep config.ProxyEntry, opts proxy.PingOptions)
 // pingRelayPair probes all relay endpoints of a dual-relay entry in parallel,
 // caches the ranked order (fastest reachable relay first), and returns the
 // best PingResultDTO for display in the server list.
+//
+// When opts.Priority is true (connect path), once any relay answers Reachable
+// we wait at most relayPairGraceWindow for the remaining endpoints so a single
+// dead/blackholed relay never stalls connecting by the full 2.5s timeout.
 func (a *App) pingRelayPair(id string, endpoints []config.ProxyEntry, opts proxy.PingOptions) (proxy.PingResultDTO, []int) {
 	n := len(endpoints)
 	if n == 0 {
 		return proxy.PingResultDTO{}, nil
 	}
-	results := make([]proxy.PingResultDTO, n)
-	var wg sync.WaitGroup
-	wg.Add(n)
+	type indexedRes struct {
+		idx int
+		res proxy.PingResultDTO
+	}
+	ch := make(chan indexedRes, n)
 	for i := 0; i < n; i++ {
 		go func(idx int) {
-			defer wg.Done()
-			results[idx] = a.pingOneRelayEndpoint(endpoints[idx], opts)
+			ch <- indexedRes{idx: idx, res: a.pingOneRelayEndpoint(endpoints[idx], opts)}
 		}(i)
 	}
-	wg.Wait()
+
+	results := make([]proxy.PingResultDTO, n)
+	received := 0
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
+	defer func() {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+	}()
+
+	for received < n {
+		select {
+		case item := <-ch:
+			results[item.idx] = item.res
+			received++
+			if opts.Priority && item.res.Reachable && graceTimer == nil && received < n {
+				graceTimer = time.NewTimer(relayPairGraceWindow)
+				graceCh = graceTimer.C
+			}
+		case <-graceCh:
+			// At least one relay is already confirmed reachable; don't let a
+			// dead/blackholed peer burn the full connect timeout.
+			received = n
+		}
+	}
 
 	order := make([]int, n)
 	for i := range order {
@@ -107,12 +156,62 @@ func (a *App) pingRelayPair(id string, endpoints []config.ProxyEntry, opts proxy
 	})
 
 	anyReachable := results[order[0]].Reachable
-	a.setRelayCache(id, relayPairCacheEntry{
-		order:     order,
-		reachable: anyReachable,
-		at:        time.Now(),
-	})
+	verified := relayResultsVerifiedEndToEnd(results, opts)
+	if verified {
+		a.setRelayCache(id, relayPairCacheEntry{
+			order:            order,
+			reachable:        anyReachable,
+			verifiedEndToEnd: true,
+			at:               time.Now(),
+		})
+	}
 	return results[order[0]], order
+}
+
+// warmupRelayPairAsync probes a single dual-relay entry in the background at
+// startup so that startup auto-connect (or the user's first click) hits a warm
+// relayCache instead of blocking ~1–2.5s on a cold cascade probe.
+func (a *App) warmupRelayPairAsync(proxyID string) {
+	if a.config == nil || a.ctx == nil {
+		return
+	}
+	id := strings.TrimSpace(proxyID)
+	if id == "" {
+		return
+	}
+	cfg := a.config.GetConfig()
+	var target *config.ProxyEntry
+	for i := range cfg.Proxies {
+		if cfg.Proxies[i].ID == id {
+			p := cfg.Proxies[i]
+			target = &p
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	endpoints := proxy.RelayEntriesFromEntry(*target)
+	if len(endpoints) < 2 {
+		return
+	}
+	ctx := a.ctx
+	settings := cfg.Settings
+	go func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if cached, ok := a.getRelayCache(target.ID); ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
+			return
+		}
+		opts := pingOptionsFromSettings(settings)
+		opts.Type = config.PingTypeAuto
+		if opts.Timeout <= 0 || opts.Timeout > relayPairConnectTimeout {
+			opts.Timeout = relayPairConnectTimeout
+		}
+		opts.Priority = true
+		a.pingRelayPair(target.ID, endpoints, opts)
+	}()
 }
 
 // resolveRelayPairCandidates returns the relay endpoints ordered with the
@@ -129,8 +228,11 @@ func (a *App) resolveRelayPairCandidates(entry config.ProxyEntry) []config.Proxy
 	}
 
 	var order []int
-	if cached, ok := a.getRelayCache(entry.ID); ok && cached.reachable && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
+	tStart := time.Now()
+	fromCache := false
+	if cached, ok := a.getRelayCache(entry.ID); ok && cached.reachable && cached.verifiedEndToEnd && len(cached.order) == len(endpoints) && time.Since(cached.at) < relayPairCacheTTL {
 		order = cached.order
+		fromCache = true
 	} else if a.proxy != nil || a.relayPingOverride != nil {
 		var opts proxy.PingOptions
 		if a.config != nil {
@@ -138,11 +240,15 @@ func (a *App) resolveRelayPairCandidates(entry config.ProxyEntry) []config.Proxy
 		} else {
 			opts = pingOptionsFromSettings(config.AppSettings{})
 		}
+		opts.Type = config.PingTypeAuto
 		if opts.Timeout <= 0 || opts.Timeout > relayPairConnectTimeout {
 			opts.Timeout = relayPairConnectTimeout
 		}
 		opts.Priority = true
 		_, order = a.pingRelayPair(entry.ID, endpoints, opts)
+	}
+	if a.log != nil {
+		a.log.Info(fmt.Sprintf("[PROXY] Подбор релея: %dms (кэш=%v)", time.Since(tStart).Milliseconds(), fromCache))
 	}
 
 	if len(order) != len(endpoints) {

@@ -188,7 +188,10 @@ jobs:
           retention-days: 1
 
   build-linux:
-    runs-on: ubuntu-latest
+    # Pin to ubuntu-24.04: ubuntu-latest (26.04) cloud runners use the amd64v3
+    # variant whose system crt*.o/libgcc embed x86-64-v3 into ELF notes, breaking
+    # startup ("CPU ISA level is lower than required") on older x86-64 CPUs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read

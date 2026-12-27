@@ -172,6 +172,11 @@ type EngineConfig struct {
 	// Verdicts is the store the smart outbound asks. Nil means "decide as if
 	// nothing is known", which is what every config built by a test does.
 	Verdicts *verdict.Store
+
+	// ConnectCtx, when set, cancels pre-start network steps inside bootLocked
+	// (e.g. prepareXrayCertificatePin) when the user aborts Connect, while the
+	// running sing-box instance itself keeps the long-lived app ctx.
+	ConnectCtx context.Context
 }
 
 type Engine interface {

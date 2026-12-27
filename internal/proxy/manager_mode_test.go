@@ -423,7 +423,9 @@ func TestConnect_AmneziaWGTunnelFailsWhenE2EProbeFails(t *testing.T) {
 	prevAdmin := isAdminCheck
 	prevWG := pingWireGuardProbe
 	prevHTTP := probeHTTPThroughProxyProbe
+	prevDeadline := connectProbeDeadlineAWG
 	isAdminCheck = func() bool { return true }
+	connectProbeDeadlineAWG = 900 * time.Millisecond
 	pingWireGuardProbe = func(ip string, port int, _ time.Duration) (int64, bool, string) {
 		return 5, true, ""
 	}
@@ -436,6 +438,7 @@ func TestConnect_AmneziaWGTunnelFailsWhenE2EProbeFails(t *testing.T) {
 		isAdminCheck = prevAdmin
 		pingWireGuardProbe = prevWG
 		probeHTTPThroughProxyProbe = prevHTTP
+		connectProbeDeadlineAWG = prevDeadline
 	}()
 
 	extra := `{"private_key":"a","public_key":"b","address":["10.0.0.2/32"],"allowed_ips":["0.0.0.0/0"],"amnezia":{"jc":3,"jmin":50,"jmax":1000,"s1":36,"s2":109,"h1":1129554205,"h2":1552545164,"h3":16997694,"h4":747701986}}`
@@ -469,8 +472,8 @@ func TestConnect_AmneziaWGTunnelFailsWhenE2EProbeFails(t *testing.T) {
 	if res.ErrorCode != "post_start_probe_failed" {
 		t.Fatalf("unexpected error code: %q", res.ErrorCode)
 	}
-	if httpCalls != 4 {
-		t.Fatalf("expected 4 http e2e probe attempts for amneziawg, got %d", httpCalls)
+	if httpCalls < 4 {
+		t.Fatalf("expected at least 4 http e2e probe attempts for amneziawg, got %d", httpCalls)
 	}
 }
 
@@ -478,7 +481,9 @@ func TestConnect_WireGuardTunnelE2EProbeRetriesThreeTimes(t *testing.T) {
 	prevAdmin := isAdminCheck
 	prevWG := pingWireGuardProbe
 	prevHTTP := probeHTTPThroughProxyProbe
+	prevDeadline := connectProbeDeadlineWG
 	isAdminCheck = func() bool { return true }
+	connectProbeDeadlineWG = 700 * time.Millisecond
 	pingWireGuardProbe = func(ip string, port int, _ time.Duration) (int64, bool, string) {
 		return 5, true, ""
 	}
@@ -491,6 +496,7 @@ func TestConnect_WireGuardTunnelE2EProbeRetriesThreeTimes(t *testing.T) {
 		isAdminCheck = prevAdmin
 		pingWireGuardProbe = prevWG
 		probeHTTPThroughProxyProbe = prevHTTP
+		connectProbeDeadlineWG = prevDeadline
 	}()
 
 	extra := `{"private_key":"a","public_key":"b","address":["10.0.0.2/32"],"allowed_ips":["0.0.0.0/0"]}`
@@ -521,8 +527,8 @@ func TestConnect_WireGuardTunnelE2EProbeRetriesThreeTimes(t *testing.T) {
 	if res.Success {
 		t.Fatalf("expected failure, got %+v", res)
 	}
-	if httpCalls != 3 {
-		t.Fatalf("expected 3 http probe attempts for wireguard, got %d", httpCalls)
+	if httpCalls < 3 {
+		t.Fatalf("expected at least 3 http probe attempts for wireguard, got %d", httpCalls)
 	}
 }
 
@@ -622,7 +628,9 @@ func TestConnect_AmneziaWGTunnelStopsSessionWhenE2EProbeFails(t *testing.T) {
 	prevAdmin := isAdminCheck
 	prevWG := pingWireGuardProbe
 	prevHTTP := probeHTTPThroughProxyProbe
+	prevDeadline := connectProbeDeadlineAWG
 	isAdminCheck = func() bool { return true }
+	connectProbeDeadlineAWG = 900 * time.Millisecond
 	pingWireGuardProbe = func(ip string, port int, _ time.Duration) (int64, bool, string) {
 		return 5, true, ""
 	}
@@ -635,6 +643,7 @@ func TestConnect_AmneziaWGTunnelStopsSessionWhenE2EProbeFails(t *testing.T) {
 		isAdminCheck = prevAdmin
 		pingWireGuardProbe = prevWG
 		probeHTTPThroughProxyProbe = prevHTTP
+		connectProbeDeadlineAWG = prevDeadline
 	}()
 
 	extra := `{"private_key":"a","public_key":"b","address":["10.0.0.2/32"],"allowed_ips":["0.0.0.0/0"],"amnezia":{"jc":3,"jmin":50,"jmax":1000,"s1":36,"s2":109,"h1":1129554205,"h2":1552545164,"h3":16997694,"h4":747701986}}`
@@ -668,8 +677,8 @@ func TestConnect_AmneziaWGTunnelStopsSessionWhenE2EProbeFails(t *testing.T) {
 	if res.ErrorCode != "post_start_probe_failed" {
 		t.Fatalf("unexpected error code: %q", res.ErrorCode)
 	}
-	if httpCalls != 4 {
-		t.Fatalf("expected 4 http e2e probe attempts for amneziawg, got %d", httpCalls)
+	if httpCalls < 4 {
+		t.Fatalf("expected at least 4 http e2e probe attempts for amneziawg, got %d", httpCalls)
 	}
 	if engine.stopCalls == 0 {
 		t.Fatalf("expected engine stop on failed e2e probe")

@@ -41,11 +41,13 @@ type WhitelistResult struct {
 
 
 type Router struct {
-	mu             sync.RWMutex
-	blockedDomains []string
-	customDomains  []string
-	blockedCIDRs   []string
-	blockedSet     map[string]struct{}
+	mu               sync.RWMutex
+	blockedDomains   []string
+	customDomains    []string
+	effectiveBlocked []string
+	blockedCIDRs     []string
+	blockedSet       map[string]struct{}
+	blockedVersion   uint64
 }
 
 
@@ -63,21 +65,43 @@ func NewRouter() *Router {
 // instead of O(list) and suffix-exact instead of substring.
 func (r *Router) rebuildBlockedSetLocked() {
 	floor := blockedDomainFloor()
-	set := make(map[string]struct{}, len(r.blockedDomains)+len(r.customDomains)+len(floor))
-	for _, d := range r.blockedDomains {
-		set[d] = struct{}{}
+	capHint := len(r.blockedDomains) + len(r.customDomains) + len(floor)
+	set := make(map[string]struct{}, capHint)
+	effective := make([]string, 0, capHint)
+	addList := func(list []string) {
+		for _, raw := range list {
+			d := normalizeRule(raw)
+			if d == "" {
+				continue
+			}
+			if _, exists := set[d]; exists {
+				continue
+			}
+			set[d] = struct{}{}
+			effective = append(effective, d)
+		}
 	}
-	for _, d := range r.customDomains {
-		set[d] = struct{}{}
-	}
+	addList(r.blockedDomains)
+	addList(r.customDomains)
 	// The floor belongs to the effective list, not to any one source, so it is
 	// folded in here rather than in the loaders: whatever SetBlockedDomains was
 	// handed — a full remote list, a stale cache, or nothing at all — the
-	// account-layer hosts stay tunneled. GetBlockedDomains unions the same set.
-	for _, d := range floor {
-		set[d] = struct{}{}
-	}
+	// account-layer hosts stay tunneled. GetBlockedDomains returns a copy of
+	// this precomputed list instead of re-normalizing ~75k entries on every
+	// connect.
+	addList(floor)
 	r.blockedSet = set
+	r.effectiveBlocked = effective
+	r.blockedVersion++
+}
+
+// BlockedDomainsVersion returns a monotonically increasing version bumped on
+// every change to the effective blocked domain set, so callers can cache
+// compiled rule-sets without re-hashing 78k domains on every connect.
+func (r *Router) BlockedDomainsVersion() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.blockedVersion
 }
 
 func (r *Router) LoadBlockedLists(paths ...string) {
@@ -271,14 +295,12 @@ func (r *Router) GetSafeOSWhitelist(whitelist []string) []string {
 func (r *Router) GetBlockedDomains() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	floor := blockedDomainFloor()
-	union := make([]string, 0, len(r.blockedDomains)+len(r.customDomains)+len(floor))
-	union = append(union, r.blockedDomains...)
-	union = append(union, r.customDomains...)
-	// Appended last so the source keeps its own order; normalizeDomains dedupes,
-	// so a list that already carries a floor host costs nothing.
-	union = append(union, floor...)
-	return normalizeDomains(union)
+	if len(r.effectiveBlocked) == 0 {
+		return nil
+	}
+	out := make([]string, len(r.effectiveBlocked))
+	copy(out, r.effectiveBlocked)
+	return out
 }
 
 

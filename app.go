@@ -651,6 +651,11 @@ func (a *App) startup(ctx context.Context) {
 		// Selected proxy is an AUTO group — warm it up immediately so startup
 		// connect or the first click gets a warm cache.
 		a.warmupAutoGroupAsync(initial.Settings.LastSelectedProxyID)
+	} else {
+		// If the selected server is a dual-relay cascade pair, warm its relay
+		// cache right away in parallel with leftover cleanup and UI mount so
+		// startup auto-connect gets a warm cache (0ms wait).
+		a.warmupRelayPairAsync(initial.Settings.LastSelectedProxyID)
 	}
 	// Warm any remaining AUTO groups only after startup connect has had time
 	// to finish (avoids contending with relay-pair cascade pings on pingEngineSem).
@@ -1217,13 +1222,37 @@ func (a *App) Disconnect() error {
 	if a.proxy == nil {
 		return nil
 	}
-	err := a.proxy.Disconnect()
+	// Tear down the proxy session and any active kill-switch firewall rules
+	// concurrently so a broken-server disconnect does not stack firewall
+	// cleanup after engine/DNS teardown.
+	var (
+		err  error
+		derr error
+		ksMs int64
+		wg   sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err = a.proxy.Disconnect()
+	}()
+	if a.killSwitch != nil && a.killSwitch.IsEnabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.Now()
+			derr = a.killSwitch.Disable()
+			ksMs = time.Since(t).Milliseconds()
+		}()
+	}
+	wg.Wait()
+
+	if derr != nil {
+		a.log.Error(fmt.Sprintf("[KILL SWITCH] Ошибка снятия правил фаервола при отключении: %v", derr))
+	} else if ksMs > 0 {
+		a.log.Info(fmt.Sprintf("[KILL SWITCH] Тайминг снятия фаервола: %dms", ksMs))
+	}
 	if err == nil {
-		if a.killSwitch != nil && a.killSwitch.IsEnabled() {
-			if derr := a.killSwitch.Disable(); derr != nil {
-				a.log.Error(fmt.Sprintf("[KILL SWITCH] Ошибка снятия правил фаервола при отключении: %v", derr))
-			}
-		}
 		if a.tray != nil {
 			a.tray.SetDisconnected()
 		}
@@ -1281,11 +1310,29 @@ func (a *App) recoverLeftovers(proxyManager *proxy.Manager, killSwitch system.Ki
 
 	rep := LeftoverReport{}
 
-	scan := proxyManager.RecoverSystemLeftovers()
+	// Run firewall leftover check concurrently with proxy/DNS/TUN recovery so
+	// `netsh advfirewall show rule` does not add sequential delay to startup
+	// auto-connect waiting on a.leftoverDone.
+	var (
+		scan       proxy.LeftoverScan
+		hasFWLeft  bool
+		recoverWG  sync.WaitGroup
+	)
+	recoverWG.Add(2)
+	go func() {
+		defer recoverWG.Done()
+		scan = proxyManager.RecoverSystemLeftovers()
+	}()
+	go func() {
+		defer recoverWG.Done()
+		hasFWLeft = killSwitch.HasLeftoverRules()
+	}()
+	recoverWG.Wait()
+
 	rep.Proxy, rep.DNS, rep.Tun = scan.Proxy, scan.DNS, scan.Tun
 	rep.NeedsElevation = scan.NeedsElevation
 
-	if killSwitch.HasLeftoverRules() {
+	if hasFWLeft {
 		rep.Firewall = true
 		if system.IsAdmin() {
 			if err := killSwitch.RemoveLeftoverRules(); err != nil {
@@ -4298,17 +4345,14 @@ func (a *App) connectCandidates(proxyID string, isAuto bool, candidates []config
 					a.log.Info(fmt.Sprintf("[%s] Основной релей не поднялся, пробуем резервный — %s", origin, proxyLogLabel(candidate)))
 				}
 			}
-			// Tear down only the engine here, NOT a.Disconnect(): that also
-			// disables the kill switch (app.go's Disconnect, ~line 733-736),
-			// which would drop firewall protection for the gap between this
-			// failed candidate and the next connect attempt — precisely when
-			// there is no tunnel up and the kill switch is the only thing
-			// stopping a leak. Leaving the kill switch enabled here is the
-			// whole point of this branch. The tray/title/proxy:disconnected
-			// event are left alone too: we're still mid-failover, not actually
-			// disconnected, so telling the UI otherwise would be wrong.
+			// Only tear down if the previous failed attempt somehow left a
+			// session running (connectOnce already stops the engine and reverts
+			// DNS on failure, so an unconditional Disconnect() here just wasted
+			// another sysProxy/sysDNS pass between failover candidates).
 			if a.proxy != nil {
-				_ = a.proxy.Disconnect()
+				if conn, est := a.proxy.SessionState(); conn || est {
+					_ = a.proxy.Disconnect()
+				}
 			}
 		}
 		result, err := a.Connect(proxy.ProxyConfig{
@@ -4490,6 +4534,9 @@ func (a *App) initSmartBlockedDomains(userDataPath, rootDir string) {
 
 	a.startSmartBlockedRefresh(cachePath, cidrCachePath)
 	a.startRoutingListRefresh()
+	if a.proxy != nil {
+		go a.proxy.PrecompileSmartRuleSet(userDataPath)
+	}
 }
 
 // waitForLeftoverCleanup blocks until startup leftover recovery has restored OS
@@ -4557,16 +4604,11 @@ func (a *App) refreshSmartBlockedOnce(cachePath, cidrCachePath string) {
 		} else {
 			a.log.Info(fmt.Sprintf("[SMART] Списки обновлены, записей: %d", len(res.Domains)))
 		}
-		// Compile the fresh list into a binary rule-set off the connect path, so
-		// the next connect finds it ready instead of paying ~140ms for the
-		// compile. Best-effort: the manager compiles on demand anyway.
-		if len(res.Domains) > 0 {
-			domains := append([]string(nil), res.Domains...)
-			go func() {
-				if _, err := proxy.CompileSmartRuleSet(a.getUserDataPath(), domains); err != nil {
-					a.log.Warning(fmt.Sprintf("[SMART] Не удалось скомпилировать rule-set: %v", err))
-				}
-			}()
+		// Compile the fresh effective list (including custom domains and floor)
+		// off the connect path and warm Manager's cache, so the next connect
+		// matches the exact same hash instead of recompiling ~78k domains (~220ms).
+		if a.proxy != nil {
+			go a.proxy.PrecompileSmartRuleSet(a.getUserDataPath())
 		}
 	}
 

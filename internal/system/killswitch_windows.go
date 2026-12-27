@@ -299,37 +299,36 @@ func (ks *WindowsKillSwitch) disableFirewall() error {
 	}
 
 	// Allow rules are best-effort: harmless if stranded (they only permit,
-	// not block), so errors are swallowed.
+	// not block), so errors are swallowed. Batch all deletes into a single
+	// `netsh -f <script>` invocation (~100ms) instead of 15+ sequential
+	// `netsh.exe` process spawns (~2-4s on every broken-server disconnect).
+	var script strings.Builder
 	for _, suffix := range []string{"_AllowProxy", "_AllowLocal"} {
-		_ = command("netsh", "advfirewall", "firewall", "delete", "rule",
-			"name="+firewallRuleName+suffix,
-		).Run()
+		fmt.Fprintf(&script, "advfirewall firewall delete rule name=%s%s\n", firewallRuleName, suffix)
 	}
-	// Clean up _AllowProxy_<i> rules (i >= 1) from a previous Enable() that
-	// had multiple proxy IPs. We sweep up to max(stored count, 8) to handle
-	// builds where the count wasn't tracked yet.
 	proxyCount := max(ks.proxyRuleCount, 8)
 	for i := 1; i < proxyCount; i++ {
-		_ = command("netsh", "advfirewall", "firewall", "delete", "rule",
-			fmt.Sprintf("name=%s_AllowProxy_%d", firewallRuleName, i),
-		).Run()
+		fmt.Fprintf(&script, "advfirewall firewall delete rule name=%s_AllowProxy_%d\n", firewallRuleName, i)
 	}
 	ks.proxyRuleCount = 0
-	// Drop legacy single-rule name in case we are disabling rules installed by
-	// an older build. New per-IP rules are named _AllowDNS_<i>_<proto>.
-	_ = command("netsh", "advfirewall", "firewall", "delete", "rule",
-		"name="+firewallRuleName+"_AllowDNS",
-	).Run()
-	// Clean up _AllowDNS_<i>_<proto> rules from the previous Enable().
+	fmt.Fprintf(&script, "advfirewall firewall delete rule name=%s_AllowDNS\n", firewallRuleName)
 	count := max(ks.dnsRuleCount, len(fallbackDNS))
 	for i := 0; i < count; i++ {
 		for _, proto := range []string{"udp", "tcp"} {
-			_ = command("netsh", "advfirewall", "firewall", "delete", "rule",
-				fmt.Sprintf("name=%s_AllowDNS_%d_%s", firewallRuleName, i, proto),
-			).Run()
+			fmt.Fprintf(&script, "advfirewall firewall delete rule name=%s_AllowDNS_%d_%s\n", firewallRuleName, i, proto)
 		}
 	}
 	ks.dnsRuleCount = 0
+
+	if tmp, err := os.CreateTemp("", "rv-ks-del-*.txt"); err == nil {
+		path := tmp.Name()
+		_, werr := tmp.WriteString(script.String())
+		cerr := tmp.Close()
+		if werr == nil && cerr == nil {
+			_ = command("netsh", "-f", path).Run()
+		}
+		_ = os.Remove(path)
+	}
 	return nil
 }
 

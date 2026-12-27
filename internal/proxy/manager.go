@@ -83,8 +83,9 @@ type PingResultDTO struct {
 // The frontend's own worker pool is sized for cheap socket probes
 // (PING_CONCURRENCY = 16 in useDaemonPing.js), and an engine costs orders of
 // magnitude more than a socket, so the ceiling has to live here rather than
-// in the UI.
-const pingEngineMaxConcurrency = 4
+// in the UI. Sized at 8 so a 16-node cascade AUTO group finishes in 2 waves
+// instead of 4 (~10-15 MB transient RAM, no TUN/rule-set).
+const pingEngineMaxConcurrency = 8
 
 // pingEngineSem admits probe engines. Package-level rather than per-Manager
 // because the cost it protects — memory and sockets — is the process's.
@@ -232,6 +233,16 @@ type Manager struct {
 	// clear. Nil disables persistence entirely (the in-session live capture
 	// still works). Wired by SetSecretCodec at startup.
 	secrets SecretCodec
+
+	// Cached Smart rule-set path keyed by Router.BlockedDomainsVersion() + dataDir
+	// so repeated connects don't re-hash 78k domains with SHA-256.
+	smartRuleSetCacheVer  uint64
+	smartRuleSetCacheDir  string
+	smartRuleSetCachePath string
+
+	// Tracks the physical-adapter DNS servers currently applied by Override() so
+	// an in-place reconnect/reload with unchanged DNS can skip Restore+Override.
+	appliedDNSServers []string
 }
 
 // SetSecretCodec injects the encryptor used for the persistent server-IP pin
@@ -364,8 +375,10 @@ func (m *Manager) Init(ctx context.Context) {
 	m.sysDNS = NewSystemDNS()
 
 	// Load the verdict store once the saved memory-only setting is available.
-	m.verdictPath = filepath.Join(resultProxyDataDir(), verdictCacheFileName)
+	dataDir := resultProxyDataDir()
+	m.verdictPath = filepath.Join(dataDir, verdictCacheFileName)
 	m.probes = newProbeGate(nil)
+	loadRealityMLKEMCache(dataDir)
 
 	// Leftover system state from a crashed / force-killed prior run (DNS
 	// override, system proxy, kill-switch firewall) is intentionally NOT
@@ -689,7 +702,7 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// Per-phase timing — emitted as one summary line on the success path so the
 	// connect budget is measured, not estimated.
 	connectStart := time.Now()
-	var resolveDur, startDur, probeDur, dnsDur time.Duration
+	var opWaitDur, prevDiscDur, resolveDur, mlkemDur, cfgDur, startDur, probeDur, dnsDur, sysProxyDur time.Duration
 
 	// Serialize against any other connect/disconnect/reconnect (see opMu). Held
 	// for the whole call — including the lock-free slow phase — so two operations
@@ -697,8 +710,9 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	tWait := time.Now()
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	if waited := time.Since(tWait); waited > time.Second {
-		m.log.Info(fmt.Sprintf("[PROXY] Подключение ждало завершения предыдущей операции (в т.ч. уборки хвостов) %d мс", waited.Milliseconds()))
+	opWaitDur = time.Since(tWait)
+	if opWaitDur > time.Second {
+		m.log.Info(fmt.Sprintf("[PROXY] Подключение ждало завершения предыдущей операции (в т.ч. уборки хвостов) %d мс", opWaitDur.Milliseconds()))
 	}
 
 	// Tear down any previous session BEFORE taking m.mu for Phase 1 so that
@@ -706,7 +720,43 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// across slow I/O (which previously blocked GetStatus() and risked UI
 	// deadlocks when closeInstanceBounded waited on WinTUN). Safe here because
 	// m.opMu already serializes all connect/disconnect/reconnect operations.
-	_ = m.disconnectUnderOpLock()
+	proxyTypePreLower := strings.ToLower(strings.TrimSpace(proxy.Type))
+	isEndpointPre := proxyTypePreLower == "wireguard" || proxyTypePreLower == "amneziawg"
+	wantDNSOverride := dnsOverrideServers(dnsServers)
+	preserveSysDNS := runtime.GOOS != "darwin" && !isEndpointPre && m.hasMatchingDNSOverride(wantDNSOverride)
+	tPrevDisc := time.Now()
+	_ = m.disconnectUnderOpLockOpts(preserveSysDNS)
+	prevDiscDur = time.Since(tPrevDisc)
+	// If we preserved the prior session's physical-adapter DNS override across
+	// this reconnect, guarantee we revert it on ANY early error/cancel exit so
+	// a failed switch never strands the user behind overridden resolvers.
+	dnsNeedsRollback := preserveSysDNS
+	defer func() {
+		if dnsNeedsRollback {
+			m.revertDNSOverride()
+		}
+	}()
+
+	// Arm connectCtx immediately after acquiring opMu so CancelConnect() can
+	// abort EVERY slow pre-start step (server DNS/DoH, Reality MLKEM probe,
+	// cert-pin TLS handshake) instead of blocking Disconnect on opMu for 5-10s.
+	connectCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	m.setConnectCancel(cancel)
+	defer func() {
+		cancel()
+		m.setConnectCancel(nil)
+	}()
+	if reloadIsStale(ctx) {
+		cancel()
+	}
+	if connectCtx.Err() != nil {
+		return ConnectResultDTO{
+			Success:   false,
+			Message:   "Подключение отменено",
+			Reason:    "cancelled before connect setup",
+			ErrorCode: "cancelled",
+		}
+	}
 
 	// ── Phase 1: quick setup under lock ──────────────────────────────────────
 	m.mu.Lock()
@@ -763,38 +813,34 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// handshake. Off-lock: a flaky resolver must not stall Disconnect/GetStatus.
 	m.mu.Unlock()
 	tResolve := time.Now()
-	// Skip the OS resolve when the IP is already pinned (Connect applied a cached
-	// pin, or the caller passed a literal): for a censored server the OS resolve
-	// only burns its full timeout to fail, so re-running it on every cached
-	// connect would re-introduce the connect-latency the pin exists to avoid.
-	if proxy.ResolvedIP == "" {
-		if resolved := resolvePinnedServerIP(proxy.IP); resolved != "" {
-			proxy.ResolvedIP = resolved
-		}
-	}
-	// Resolve the full backend set for the hosts-pin (see ProxyConfig.ResolvedIPs)
-	// so a CDN/multi-IP server can fail over across backends mid-session. Empty for
-	// literal IPs or a censored resolver — buildDNS then falls back to the single
-	// pin / local rule, never worse than the pre-fix single-IP behaviour.
-	if len(proxy.ResolvedIPs) == 0 {
-		proxy.ResolvedIPs = resolveAllServerIPs(proxy.IP)
-	}
-	// DoH fallback: when the OS resolver returns nothing for a domain server (the
-	// censored UDP/53 case), resolve the server's own domain via DoH-over-IP on
-	// the physical interface — before the system-DNS override / TUN is up — so the
-	// route-exclude + server-pin can still be built instead of looping into the
-	// TUN. Runs only when the cheap OS path already failed, so a healthy network
-	// never pays its latency. Best-effort: empty leaves behaviour unchanged.
-	if len(proxy.ResolvedIPs) == 0 && proxy.IP != "" && net.ParseIP(proxy.IP) == nil {
-		if doh := resolveServerIPsViaDoH(proxy.IP); len(doh) > 0 {
-			proxy.ResolvedIPs = doh
-			if proxy.ResolvedIP == "" {
-				proxy.ResolvedIP = doh[0]
+	// Single unified server-IP resolution pass. Previously this called
+	// resolvePinnedServerIP, resolveAllServerIPs, and resolveServerIPsViaDoH in
+	// sequence — burning up to 3x OS+DoH timeouts (up to 10s) when DNS is
+	// censored, and even re-running OS/DoH when a cached pin was already loaded.
+	if proxy.IP != "" && net.ParseIP(proxy.IP) == nil {
+		if proxy.ResolvedIP != "" {
+			if len(proxy.ResolvedIPs) == 0 {
+				proxy.ResolvedIPs = []string{proxy.ResolvedIP}
 			}
-			m.log.Info("[PROXY] Адрес сервера получен через DoH (OS-резолвер не ответил)")
+		} else if len(proxy.ResolvedIPs) > 0 {
+			proxy.ResolvedIP = proxy.ResolvedIPs[0]
+		} else if ips, viaDoH := resolveServerIPsForConnect(connectCtx, proxy.IP); len(ips) > 0 {
+			proxy.ResolvedIPs = ips
+			proxy.ResolvedIP = ips[0]
+			if viaDoH {
+				m.log.Info("[PROXY] Адрес сервера получен через DoH (OS-резолвер не ответил)")
+			}
 		}
 	}
 	resolveDur = time.Since(tResolve)
+	if connectCtx.Err() != nil {
+		return ConnectResultDTO{
+			Success:   false,
+			Message:   "Подключение отменено",
+			Reason:    "cancelled during server resolve",
+			ErrorCode: "cancelled",
+		}
+	}
 
 	// Connect-time diagnostics for the domain-server-in-TUN failure class
 	// (github-issue 2026-06): record how the server endpoint resolved so a
@@ -823,8 +869,19 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 		}
 	}
 
-	proxy = m.learnRealityMLKEMForConnect(ctx, proxy)
+	tMLKEM := time.Now()
+	proxy = m.learnRealityMLKEMForConnect(connectCtx, proxy)
+	mlkemDur = time.Since(tMLKEM)
+	if connectCtx.Err() != nil {
+		return ConnectResultDTO{
+			Success:   false,
+			Message:   "Подключение отменено",
+			Reason:    "cancelled during reality probe",
+			ErrorCode: "cancelled",
+		}
+	}
 
+	tCfg := time.Now()
 	m.mu.Lock()
 
 	actualLocalPort := localPort
@@ -864,6 +921,7 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 		TunStack:          m.tunStack,
 		DNSLeakProtection: dnsLeakProtection,
 		DataDir:           resultProxyDataDir(),
+		ConnectCtx:        connectCtx,
 	}
 	engineCfg.RoutingLists = m.routingListSpecsLocked()
 	engineCfg.RoutingOrder = m.routingOrderLocked()
@@ -879,11 +937,23 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 		engineCfg.BlockedCIDRs = m.router.GetBlockedCIDRs()
 		// Pre-compile the block-list into a binary rule-set so the engine does
 		// not have to parse and index ~78k domain_suffix entries out of the
-		// config on every connect. Not fatal: buildRoute falls back to inline.
-		if path, err := CompileSmartRuleSet(engineCfg.DataDir, engineCfg.BlockedDomains); err != nil {
-			m.log.Warning(fmt.Sprintf("[SMART] Rule-set не скомпилирован, используется инлайн-список: %v", err))
-		} else {
-			engineCfg.SmartRuleSetPath = path
+		// config on every connect. Cache by Router version to avoid re-hashing
+		// 78k domains on every connect.
+		ver := m.router.BlockedDomainsVersion()
+		if m.smartRuleSetCachePath != "" && m.smartRuleSetCacheVer == ver && m.smartRuleSetCacheDir == engineCfg.DataDir {
+			if st, err := os.Stat(m.smartRuleSetCachePath); err == nil && st.Size() > 0 {
+				engineCfg.SmartRuleSetPath = m.smartRuleSetCachePath
+			}
+		}
+		if engineCfg.SmartRuleSetPath == "" {
+			if path, err := CompileSmartRuleSet(engineCfg.DataDir, engineCfg.BlockedDomains); err != nil {
+				m.log.Warning(fmt.Sprintf("[SMART] Rule-set не скомпилирован, используется инлайн-список: %v", err))
+			} else {
+				engineCfg.SmartRuleSetPath = path
+				m.smartRuleSetCacheVer = ver
+				m.smartRuleSetCacheDir = engineCfg.DataDir
+				m.smartRuleSetCachePath = path
+			}
 		}
 	}
 	if code, err := validateEngineConfig(engineCfg); err != nil {
@@ -900,16 +970,9 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// remain responsive while the connection is being established.
 	m.setPendingLocked(proxy, mode)
 	m.mu.Unlock()
+	cfgDur = time.Since(tCfg)
 
 	// ── Phase 2: slow operations — no lock held ───────────────────────────────
-	// Wrap ctx with a 60-second hard timeout and store the cancel so
-	// CancelConnect() (and Disconnect) can abort mid-flight.
-	connectCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	m.setConnectCancel(cancel)
-	defer func() {
-		cancel()
-		m.setConnectCancel(nil)
-	}()
 	if reloadIsStale(ctx) {
 		cancel()
 	}
@@ -990,6 +1053,7 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 				m.dnsLeakProtection = dnsLeakProtection
 				m.clearPendingLocked()
 				m.startHealthWatchdogLocked(proxy, mode)
+				dnsNeedsRollback = false
 				status := m.snapshotStatusLocked()
 				m.mu.Unlock()
 				m.emitStatusSnapshot(status)
@@ -1026,21 +1090,30 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// state beyond m.sysDNS and the logger, so running them off the lock is safe.
 	tDNS := time.Now()
 	dnsDone := make(chan struct{})
+	var dnsOverrideApplied bool
 	go func() {
-		defer close(dnsDone)
+		defer func() {
+			dnsDur = time.Since(tDNS)
+			close(dnsDone)
+		}()
 		if runtime.GOOS != "darwin" {
-			m.applySystemDNSOverride(isEndpointProtocol, dnsServers)
+			if !preserveSysDNS {
+				dnsOverrideApplied = m.applySystemDNSOverride(isEndpointProtocol, dnsServers)
+			}
 			_ = m.applyTunnelAdapterDNS(mode, tunIPv4)
 		}
 	}()
 
 	tProbe := time.Now()
 	proxyExtra := parseExtra(proxy)
-	if code, reason := runPostStartProbe(connectCtx, proxyTypeLower, proxy.IP, proxy.Port, probePortForSession(actualLocalPort, firstHopProbePort), mode, proxyExtra); code != "" {
+	var probeStats probeRunStats
+	probeCtx := context.WithValue(connectCtx, probeStatsKey{}, &probeStats)
+	if code, reason := runPostStartProbe(probeCtx, proxyTypeLower, proxy.IP, proxy.Port, probePortForSession(actualLocalPort, firstHopProbePort), mode, proxyExtra); code != "" {
 		// The override is already in flight — let it finish, then undo it.
 		// Without this an aborted connect leaves the machine pointing at our
 		// resolvers with no session behind them.
 		<-dnsDone
+		dnsNeedsRollback = false
 		m.revertDNSOverride()
 		_ = m.takeDNSTimings()
 		_ = m.engine.Stop()
@@ -1107,6 +1180,7 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 			}
 		}
 	}
+	tSysProxy := time.Now()
 	var gpoConflict bool
 	if mode == ProxyModeProxy && m.sysProxy != nil {
 		proxyAddr := fmt.Sprintf("127.0.0.1:%d", actualLocalPort)
@@ -1120,6 +1194,7 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 			m.log.Warning(fmt.Sprintf("[СИСТЕМА] Ошибка сброса системного прокси для туннеля AMNEZIAWG: %v", err))
 		}
 	}
+	sysProxyDur = time.Since(tSysProxy)
 
 	// Plug DNS leaks for both modes (Windows-side adapter DNS override):
 	//
@@ -1143,12 +1218,15 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	// keep going through the proxy regardless.
 	// Started right after the engine came up, in parallel with the probe above.
 	<-dnsDone
-	dnsDur = time.Since(tDNS)
 	dnsTimings := m.takeDNSTimings()
+	if dnsOverrideApplied {
+		m.appliedDNSServers = dnsOverrideServers(dnsServers)
+	}
 
 	m.captureLiveServerIP(&proxy)
 	m.clearPendingLocked()
 	m.connected = true
+	dnsNeedsRollback = false
 	m.socks5ExitWired = socks5ExitWired(exitProfile)
 	m.socks5ExitBuilt = nil
 	if m.socks5ExitWired {
@@ -1192,9 +1270,17 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 	} else {
 		m.log.Success(fmt.Sprintf("[PROXY] Подключено к %s:%d (%s)", proxy.IP, proxy.Port, proxy.Type))
 	}
-	m.log.Info(fmt.Sprintf("[PROXY] Тайминг подключения: resolve=%dms start=%dms probe=%dms dns=%dms total=%dms",
-		resolveDur.Milliseconds(), startDur.Milliseconds(), probeDur.Milliseconds(),
-		dnsDur.Milliseconds(), time.Since(connectStart).Milliseconds()))
+	probeLabel := fmt.Sprintf("%dms", probeDur.Milliseconds())
+	if probeStats.attempts > 1 {
+		probeLabel = fmt.Sprintf("%dms(tries=%d,first=%s)", probeDur.Milliseconds(), probeStats.attempts, probeStats.firstErr)
+	}
+	m.log.Info(fmt.Sprintf("[PROXY] Тайминг подключения: opWait=%dms prevDisc=%dms resolve=%dms mlkem=%dms cfg=%dms start=%dms probe=%s dns=%dms sysProxy=%dms total=%dms",
+		opWaitDur.Milliseconds(), prevDiscDur.Milliseconds(), resolveDur.Milliseconds(),
+		mlkemDur.Milliseconds(), cfgDur.Milliseconds(), startDur.Milliseconds(), probeLabel,
+		dnsDur.Milliseconds(), sysProxyDur.Milliseconds(), time.Since(connectStart).Milliseconds()))
+	if bootTimings := m.takeBootTimings(); bootTimings != "" {
+		m.log.Info("[PROXY] Тайминг движка: " + bootTimings)
+	}
 	if dnsTimings != "" {
 		m.log.Info("[PROXY] Тайминг DNS: " + dnsTimings)
 	}
@@ -1211,23 +1297,43 @@ func (m *Manager) connectOnce(ctx context.Context, proxy ProxyConfig, mode Proxy
 // to Cloudflare + Google so the user at least leaks to neutral resolvers
 // instead of their ISP. Returns IP literals only (the override layer
 // rejects anything that isn't a numeric address).
-func (m *Manager) applySystemDNSOverride(skip bool, dnsServers []string) {
+func (m *Manager) applySystemDNSOverride(skip bool, dnsServers []string) bool {
 	if skip || m.sysDNS == nil {
-		return
+		return false
 	}
 	if !isAdminCheck() {
 		m.log.Warning("[СИСТЕМА] Смена системного DNS (защита от утечек) требует прав администратора — запустите приложение от имени администратора")
-		return
+		return false
 	}
 	if err := m.sysDNS.Override(dnsOverrideServers(dnsServers)); err != nil {
 		if errors.Is(err, ErrDNSRequiresAdmin) {
 			m.log.Warning("[СИСТЕМА] Смена системного DNS требует прав администратора")
-			return
+			return false
 		}
 		m.log.Warning(fmt.Sprintf("[СИСТЕМА] DNS leak protection не применён: %v", err))
-		return
+		return false
 	}
 	m.log.Success("[СИСТЕМА] Системный DNS перенаправлен на защищённые резолверы")
+	return true
+}
+
+func (m *Manager) hasMatchingDNSOverride(want []string) bool {
+	if m.sysDNS == nil || len(want) == 0 {
+		return false
+	}
+	m.mu.Lock()
+	connected := m.connected
+	applied := m.appliedDNSServers
+	m.mu.Unlock()
+	if !connected || len(applied) != len(want) || !m.sysDNS.SnapshotExists() {
+		return false
+	}
+	for i := range want {
+		if applied[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // tunAdapterDNSAddrs derives (adapterIP, dnsIP) from the TUN interface CIDR.
@@ -1296,12 +1402,23 @@ func (m *Manager) applyTunnelAdapterDNS(mode ProxyMode, tunIPv4 string) error {
 // The tunnel adapter needs no separate reset — it disappears with the engine —
 // so restoring the snapshot covers everything that outlives the failed attempt.
 func (m *Manager) revertDNSOverride() {
+	m.mu.Lock()
+	m.appliedDNSServers = nil
+	m.mu.Unlock()
 	if m.sysDNS == nil {
 		return
 	}
 	if err := m.sysDNS.Restore(); err != nil {
 		m.log.Warning(fmt.Sprintf("[СИСТЕМА] Не удалось вернуть системный DNS после неудачного подключения: %v", err))
 	}
+}
+
+func (m *Manager) takeDNSRestoreTimings() string {
+	src, ok := m.sysDNS.(dnsRestoreTimingSource)
+	if !ok {
+		return ""
+	}
+	return src.TakeDNSRestoreTimings()
 }
 
 // takeDNSTimings returns the per-step breakdown of the last system DNS override
@@ -1312,6 +1429,18 @@ func (m *Manager) takeDNSTimings() string {
 		return ""
 	}
 	return src.TakeDNSTimings()
+}
+
+type bootTimingSource interface {
+	TakeBootTimings() string
+}
+
+func (m *Manager) takeBootTimings() string {
+	src, ok := m.engine.(bootTimingSource)
+	if !ok {
+		return ""
+	}
+	return src.TakeBootTimings()
 }
 
 // resolvePinnedServerIP resolves a domain server address to a single IP once,
@@ -1390,6 +1519,69 @@ func resolveAllServerIPs(host string) []string {
 	return resolveSelfServerIPs(host)
 }
 
+// resolveServerIPsForConnect runs one cancellable OS→DoH lookup for connectOnce,
+// returning all real IPv4 addresses and whether DoH answered.
+func resolveServerIPsForConnect(ctx context.Context, host string) ([]string, bool) {
+	host = strings.TrimSpace(host)
+	if host == "" || net.ParseIP(host) != nil {
+		return nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	osDone := make(chan []string, 1)
+	go func() {
+		osDone <- realIPv4s(selfLookupIPAddr(host))
+	}()
+	select {
+	case ips := <-osDone:
+		if len(ips) > 0 {
+			storePingResolveCache(host, ips[0], time.Now())
+			return ips, false
+		}
+	case <-ctx.Done():
+		return nil, false
+	}
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	// Honor test stubs on selfDoHResolve; in production race DoH with ctx.
+	var ips []string
+	dohDone := make(chan []string, 1)
+	go func() {
+		if ctx == context.Background() {
+			dohDone <- selfDoHResolve(host)
+			return
+		}
+		// When selfDoHResolve has not been stubbed by a test, call the
+		// cancellable parallel DoH race directly.
+		if reflectDoHDefault() {
+			dohDone <- resolveServerIPsViaDoHContext(ctx, host)
+			return
+		}
+		dohDone <- selfDoHResolve(host)
+	}()
+	select {
+	case ips = <-dohDone:
+	case <-ctx.Done():
+		return nil, false
+	}
+	if len(ips) > 0 {
+		storePingResolveCache(host, ips[0], time.Now())
+		return ips, true
+	}
+	return nil, false
+}
+
+var defaultSelfDoHResolve = resolveServerIPsViaDoH
+
+func reflectDoHDefault() bool {
+	return fmt.Sprintf("%p", selfDoHResolve) == fmt.Sprintf("%p", defaultSelfDoHResolve)
+}
+
 // captureLiveServerIP fills proxy.ResolvedIP from the live OS socket when the
 // connect-time pin (resolvePinnedServerIP) came back empty for a domain server.
 // That is the censored-DNS case: the OS resolver cannot resolve the server
@@ -1466,7 +1658,7 @@ func sleepOrCancel(ctx context.Context, d time.Duration) bool {
 // connectProbeInterval is how often a post-start probe re-checks while a freshly
 // started link warms up. Short enough that a link coming up early is confirmed
 // within a fraction of a second.
-const connectProbeInterval = 250 * time.Millisecond
+const connectProbeInterval = 150 * time.Millisecond
 
 // connectProbeDeadline* is the overall budget for one post-start probe phase.
 // Two values, both >= the old per-case sleep+backoff totals so a genuinely dead
@@ -1482,7 +1674,16 @@ const connectProbeInterval = 250 * time.Millisecond
 var (
 	connectProbeDeadlineProxy  = 5 * time.Second
 	connectProbeDeadlineTunnel = 8 * time.Second
+	connectProbeDeadlineWG     = 10 * time.Second
+	connectProbeDeadlineAWG    = 14 * time.Second
 )
+
+type probeStatsKey struct{}
+
+type probeRunStats struct {
+	attempts int
+	firstErr string
+}
 
 // pollProbe calls attempt every interval until it succeeds, ctx is cancelled, or
 // the deadline elapses. Returns (ok, cancelled, lastReason). Unlike the old
@@ -1490,18 +1691,25 @@ var (
 // interval instead of waiting out a worst-case backoff, while the deadline keeps
 // the worst case unchanged.
 func pollProbe(ctx context.Context, deadline, interval time.Duration, attempt func() (bool, string)) (ok, cancelled bool, reason string) {
+	stats, _ := ctx.Value(probeStatsKey{}).(*probeRunStats)
 	end := time.Now().Add(deadline)
 	for {
 		if ctx.Err() != nil {
 			return false, true, "connect cancelled"
 		}
 		var done bool
+		if stats != nil {
+			stats.attempts++
+		}
 		ok, reason, done = probeOrCancel(ctx, attempt)
 		if !done {
 			return false, true, "connect cancelled"
 		}
 		if ok {
 			return true, false, ""
+		}
+		if stats != nil && stats.firstErr == "" && reason != "" {
+			stats.firstErr = reason
 		}
 		if !time.Now().Before(end) {
 			return false, false, reason
@@ -1627,6 +1835,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 				}
 				return "post_start_probe_failed", quicR
 			}
+			return "", ""
 		}
 	case "wireguard", "amneziawg":
 		ok, r, done := probeOrCancel(ctx, func() (bool, string) {
@@ -1644,46 +1853,22 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 		}
 		if mode == ProxyModeTunnel {
 			// AmneziaWG scrambles handshake packets (jitter + junk), so the initial
-			// handshake takes noticeably longer than plain WireGuard. Give it one
-			// extra attempt with a longer final delay.
+			// handshake can take longer than plain WireGuard. Polling from ~150ms
+			// confirms fast links immediately instead of sleeping 2-3s up front,
+			// while keeping the full worst-case deadline intact.
 			isAmnezia := proxyTypeLower == "amneziawg"
-			waitDur := 2 * time.Second
-			if isAmnezia {
-				waitDur = 3 * time.Second
-			}
-			if !sleepOrCancel(ctx, waitDur) {
-				return "cancelled", "connect cancelled"
-			}
-			attempts := 3
-			delays := []time.Duration{1 * time.Second, 2 * time.Second, 3 * time.Second}
-			if isAmnezia {
-				attempts = 4
-				delays = []time.Duration{1 * time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second}
-			}
+			deadline := connectProbeDeadlineWG
 			defaultReason := "wireguard e2e probe failed"
 			if isAmnezia {
+				deadline = connectProbeDeadlineAWG
 				defaultReason = "amneziawg e2e probe failed"
 			}
 			wgProxyAddr := fmt.Sprintf("127.0.0.1:%d", localPort)
-			var httpOK bool
-			var httpReason string
-			for i := 0; i < attempts; i++ {
-				if ctx.Err() != nil {
-					return "cancelled", "connect cancelled"
-				}
-				var done bool
-				httpOK, httpReason, done = probeOrCancel(ctx, func() (bool, string) { return probeHTTPThroughProxyProbe(wgProxyAddr) })
-				if !done {
-					return "cancelled", "connect cancelled"
-				}
-				if httpOK {
-					break
-				}
-				if i < len(delays) {
-					if !sleepOrCancel(ctx, delays[i]) {
-						return "cancelled", "connect cancelled"
-					}
-				}
+			httpOK, cancelled, httpReason := pollProbe(ctx, deadline, 200*time.Millisecond, func() (bool, string) {
+				return probeHTTPThroughProxyProbe(wgProxyAddr)
+			})
+			if cancelled {
+				return "cancelled", "connect cancelled"
 			}
 			if !httpOK {
 				if httpReason == "" {
@@ -1725,6 +1910,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 				}
 				return "post_start_probe_failed", r
 			}
+			return "", ""
 		}
 	case "naiveproxy", "naive":
 		if mode == ProxyModeProxy {
@@ -1755,6 +1941,7 @@ func runPostStartProbe(ctx context.Context, proxyTypeLower, ip string, port, loc
 				}
 				return "post_start_probe_failed", r
 			}
+			return "", ""
 		}
 	}
 
@@ -1997,11 +2184,15 @@ func (m *Manager) Disconnect() error {
 	// taking opMu: an in-flight Connect holds opMu across its slow phase, and
 	// cancelling its (cancellable) probe is what lets it release opMu promptly
 	// instead of making Disconnect wait out the full probe budget.
+	tCancel := time.Now()
 	m.CancelConnect()
+	cancelDur := time.Since(tCancel)
 
 	// Serialize against connect/reconnect (see opMu).
+	tOpWait := time.Now()
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
+	opWaitDur := time.Since(tOpWait)
 
 	// Stop engine unconditionally before acquiring the lock.
 	// During Phase 2 of Connect(), the engine may already be running while
@@ -2025,14 +2216,18 @@ func (m *Manager) Disconnect() error {
 	m.stopHealthWatchdogLocked()
 	m.mu.Unlock()
 
+	var engineStopDur, sysProxyDur, sysDNSDur time.Duration
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
+		t := time.Now()
 		_ = m.engine.Stop()
+		engineStopDur = time.Since(t)
 	}()
 	go func() {
 		defer wg.Done()
+		t := time.Now()
 		if m.sysProxy != nil {
 			if err := m.sysProxy.Disable(); err != nil {
 				m.log.Warning(fmt.Sprintf("[СИСТЕМА] Ошибка отключения прокси: %v", err))
@@ -2040,14 +2235,17 @@ func (m *Manager) Disconnect() error {
 				m.log.Info("[СИСТЕМА] Системный прокси отключен")
 			}
 		}
+		sysProxyDur = time.Since(t)
 	}()
 	go func() {
 		defer wg.Done()
+		t := time.Now()
 		if m.sysDNS != nil {
 			if err := m.sysDNS.Restore(); err != nil {
 				m.logDNSRestoreWarning(err)
 			}
 		}
+		sysDNSDur = time.Since(t)
 	}()
 	wg.Wait()
 
@@ -2057,6 +2255,7 @@ func (m *Manager) Disconnect() error {
 	}
 	m.connected = false
 	m.proxy = nil
+	m.appliedDNSServers = nil
 	m.socks5ExitWired = false
 	m.socks5ExitBuilt = nil
 	m.firstHopProbePort = 0
@@ -2073,7 +2272,13 @@ func (m *Manager) Disconnect() error {
 	if wasConnected {
 		go sys.TrimProcessMemory()
 	}
-	m.log.Info(fmt.Sprintf("[PROXY] Тайминг отключения: total=%dms", time.Since(disconnectStart).Milliseconds()))
+	dnsLabel := fmt.Sprintf("%dms", sysDNSDur.Milliseconds())
+	if detail := m.takeDNSRestoreTimings(); detail != "" {
+		dnsLabel = fmt.Sprintf("%dms(%s)", sysDNSDur.Milliseconds(), detail)
+	}
+	m.log.Info(fmt.Sprintf("[PROXY] Тайминг отключения: cancel=%dms opWait=%dms engine=%dms sysProxy=%dms dns=%s total=%dms",
+		cancelDur.Milliseconds(), opWaitDur.Milliseconds(), engineStopDur.Milliseconds(),
+		sysProxyDur.Milliseconds(), dnsLabel, time.Since(disconnectStart).Milliseconds()))
 	return nil
 }
 
@@ -2081,6 +2286,10 @@ func (m *Manager) Disconnect() error {
 // (not m.mu). Slow subsystem teardown runs off m.mu so GetStatus() and UI
 // event emission never block or deadlock against WinTUN / sing-box Close().
 func (m *Manager) disconnectUnderOpLock() error {
+	return m.disconnectUnderOpLockOpts(false)
+}
+
+func (m *Manager) disconnectUnderOpLockOpts(preserveSysDNS bool) error {
 	m.mu.Lock()
 	if !m.connected {
 		m.mu.Unlock()
@@ -2094,7 +2303,7 @@ func (m *Manager) disconnectUnderOpLock() error {
 	// Same rationale as Disconnect(): tear down engine, system proxy and system
 	// DNS concurrently — independent subsystems, cost max() not sum().
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		if err := m.engine.Stop(); err != nil {
@@ -2111,19 +2320,25 @@ func (m *Manager) disconnectUnderOpLock() error {
 			}
 		}
 	}()
-	go func() {
-		defer wg.Done()
-		if m.sysDNS != nil {
-			if err := m.sysDNS.Restore(); err != nil {
-				m.logDNSRestoreWarning(err)
+	if !preserveSysDNS {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if m.sysDNS != nil {
+				if err := m.sysDNS.Restore(); err != nil {
+					m.logDNSRestoreWarning(err)
+				}
 			}
-		}
-	}()
+		}()
+	}
 	wg.Wait()
 
 	m.mu.Lock()
 	m.connected = false
 	m.proxy = nil
+	if !preserveSysDNS {
+		m.appliedDNSServers = nil
+	}
 	m.socks5ExitWired = false
 	m.socks5ExitBuilt = nil
 	m.firstHopProbePort = 0
@@ -3499,6 +3714,35 @@ func (m *Manager) NotifyNetworkChanged() {
 
 func (m *Manager) GetRouter() *Router {
 	return m.router
+}
+
+// PrecompileSmartRuleSet compiles the router's effective blocked-domain list
+// (including custom domains and the built-in floor) into a binary .srs file
+// off the connect critical path and warms Manager's in-memory version cache.
+func (m *Manager) PrecompileSmartRuleSet(dataDir string) {
+	if m == nil || m.router == nil || dataDir == "" {
+		return
+	}
+	ver := m.router.BlockedDomainsVersion()
+	domains := m.router.GetBlockedDomains()
+	if len(domains) == 0 {
+		return
+	}
+	path, err := CompileSmartRuleSet(dataDir, domains)
+	if err != nil {
+		if m.log != nil {
+			m.log.Warning(fmt.Sprintf("[SMART] Не удалось скомпилировать rule-set: %v", err))
+		}
+		return
+	}
+	m.mu.Lock()
+	// Only populate if Router didn't advance while we compiled.
+	if m.router.BlockedDomainsVersion() == ver {
+		m.smartRuleSetCacheVer = ver
+		m.smartRuleSetCacheDir = dataDir
+		m.smartRuleSetCachePath = path
+	}
+	m.mu.Unlock()
 }
 
 // RecoverSystemLeftovers detects AND removes OS-level network state stranded by

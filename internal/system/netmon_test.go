@@ -16,8 +16,10 @@
 package system
 
 import (
+	"context"
 	"net"
 	"testing"
+	"time"
 )
 
 // TestCheckHostsAreLiteralIPs pins the invariant that keeps "Интернет-соединение
@@ -107,5 +109,26 @@ func TestVirtualInterfaceNameRecognizesVirtualLANAdapters(t *testing.T) {
 		if VirtualInterfaceName(name) {
 			t.Errorf("VirtualInterfaceName(%q) = true, want false", name)
 		}
+	}
+}
+
+func TestNetMonitorWaitOnlineWakesImmediately(t *testing.T) {
+	nm := NewNetMonitor(nil)
+	done := make(chan bool, 1)
+	start := time.Now()
+	go func() {
+		done <- nm.WaitOnline(context.Background(), 2*time.Second)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	nm.mu.Lock()
+	nm.last = NetworkStatus{Online: true, CheckedAt: time.Now().Unix()}
+	close(nm.onlineCh)
+	nm.mu.Unlock()
+
+	if ok := <-done; !ok {
+		t.Fatal("WaitOnline returned false after online signal")
+	}
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("WaitOnline did not wake immediately: %v", elapsed)
 	}
 }

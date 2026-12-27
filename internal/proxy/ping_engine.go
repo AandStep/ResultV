@@ -242,14 +242,20 @@ func withPingTransport(ctx context.Context, proxy ProxyConfig, bindIPv4 string, 
 	if reason != "" {
 		return 0, false, reason
 	}
-	defer stop()
 
 	proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	if err != nil {
+		go stop()
 		return 0, false, "engine_config_failed"
 	}
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-	defer transport.CloseIdleConnections()
+	defer func() {
+		transport.CloseIdleConnections()
+		// Throwaway probe engines hold neither TUN nor cache_file; tearing them
+		// down asynchronously returns the ping result immediately without
+		// waiting on sing-box Close().
+		go stop()
+	}()
 	return run(transport)
 }
 

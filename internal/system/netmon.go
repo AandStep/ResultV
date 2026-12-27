@@ -57,6 +57,7 @@ type NetMonitor struct {
 	ifSig     string
 	last      NetworkStatus
 	running   bool
+	onlineCh  chan struct{}
 }
 
 
@@ -82,7 +83,8 @@ func NewNetMonitor(handler StatusChangeHandler) *NetMonitor {
 	return &NetMonitor{
 		interval: 5 * time.Second,
 		handler:  handler,
-		last:     NetworkStatus{Online: true}, 
+		last:     NetworkStatus{Online: true},
+		onlineCh: make(chan struct{}),
 	}
 }
 
@@ -161,6 +163,32 @@ func (nm *NetMonitor) loop() {
 	}
 }
 
+// WaitOnline blocks until the monitor has completed at least one check that
+// observed Online=true, ctx is cancelled, or max elapses. Wakes immediately
+// when onlineCh closes instead of polling on a timer.
+func (nm *NetMonitor) WaitOnline(ctx context.Context, max time.Duration) bool {
+	nm.mu.Lock()
+	if nm.last.Online && nm.last.CheckedAt != 0 {
+		nm.mu.Unlock()
+		return true
+	}
+	ch := nm.onlineCh
+	nm.mu.Unlock()
+	if ch == nil {
+		return true
+	}
+	timer := time.NewTimer(max)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
 func (nm *NetMonitor) check() {
 	status := checkConnectivity()
 	sig := localAddrSignature()
@@ -168,6 +196,13 @@ func (nm *NetMonitor) check() {
 	nm.mu.Lock()
 	changed := status.Online != nm.last.Online
 	nm.last = status
+	if status.Online && nm.onlineCh != nil {
+		select {
+		case <-nm.onlineCh:
+		default:
+			close(nm.onlineCh)
+		}
+	}
 	handler := nm.handler
 	// The very first tick establishes the baseline rather than reporting a
 	// change: at startup nothing has cached a previous network identity yet, so
@@ -303,14 +338,41 @@ func NetworkFingerprint() string {
 
 
 func checkConnectivity() NetworkStatus {
+	if len(checkHosts) == 0 {
+		return NetworkStatus{
+			Online:    false,
+			CheckedAt: time.Now().Unix(),
+			Error:     "all connectivity checks failed",
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	type dialRes struct {
+		ok      bool
+		latency int64
+	}
+	ch := make(chan dialRes, len(checkHosts))
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
 	for _, host := range checkHosts {
-		start := time.Now()
-		conn, err := net.DialTimeout("tcp", host, 3*time.Second)
-		if err == nil {
-			conn.Close()
+		go func(h string) {
+			start := time.Now()
+			conn, err := dialer.DialContext(ctx, "tcp", h)
+			if err == nil {
+				_ = conn.Close()
+				ch <- dialRes{ok: true, latency: time.Since(start).Milliseconds()}
+				return
+			}
+			ch <- dialRes{}
+		}(host)
+	}
+	for range checkHosts {
+		r := <-ch
+		if r.ok {
+			cancel()
 			return NetworkStatus{
 				Online:    true,
-				Latency:   time.Since(start).Milliseconds(),
+				Latency:   r.latency,
 				CheckedAt: time.Now().Unix(),
 			}
 		}

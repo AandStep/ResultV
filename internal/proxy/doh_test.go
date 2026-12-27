@@ -16,10 +16,12 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestParseDoHJSONAnswer(t *testing.T) {
@@ -69,5 +71,37 @@ func TestResolveServerIPsViaDoH_LiteralAndEmptyShortCircuit(t *testing.T) {
 	}
 	if got := resolveServerIPsViaDoH(""); got != nil {
 		t.Fatalf("empty host must short-circuit to nil, got %v", got)
+	}
+}
+
+func TestResolveServerIPsViaDoHContext_RacesEndpoints(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(1200 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer slow.Close()
+
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/dns-json")
+		_, _ = w.Write([]byte(`{"Status":0,"Answer":[{"type":1,"data":"203.0.113.44"}]}`))
+	}))
+	defer fast.Close()
+
+	prev := dohEndpoints
+	dohEndpoints = []string{slow.URL, fast.URL}
+	t.Cleanup(func() { dohEndpoints = prev })
+
+	start := time.Now()
+	got := resolveServerIPsViaDoHContext(context.Background(), "node.example.com")
+	elapsed := time.Since(start)
+	if !reflect.DeepEqual(got, []string{"203.0.113.44"}) {
+		t.Fatalf("got %v, want [203.0.113.44]", got)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("DoH race waited for slow endpoint: %v", elapsed)
 	}
 }

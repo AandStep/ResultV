@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"resultproxy-wails/internal/config"
 	"resultproxy-wails/internal/proxy"
@@ -154,6 +155,108 @@ func TestRelayPairPingCachesBestAndNeverReturnsEmptyCandidates(t *testing.T) {
 	fallback := app.ResolveAutoCandidates(pair.ID)
 	if len(fallback) != 2 || fallback[0].IP != "45.145.59.107" || fallback[1].IP != "93.188.187.44" {
 		t.Fatalf("fallback candidates when all pings fail = %+v, want both endpoints", fallback)
+	}
+}
+
+func TestRelayPairPriorityGraceWindowDoesNotWaitForDeadPeer(t *testing.T) {
+	oldGrace := relayPairGraceWindow
+	relayPairGraceWindow = 80 * time.Millisecond
+	t.Cleanup(func() { relayPairGraceWindow = oldGrace })
+
+	cm := config.NewManager(config.NewCryptoServiceWithID("relay-grace-test"))
+	if err := cm.Init(t.TempDir()); err != nil {
+		t.Fatalf("config init: %v", err)
+	}
+	app := NewApp()
+	app.config = cm
+
+	pair := proxy.BuildRelayPairEntry(proxy.AutoGroup{
+		Name: "🇳🇱 Нидерланды | Каскад XHTTP",
+		Members: []config.ProxyEntry{
+			{ID: "m1", Name: "NL", IP: "45.145.59.107", Port: 8443, Type: "VLESS"},
+			{ID: "m2", Name: "NL", IP: "93.188.187.44", Port: 8443, Type: "VLESS"},
+		},
+	}, "relay-nl-grace", "https://sub.example/s/1", "ResultV")
+	cfg := cm.GetConfig()
+	cfg.Proxies = []config.ProxyEntry{pair}
+	if err := cm.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	app.relayPingOverride = func(ep config.ProxyEntry, opts proxy.PingOptions) proxy.PingResultDTO {
+		if ep.IP == "45.145.59.107" {
+			// Dead/blackholed relay hangs for 2s
+			time.Sleep(2 * time.Second)
+			return proxy.PingResultDTO{Reachable: false, Reason: "timeout"}
+		}
+		return proxy.PingResultDTO{Reachable: true, LatencyMs: 35}
+	}
+
+	start := time.Now()
+	cands := app.ResolveAutoCandidates(pair.ID)
+	elapsed := time.Since(start)
+	if len(cands) != 2 || cands[0].IP != "93.188.187.44" {
+		t.Fatalf("expected live relay first, got %+v", cands)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("priority relay resolve waited for dead peer: %v", elapsed)
+	}
+}
+
+func TestRelayPairICMPListPingDoesNotPoisonConnectCache(t *testing.T) {
+	cm := config.NewManager(config.NewCryptoServiceWithID("relay-icmp-poison-test"))
+	if err := cm.Init(t.TempDir()); err != nil {
+		t.Fatalf("config init: %v", err)
+	}
+	app := NewApp()
+	app.config = cm
+
+	pair := proxy.BuildRelayPairEntry(proxy.AutoGroup{
+		Name: "🇳🇱 Нидерланды | Каскад XHTTP",
+		Members: []config.ProxyEntry{
+			{ID: "m1", Name: "NL", IP: "45.145.59.107", Port: 8443, Type: "VLESS"},
+			{ID: "m2", Name: "NL", IP: "93.188.187.44", Port: 8443, Type: "VLESS"},
+		},
+	}, "relay-nl-icmp", "https://sub.example/s/1", "ResultV")
+
+	cfg := cm.GetConfig()
+	cfg.Settings.PingType = config.PingTypeICMP
+	cfg.Proxies = []config.ProxyEntry{pair}
+	if err := cm.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	var observedConnectTypes []string
+	app.relayPingOverride = func(ep config.ProxyEntry, opts proxy.PingOptions) proxy.PingResultDTO {
+		if opts.Priority {
+			observedConnectTypes = append(observedConnectTypes, opts.Type)
+			if ep.IP == "45.145.59.107" {
+				return proxy.PingResultDTO{Reachable: false, CheckType: "cascade_https", Reason: "timeout"}
+			}
+			return proxy.PingResultDTO{Reachable: true, LatencyMs: 48, CheckType: "cascade_https"}
+		}
+		// Ingress-only ICMP ping reports broken primary as faster than backup.
+		if ep.IP == "45.145.59.107" {
+			return proxy.PingResultDTO{Reachable: true, LatencyMs: 12, CheckType: "icmp"}
+		}
+		return proxy.PingResultDTO{Reachable: true, LatencyMs: 55, CheckType: "icmp"}
+	}
+
+	_ = app.PingProxy(pair.ID, pair.IP, pair.Port, pair.Type)
+
+	// Connect-time resolve must ignore the unverified ICMP list ping and run
+	// an end-to-end PingTypeAuto probe instead.
+	cands := app.ResolveAutoCandidates(pair.ID)
+	if len(observedConnectTypes) == 0 {
+		t.Fatal("expected priority connect probe after ICMP list ping")
+	}
+	for _, gotType := range observedConnectTypes {
+		if gotType != config.PingTypeAuto {
+			t.Fatalf("connect probe used ping type %q, want %q", gotType, config.PingTypeAuto)
+		}
+	}
+	if len(cands) != 2 || cands[0].IP != "93.188.187.44" {
+		t.Fatalf("expected end-to-end healthy relay first, got %+v", cands)
 	}
 }
 

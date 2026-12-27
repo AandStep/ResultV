@@ -57,3 +57,27 @@ func TestProxySnapshotLifecycle(t *testing.T) {
 		t.Fatal("LeftoverActive should be false after the marker is removed")
 	}
 }
+
+func TestFlushDNSResolverCache_MissingProcFallsBack(t *testing.T) {
+	oldFind, oldCall, oldFallback := findDnsFlushProcFn, callDnsFlushProcFn, flushDNSFallbackCmdFn
+	t.Cleanup(func() {
+		findDnsFlushProcFn, callDnsFlushProcFn, flushDNSFallbackCmdFn = oldFind, oldCall, oldFallback
+	})
+
+	nativeCalled, fallbackCalled := false, false
+	findDnsFlushProcFn = func() error { return os.ErrNotExist }
+	callDnsFlushProcFn = func() { nativeCalled = true }
+	flushDNSFallbackCmdFn = func() { fallbackCalled = true }
+
+	flushDNSResolverCache()
+	if nativeCalled || !fallbackCalled {
+		t.Fatalf("missing proc must use fallback: native=%v fallback=%v", nativeCalled, fallbackCalled)
+	}
+
+	nativeCalled, fallbackCalled = false, false
+	findDnsFlushProcFn = func() error { return nil }
+	flushDNSResolverCache()
+	if !nativeCalled || fallbackCalled {
+		t.Fatalf("available proc must use native fast path: native=%v fallback=%v", nativeCalled, fallbackCalled)
+	}
+}

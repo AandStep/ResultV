@@ -16,6 +16,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -71,7 +72,11 @@ func parseDoHJSONAnswer(body []byte) []string {
 // queryDoHEndpoint performs one JSON-DoH A-record lookup against endpoint.
 // Returns nil on any error so callers can fall through to the next endpoint.
 func queryDoHEndpoint(client *http.Client, endpoint, host string) []string {
-	req, err := http.NewRequest(http.MethodGet,
+	return queryDoHEndpointContext(context.Background(), client, endpoint, host)
+}
+
+func queryDoHEndpointContext(ctx context.Context, client *http.Client, endpoint, host string) []string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("%s?name=%s&type=A", endpoint, url.QueryEscape(host)), nil)
 	if err != nil {
 		return nil
@@ -92,23 +97,45 @@ func queryDoHEndpoint(client *http.Client, endpoint, host string) []string {
 	return parseDoHJSONAnswer(body)
 }
 
-// resolveServerIPsViaDoH resolves host to IPv4 via DoH-over-IP, trying each
-// endpoint until one answers. Best-effort: an empty result leaves caller
-// behaviour unchanged. Used as a fallback when the OS resolver returns nothing
-// for a domain server (censored UDP/53) before the connect path gives up. The
-// transport disables any inherited proxy so the lookup goes out the physical
-// interface directly (this runs before the system-DNS override / TUN is up).
+// resolveServerIPsViaDoH resolves host to IPv4 via DoH-over-IP, racing all
+// endpoints in parallel and taking the first non-empty answer.
 func resolveServerIPsViaDoH(host string) []string {
+	return resolveServerIPsViaDoHContext(context.Background(), host)
+}
+
+// resolveServerIPsViaDoHContext is the cancellable form of
+// resolveServerIPsViaDoH. Racing all endpoints in parallel avoids burning a
+// full 1.5s timeout on a blocked/throttled first endpoint (e.g. 1.1.1.1 in RU)
+// before reaching the second one.
+func resolveServerIPsViaDoHContext(parent context.Context, host string) []string {
 	host = strings.TrimSpace(host)
-	if host == "" || net.ParseIP(host) != nil {
+	if host == "" || net.ParseIP(host) != nil || len(dohEndpoints) == 0 {
 		return nil
 	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, dohQueryTimeout)
+	defer cancel()
+
 	client := &http.Client{
 		Timeout:   dohQueryTimeout,
-		Transport: &http.Transport{Proxy: nil},
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
 	}
+
+	if len(dohEndpoints) == 1 {
+		return queryDoHEndpointContext(ctx, client, dohEndpoints[0], host)
+	}
+
+	results := make(chan []string, len(dohEndpoints))
 	for _, ep := range dohEndpoints {
-		if ips := queryDoHEndpoint(client, ep, host); len(ips) > 0 {
+		go func(endpoint string) {
+			results <- queryDoHEndpointContext(ctx, client, endpoint, host)
+		}(ep)
+	}
+	for range dohEndpoints {
+		if ips := <-results; len(ips) > 0 {
+			cancel()
 			return ips
 		}
 	}

@@ -117,10 +117,14 @@ const (
 // Phase timing budgets for RankAutoCandidates. Declared as vars so unit tests
 // can exercise early-cutoff paths in milliseconds without sleeping seconds.
 var (
-	autoPhase1GraceWindow = 450 * time.Millisecond
-	autoPhase1HardTimeout = 2200 * time.Millisecond
-	autoPhase2GraceWindow = 500 * time.Millisecond
-	autoPhase2HardTimeout = 2200 * time.Millisecond
+	autoPhase1GraceWindow        = 450 * time.Millisecond
+	autoPhase1HardTimeout        = 2200 * time.Millisecond
+	autoPhase2GraceWindow        = 500 * time.Millisecond
+	autoPhase2HardTimeout        = 2200 * time.Millisecond
+	autoCascadePhase1MinOK       = 3
+	autoCascadePhase1GraceWindow = 450 * time.Millisecond
+	autoCascadePhase1SoftTimeout = 3500 * time.Millisecond
+	autoCascadePhase1HardTimeout = 6500 * time.Millisecond
 )
 
 type autoSweepCacheEntry struct {
@@ -572,6 +576,80 @@ func RankAutoCandidates(ctx context.Context, members []config.ProxyEntry, previo
 	return executeAutoSweep(ctx, cacheKey, members, previousKey, flight)
 }
 
+// orderMembersForProbe returns a copy of members ordered so previously healthy,
+// fast nodes are probed first, unknown nodes second, and recently failed/dead
+// nodes last. For semaphore-limited sweeps (notably cascade AUTO groups), this
+// puts known-working nodes in wave 1 so minOK+graceWindow finishes in ~1s
+// instead of burning multiple waves on dead members first.
+func orderMembersForProbe(members []config.ProxyEntry, previousKey string) []config.ProxyEntry {
+	if len(members) <= 1 {
+		return members
+	}
+	type ranked struct {
+		entry       config.ProxyEntry
+		tier        int
+		isPrev      bool
+		ewmaRTT     float64
+		consecFails int
+		lastFailAt  time.Time
+	}
+	items := make([]ranked, len(members))
+	store := nodeStats()
+	for i, m := range members {
+		key := AutoNodeKey(m)
+		st := store.Get(key)
+		tier := 1 // unknown
+		switch {
+		case st.ConsecFails > 0 || st.LastReason != "":
+			tier = 2 // recently failed / dead
+		case st.EWMARTTms > 0 || !st.LastSuccessAt.IsZero():
+			tier = 0 // known healthy
+		case !st.LastFailAt.IsZero():
+			tier = 2
+		}
+		items[i] = ranked{
+			entry:       m,
+			tier:        tier,
+			isPrev:      previousKey != "" && key == previousKey,
+			ewmaRTT:     st.EWMARTTms,
+			consecFails: st.ConsecFails,
+			lastFailAt:  st.LastFailAt,
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		switch a.tier {
+		case 0:
+			if a.isPrev != b.isPrev {
+				return a.isPrev
+			}
+			aHasRTT, bHasRTT := a.ewmaRTT > 0, b.ewmaRTT > 0
+			if aHasRTT != bHasRTT {
+				return aHasRTT
+			}
+			if aHasRTT && a.ewmaRTT != b.ewmaRTT {
+				return a.ewmaRTT < b.ewmaRTT
+			}
+		case 2:
+			if a.consecFails != b.consecFails {
+				return a.consecFails < b.consecFails
+			}
+			if !a.lastFailAt.Equal(b.lastFailAt) {
+				return a.lastFailAt.Before(b.lastFailAt)
+			}
+		}
+		return false
+	})
+	out := make([]config.ProxyEntry, len(items))
+	for i, it := range items {
+		out[i] = it.entry
+	}
+	return out
+}
+
 func executeAutoSweep(ctx context.Context, cacheKey string, members []config.ProxyEntry, previousKey string, flight *autoSweepFlight) (candidates []config.ProxyEntry, diag AutoProbeDiagnostics) {
 	defer func() {
 		// Publish before waking the joiners: candidates/diag are the named
@@ -631,17 +709,28 @@ func executeAutoSweep(ctx context.Context, cacheKey string, members []config.Pro
 	}
 	if hasCascade {
 		// Cascade probes spin up a temporary sing-box engine (gated by
-		// pingEngineSem) and perform a warm HTTPS round-trip over two hops,
-		// which routinely takes 2-3s per wave. A 2.2s hard cutoff would abort
-		// every cascade node before it can answer, leaving the whole cascade
-		// AUTO group empty. Keep graceWindow once enough cascades answer, but
-		// let each cascade probe finish within its own 3s timeout.
-		phase1Budget.hardTimeout = 0
-		phase1Budget.graceWindow = 600 * time.Millisecond
+		// pingEngineSem) and perform a warm HTTPS round-trip over two hops.
+		// Three alive cascades are enough for connect + failover; softTimeout
+		// cuts off dead waves once at least one cascade has answered, while
+		// hardTimeout still leaves room for two waves so live nodes sitting in
+		// wave 2 are not dropped on a cold start.
+		cascadeMinOK := autoCascadePhase1MinOK
+		if probeableCount > 0 && probeableCount < cascadeMinOK {
+			cascadeMinOK = (probeableCount + 1) / 2
+			if cascadeMinOK < 1 {
+				cascadeMinOK = 1
+			}
+		}
+		phase1Budget.minOK = cascadeMinOK
+		phase1Budget.graceWindow = autoCascadePhase1GraceWindow
+		phase1Budget.softTimeout = autoCascadePhase1SoftTimeout
+		phase1Budget.hardTimeout = autoCascadePhase1HardTimeout
 	}
 
+	probeOrder := orderMembersForProbe(members, previousKey)
+
 	tPhase1 := time.Now()
-	fast := probeNodesWithBudget(ctx, members, DepthFast, resolved, nil, phase1Budget)
+	fast := probeNodesWithBudget(ctx, probeOrder, DepthFast, resolved, nil, phase1Budget)
 	diag.Phase1Dur = time.Since(tPhase1)
 	fast = dropEmptyKeyResults(fast)
 	diag.Phase1 = fast

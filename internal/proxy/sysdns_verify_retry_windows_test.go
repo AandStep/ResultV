@@ -135,3 +135,64 @@ func stubAdapterDNSSetters(t *testing.T) *adapterDNSCalls {
 	resetAdapterDNSPowerShellFn = func(int) error { calls.ps = true; return nil }
 	return calls
 }
+
+// Регрессия на баг +1.5-3.5с на каждом TUN-подключении: listAdapterDNSNative
+// отфильтровывает rvtun0 и отключённые адаптеры, но verifyAdapterDNS обязан
+// видеть rvtun0, иначе OverrideTunnelAdapter всегда проваливается в netsh → PS.
+func TestVerifyAdapterDNS_SeesTunnelAdapterWhileListFiltersItAndDownNICs(t *testing.T) {
+	oldList := listAllAdapterDNSNativeFn
+	t.Cleanup(func() { listAllAdapterDNSNativeFn = oldList })
+
+	listAllAdapterDNSNativeFn = func() ([]adapterDNS, error) {
+		return []adapterDNS{
+			{InterfaceIndex: 10, InterfaceAlias: "Ethernet", ServerAddresses: []string{"1.1.1.1"}},
+			{InterfaceIndex: 11, InterfaceAlias: "Wi-Fi", ServerAddresses: []string{"192.168.1.1"}, operDown: true},
+			{InterfaceIndex: 42, InterfaceAlias: tunInterfaceName, ServerAddresses: []string{"172.19.0.2"}},
+		}, nil
+	}
+
+	if !verifyAdapterDNS(42, []string{"172.19.0.2"}) {
+		t.Fatal("verifyAdapterDNS должен находить TUN-адаптер rvtun0")
+	}
+
+	phys, err := listAdapterDNSNative()
+	if err != nil {
+		t.Fatalf("listAdapterDNSNative: %v", err)
+	}
+	if len(phys) != 1 || phys[0].InterfaceIndex != 10 {
+		t.Fatalf("listAdapterDNSNative должен вернуть только активный физический адаптер, получили %+v", phys)
+	}
+}
+
+// Регрессия на баг +1.4-2.1с при Restore() на роутерах, раздающих дублирующийся
+// DNS (например ["192.168.0.1","192.168.0.1"]): раньше len(ServerAddresses)=2
+// сравнивалось с len(wantSet)=1, из-за чего verifyAdapterDNS всегда возвращал
+// false и уводил восстановление DNS из native (35ms) в PowerShell (1400-2100ms).
+func TestVerifyAdapterDNS_MatchesDuplicateAddresses(t *testing.T) {
+	oldList := listAllAdapterDNSNativeFn
+	t.Cleanup(func() { listAllAdapterDNSNativeFn = oldList })
+
+	listAllAdapterDNSNativeFn = func() ([]adapterDNS, error) {
+		return []adapterDNS{
+			{InterfaceIndex: 4, InterfaceAlias: "Ethernet", ServerAddresses: []string{"192.168.0.1", "192.168.0.1"}},
+		}, nil
+	}
+
+	if !verifyAdapterDNS(4, []string{"192.168.0.1", "192.168.0.1"}) {
+		t.Fatal("verifyAdapterDNS должен подтверждать дублирующиеся адреса в want и live")
+	}
+	if !verifyAdapterDNS(4, []string{"192.168.0.1"}) {
+		t.Fatal("verifyAdapterDNS должен подтверждать уникальный want при дублях в live")
+	}
+	if verifyAdapterDNS(4, []string{"192.168.0.1", "8.8.8.8"}) {
+		t.Fatal("verifyAdapterDNS не должен подтверждать неполное совпадение")
+	}
+
+	cmds, err := netshSetDNSCommands(4, []string{"192.168.0.1", "192.168.0.1"})
+	if err != nil {
+		t.Fatalf("netshSetDNSCommands: %v", err)
+	}
+	if len(cmds) != 1 {
+		t.Fatalf("netshSetDNSCommands должен дедуплицировать дубликаты, получили %d команд: %v", len(cmds), cmds)
+	}
+}

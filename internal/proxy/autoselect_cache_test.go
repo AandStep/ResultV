@@ -17,6 +17,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -566,5 +567,89 @@ func TestRankAutoCandidates_CascadeGroupIsNotCutOffByPhase1HardTimeout(t *testin
 	got, _ := RankAutoCandidates(context.Background(), members, "")
 	if len(got) != 2 {
 		t.Fatalf("каскадная группа не должна обрубаться по autoPhase1HardTimeout: ожидали 2 узла, получили %d", len(got))
+	}
+}
+
+func TestOrderMembersForProbe_HealthyFirstDeadLast(t *testing.T) {
+	store := NewNodeStatStore("")
+	oldStore := nodeStats()
+	SetNodeStatStore(store)
+	defer SetNodeStatStore(oldStore)
+
+	dead := config.ProxyEntry{ID: "dead", Type: "VLESS", IP: "10.0.0.1", Port: 443}
+	unknown := config.ProxyEntry{ID: "unknown", Type: "VLESS", IP: "10.0.0.2", Port: 443}
+	slowOK := config.ProxyEntry{ID: "slow", Type: "VLESS", IP: "10.0.0.3", Port: 443}
+	fastOK := config.ProxyEntry{ID: "fast", Type: "VLESS", IP: "10.0.0.4", Port: 443}
+
+	store.RecordProbe(AutoNodeKey(dead), 0, 0, false, "timeout")
+	store.RecordProbe(AutoNodeKey(slowOK), 250, 10, true, "")
+	store.RecordProbe(AutoNodeKey(fastOK), 60, 5, true, "")
+
+	ordered := orderMembersForProbe([]config.ProxyEntry{dead, unknown, slowOK, fastOK}, "")
+	want := []string{"fast", "slow", "unknown", "dead"}
+	for i, w := range want {
+		if ordered[i].ID != w {
+			t.Fatalf("position %d = %q, want %q (full order: %s,%s,%s,%s)",
+				i, ordered[i].ID, w, ordered[0].ID, ordered[1].ID, ordered[2].ID, ordered[3].ID)
+		}
+	}
+}
+
+func TestRankAutoCandidates_CascadeSoftTimeoutCutsDeadWaveOnceAliveFound(t *testing.T) {
+	stubProbeResolver(t)
+	oldCascade := cascadeProbe
+	oldTimeout := cascadeAutoProbeTimeout
+	oldSoft := autoCascadePhase1SoftTimeout
+	oldHard := autoCascadePhase1HardTimeout
+	oldGrace := autoCascadePhase1GraceWindow
+	defer func() {
+		cascadeProbe = oldCascade
+		cascadeAutoProbeTimeout = oldTimeout
+		autoCascadePhase1SoftTimeout = oldSoft
+		autoCascadePhase1HardTimeout = oldHard
+		autoCascadePhase1GraceWindow = oldGrace
+		ResetAutoSweepCache()
+	}()
+	ResetAutoSweepCache()
+
+	cascadeAutoProbeTimeout = 1500 * time.Millisecond
+	autoCascadePhase1SoftTimeout = 120 * time.Millisecond
+	autoCascadePhase1HardTimeout = 2 * time.Second
+	autoCascadePhase1GraceWindow = 40 * time.Millisecond
+
+	cascadeProbe = func(ctx context.Context, p ProxyConfig, bind string) (int64, bool, string) {
+		if p.Port == 443 {
+			select {
+			case <-ctx.Done():
+				return 0, false, "canceled"
+			case <-time.After(30 * time.Millisecond):
+				return 45, true, ""
+			}
+		}
+		// Remaining 7 cascades are dead and block until ctx cancels.
+		<-ctx.Done()
+		return 0, false, "timeout"
+	}
+
+	members := make([]config.ProxyEntry, 0, 8)
+	for i := 0; i < 8; i++ {
+		members = append(members, config.ProxyEntry{
+			ID:        fmt.Sprintf("c%d", i),
+			Type:      "VLESS",
+			IP:        "127.0.0.1",
+			Port:      443 + i,
+			AutoGroup: "⚡ Авто | Каскад",
+		})
+	}
+
+	start := time.Now()
+	got, _ := RankAutoCandidates(context.Background(), members, "")
+	elapsed := time.Since(start)
+
+	if len(got) != 1 || got[0].ID != "c0" {
+		t.Fatalf("expected 1 live cascade c0, got %+v", got)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("softTimeout should have cut off dead cascades quickly, took %v", elapsed)
 	}
 }

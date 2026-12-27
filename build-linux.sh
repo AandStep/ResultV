@@ -26,6 +26,9 @@ if [ -n "${MANIFEST_URL_OVERRIDE:-}" ]; then
 fi
 
 echo "==> wails build (linux/amd64) version=$VERSION"
+# Keep the binary compatible with baseline x86-64 CPUs (no x86-64-v2/v3/v4).
+export GOAMD64="${GOAMD64:-v1}"
+export CGO_CFLAGS="${CGO_CFLAGS:+$CGO_CFLAGS }-march=x86-64"
 # webkit2_41 selects libwebkit2gtk-4.1 (Ubuntu 22.04+/24.04, Debian 12+).
 # Drop the tag if you target distros that still ship webkit2gtk-4.0.
 # Feature tags (with_grpc, with_quic, …) come from wails.json ("build:tags");
@@ -41,6 +44,14 @@ BIN_PATH=$(find "$OUT_DIR" -maxdepth 2 -type f -name "ResultV" | head -n1)
 if [ -z "$BIN_PATH" ]; then
   echo "ERROR: ResultV binary not produced under $OUT_DIR" >&2
   exit 1
+fi
+
+if command -v readelf >/dev/null 2>&1; then
+  ISA_NOTE=$(readelf -n "$BIN_PATH" 2>/dev/null | grep -i "x86 ISA needed" || true)
+  if echo "$ISA_NOTE" | grep -qE "x86-64-v[2-9]"; then
+    echo "ERROR: $BIN_PATH requires elevated CPU ISA level ($ISA_NOTE); build on a baseline amd64 toolchain (e.g. ubuntu-24.04)" >&2
+    exit 1
+  fi
 fi
 
 echo "==> stage libcronet.so (sing-box naive / Cronet)"

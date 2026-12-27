@@ -18,6 +18,9 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,5 +186,51 @@ func TestLearnRealityMLKEMForConnectProbesOnlyUnknownNodes(t *testing.T) {
 	}
 	if got := m.learnRealityMLKEMForConnect(context.Background(), node); !got.RealityMLKEM || calls != 2 {
 		t.Fatalf("a learned node must not be probed again: mlkem=%v calls=%d", got.RealityMLKEM, calls)
+	}
+}
+
+func TestRealityMLKEMCachePersistsHashedKeysOnly(t *testing.T) {
+	resetRealityMLKEM(t)
+	oldPath := realityMLKEM.cachePath
+	t.Cleanup(func() {
+		realityMLKEM.Lock()
+		realityMLKEM.cachePath = oldPath
+		realityMLKEM.Unlock()
+	})
+
+	dir := t.TempDir()
+	loadRealityMLKEMCache(dir)
+	node := realityTestNode(t, 443)
+	key := realityNodeKey(node)
+	rememberRealityMLKEM(key, true)
+
+	// Wait briefly for async atomic persist.
+	cacheFile := filepath.Join(dir, realityMLKEMCacheFileName)
+	deadline := time.Now().Add(2 * time.Second)
+	var raw []byte
+	var err error
+	for time.Now().Before(deadline) {
+		raw, err = os.ReadFile(cacheFile)
+		if err == nil && len(raw) > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("expected persisted cache file: %v", err)
+	}
+	if strings.Contains(string(raw), "203.0.113.7") {
+		t.Fatalf("cache file must never leak plaintext server IP: %s", string(raw))
+	}
+
+	// Simulate fresh app restart: wipe in-memory map and reload from disk.
+	realityMLKEM.Lock()
+	realityMLKEM.m = map[string]bool{}
+	realityMLKEM.Unlock()
+	loadRealityMLKEMCache(dir)
+
+	need, known := knownRealityMLKEM(key)
+	if !known || !need {
+		t.Fatalf("expected reloaded MLKEM=true, got need=%v known=%v", need, known)
 	}
 }
