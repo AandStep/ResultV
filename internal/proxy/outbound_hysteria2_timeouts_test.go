@@ -131,4 +131,137 @@ func TestBuildProxyOutbound_NonHysteria2DoesNotSetTopLevelQUICTimeouts(t *testin
 		t.Fatalf("unexpected top-level QUIC timeouts on VLESS outbound: idle=%q keepalive=%q",
 			out.IdleTimeout, out.KeepAlivePeriod)
 	}
+	if out.BBRProfile != "" || out.InitialPacketSize != 0 || out.DisablePathMTUDiscovery {
+		t.Fatalf("unexpected Hysteria2 QUIC fields on VLESS outbound: bbr=%q pkt=%d dpmtud=%t",
+			out.BBRProfile, out.InitialPacketSize, out.DisablePathMTUDiscovery)
+	}
+}
+
+func TestBuildProxyOutbound_Hysteria2BBRProfileAndObfsMTUGuards(t *testing.T) {
+	t.Run("defaults conservative BBR and leaves plain PMTUD untouched", func(t *testing.T) {
+		cfg := ProxyConfig{
+			Type:     "HYSTERIA2",
+			IP:       "203.0.113.10",
+			Port:     443,
+			Password: "secret",
+			Extra:    json.RawMessage(`{"sni":"cdn.example.com"}`),
+		}
+		out := buildProxyOutbound(cfg)
+		if out.BBRProfile != "conservative" {
+			t.Fatalf("BBRProfile = %q, want conservative", out.BBRProfile)
+		}
+		if out.InitialPacketSize != 0 || out.DisablePathMTUDiscovery {
+			t.Fatalf("plain HY2 should not override MTU/PMTUD: pkt=%d dpmtud=%t",
+				out.InitialPacketSize, out.DisablePathMTUDiscovery)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: cfg, Mode: ProxyModeTunnel}))
+	})
+
+	t.Run("salamander and gecko set safe initial packet size and disable blind PMTUD", func(t *testing.T) {
+		for _, obfs := range []string{"salamander", "gecko"} {
+			cfg := ProxyConfig{
+				Type:     "HYSTERIA2",
+				IP:       "203.0.113.10",
+				Port:     24000,
+				Password: "secret",
+				Extra:    json.RawMessage(`{"sni":"cdn.example.com","obfs_type":"` + obfs + `","obfs_password":"pw"}`),
+			}
+			out := buildProxyOutbound(cfg)
+			if out.BBRProfile != "conservative" {
+				t.Fatalf("%s: BBRProfile = %q, want conservative", obfs, out.BBRProfile)
+			}
+			if out.InitialPacketSize != 1350 || !out.DisablePathMTUDiscovery {
+				t.Fatalf("%s: pkt=%d dpmtud=%t, want 1350 and true", obfs, out.InitialPacketSize, out.DisablePathMTUDiscovery)
+			}
+			raw, err := json.Marshal(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded option.Hysteria2OutboundOptions
+			if err := sbjson.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("%s: unmarshal Hysteria2OutboundOptions: %v", obfs, err)
+			}
+			if decoded.BBRProfile != "conservative" || decoded.InitialPacketSize != 1350 || !decoded.DisablePathMTUDiscovery {
+				t.Fatalf("%s: decoded bbr=%q pkt=%d dpmtud=%t",
+					obfs, decoded.BBRProfile, decoded.InitialPacketSize, decoded.DisablePathMTUDiscovery)
+			}
+			assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: cfg, Mode: ProxyModeTunnel}))
+		}
+	})
+
+	t.Run("explicit overrides honored and invalid values guarded", func(t *testing.T) {
+		valid := ProxyConfig{
+			Type:     "HYSTERIA2",
+			IP:       "203.0.113.10",
+			Port:     24000,
+			Password: "secret",
+			Extra: json.RawMessage(`{
+				"sni":"cdn.example.com",
+				"obfs_type":"salamander",
+				"obfs_password":"pw",
+				"bbr_profile":"standard",
+				"initial_packet_size":1280,
+				"disable_path_mtu_discovery":false
+			}`),
+		}
+		out := buildProxyOutbound(valid)
+		if out.BBRProfile != "standard" || out.InitialPacketSize != 1280 || out.DisablePathMTUDiscovery {
+			t.Fatalf("explicit overrides not honored: bbr=%q pkt=%d dpmtud=%t",
+				out.BBRProfile, out.InitialPacketSize, out.DisablePathMTUDiscovery)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: valid, Mode: ProxyModeTunnel}))
+
+		invalid := ProxyConfig{
+			Type:     "HYSTERIA2",
+			IP:       "203.0.113.10",
+			Port:     24000,
+			Password: "secret",
+			Extra: json.RawMessage(`{
+				"sni":"cdn.example.com",
+				"obfs_type":"salamander",
+				"obfs_password":"pw",
+				"bbr_profile":"turbo-bogus",
+				"initial_packet_size":900
+			}`),
+		}
+		outInv := buildProxyOutbound(invalid)
+		if outInv.BBRProfile != "conservative" || outInv.InitialPacketSize != 1350 {
+			t.Fatalf("invalid values not guarded: bbr=%q pkt=%d", outInv.BBRProfile, outInv.InitialPacketSize)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: invalid, Mode: ProxyModeTunnel}))
+	})
+
+	t.Run("Xray JSON finalmask quicParams bbrProfile round-trips", func(t *testing.T) {
+		body := `[{
+			"remarks": "NL Hy2",
+			"outbounds": [{
+				"tag": "proxy",
+				"protocol": "hysteria",
+				"settings": {"address": "203.0.113.10", "port": 24000, "version": 2},
+				"streamSettings": {
+					"network": "hysteria",
+					"hysteriaSettings": {"version": 2, "auth": "secret"},
+					"security": "tls",
+					"tlsSettings": {"serverName": "cdn.example.com", "alpn": ["h3"]},
+					"finalmask": {
+						"udp": [{"type": "salamander", "settings": {"password": "mask"}}],
+						"quicParams": {"congestion": "bbr", "bbrProfile": "aggressive"}
+					}
+				}
+			}]
+		}]`
+		entries, err := ParseSubscriptionBody(body)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("ParseSubscriptionBody: entries=%d err=%v", len(entries), err)
+		}
+		cfg := ProxyConfig{
+			Type: entries[0].Type, IP: entries[0].IP, Port: entries[0].Port,
+			Password: entries[0].Password, Extra: entries[0].Extra,
+		}
+		out := buildProxyOutbound(cfg)
+		if out.BBRProfile != "aggressive" || out.InitialPacketSize != 1350 || !out.DisablePathMTUDiscovery {
+			t.Fatalf("round-trip got bbr=%q pkt=%d dpmtud=%t", out.BBRProfile, out.InitialPacketSize, out.DisablePathMTUDiscovery)
+		}
+		assertCoreAcceptsConfig(t, mustBuildTunnelModeConfig(t, EngineConfig{Proxy: cfg, Mode: ProxyModeTunnel}))
+	})
 }

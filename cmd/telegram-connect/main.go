@@ -49,6 +49,7 @@ func main() {
 		XHTTPPath:    os.Getenv("ACCESS_XHTTP_PATH"),
 		PublicKey:    os.Getenv("ACCESS_PUBLIC_KEY"),
 		ShortID:      os.Getenv("ACCESS_SHORT_ID"),
+		Logf:         log.Printf,
 	})
 	if access != nil {
 		go access.RunSweeper(context.Background(), func(err error) { log.Printf("access sweep: %v", err) })

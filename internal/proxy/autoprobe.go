@@ -711,15 +711,23 @@ func autoProbeWantsTLS(extra map[string]interface{}) bool {
 // autoProbeTLSParams derives the SNI and ALPN to present. Protocols that never
 // wrap in TLS report wantTLS=false so the stage is skipped for them.
 func autoProbeTLSParams(e config.ProxyEntry) (sni string, alpn []string, wantTLS bool) {
-	protoType := strings.ToUpper(strings.TrimSpace(e.Type))
+	return tlsProbeParams(e.Type, e.IP, e.Extra)
+}
+
+// tlsProbeParams is the shared TLS/Reality detection used by both the AUTO
+// sweep (autoProbeTLSParams) and manual direct ping (Manager.pingDirect).
+// Keeping one implementation guarantees manual ping and AUTO never disagree on
+// whether a VLESS/VMess/Trojan node speaks TLS.
+func tlsProbeParams(proxyType, ip string, extraJSON json.RawMessage) (sni string, alpn []string, wantTLS bool) {
+	protoType := strings.ToUpper(strings.TrimSpace(proxyType))
 	switch protoType {
-	case "SS", "SHADOWSOCKS", "WIREGUARD", "AMNEZIAWG", "HYSTERIA2":
+	case "SS", "SHADOWSOCKS", "WIREGUARD", "AMNEZIAWG", "HYSTERIA2", "TUIC":
 		return "", nil, false
 	}
 
 	extra := map[string]interface{}{}
-	if len(e.Extra) > 0 {
-		_ = json.Unmarshal(e.Extra, &extra)
+	if len(extraJSON) > 0 {
+		_ = json.Unmarshal(extraJSON, &extra)
 	}
 
 	wantTLS = autoProbeWantsTLS(extra)
@@ -730,7 +738,7 @@ func autoProbeTLSParams(e config.ProxyEntry) (sni string, alpn []string, wantTLS
 	// protocol-specific override here too, or every Trojan node with a bare
 	// Extra (the common case) would silently skip the stage that is its
 	// whole point.
-	if !wantTLS && protoType == "TROJAN" && !extraSecurityExplicitlyNone(extra) {
+	if !wantTLS && (protoType == "TROJAN" || protoType == "NAIVEPROXY" || protoType == "NAIVE") && !extraSecurityExplicitlyNone(extra) {
 		wantTLS = true
 	}
 	if !wantTLS {
@@ -742,7 +750,10 @@ func autoProbeTLSParams(e config.ProxyEntry) (sni string, alpn []string, wantTLS
 		sni = getStringField(extra, "serverName", "")
 	}
 	if sni == "" {
-		sni = strings.TrimSpace(e.IP)
+		sni = getStringField(extra, "server_name", "")
+	}
+	if sni == "" {
+		sni = strings.TrimSpace(ip)
 	}
 
 	if raw := getStringField(extra, "alpn", ""); raw != "" {

@@ -94,7 +94,20 @@ func (g *SubscriptionGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		header.Del(h)
 	}
 
-	if g.access == nil || r.Method != http.MethodGet || resp.StatusCode != http.StatusOK || !g.expired(resp.Header) {
+	if g.access == nil || r.Method != http.MethodGet || resp.StatusCode != http.StatusOK {
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	expiredAge, isExpired := g.expiredAge(resp.Header)
+	if !isExpired {
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	if expiredAge > ExpiredAccessWindow {
+		g.access.logf("access skipped: reason=expired_window expired_days=%d ua=%q ip=%s",
+			int(expiredAge/(24*time.Hour)), sanitizeText(r.UserAgent(), maxUALen), requestClientIP(r))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 		return
@@ -104,7 +117,12 @@ func (g *SubscriptionGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Bad gateway", http.StatusBadGateway)
 		return
 	}
-	if lease, err := g.access.issue(r.Context(), "sub:"+match[1]); err == nil {
+	if lease, err := g.access.issue(r.Context(), "sub:"+match[1], accessOrigin{
+		Source:    "expired_sub",
+		ShortUUID: match[1],
+		UserAgent: r.UserAgent(),
+		ClientIP:  requestClientIP(r),
+	}); err == nil {
 		if extended, ok := g.access.appendTo(body, resp.Header.Get("Content-Type"), lease); ok {
 			body = extended
 		}
@@ -114,13 +132,21 @@ func (g *SubscriptionGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(body)
 }
 
-func (g *SubscriptionGateway) expired(h http.Header) bool {
+func (g *SubscriptionGateway) expiredAge(h http.Header) (time.Duration, bool) {
 	m := userinfoField.FindStringSubmatch(h.Get("Subscription-Userinfo"))
 	if m == nil {
-		return false
+		return 0, false
 	}
 	expire, err := strconv.ParseInt(m[1], 10, 64)
-	return err == nil && expire > 0 && expire <= g.now().Unix()
+	if err != nil || expire <= 0 {
+		return 0, false
+	}
+	now := g.now()
+	expireTime := time.Unix(expire, 0)
+	if expireTime.After(now) {
+		return 0, false
+	}
+	return now.Sub(expireTime), true
 }
 
 // appendTo adds the access server in the format the subscription already uses:

@@ -48,6 +48,7 @@ const defaultSettings = {
     pingType: "auto",
     pingTestUrl: "",
     pingTimeoutSec: 3,
+    pingAntiDpi: true,
 };
 
 export const useAppConfig = (addLog) => {
@@ -78,6 +79,7 @@ export const useAppConfig = (addLog) => {
     const [isApplyingMode, setIsApplyingMode] = useState(false);
     const [appDialog, setAppDialog] = useState({
         isOpen: false,
+        id: "",
         title: "",
         message: "",
         variant: "info",
@@ -85,6 +87,7 @@ export const useAppConfig = (addLog) => {
         confirmText: "",
         cancelText: "",
     });
+    const activeDialogIdRef = useRef("");
     const confirmResolverRef = useRef(null);
     const dialogConfirmRef = useRef(null);
     const dialogSecondaryRef = useRef(null);
@@ -98,6 +101,7 @@ export const useAppConfig = (addLog) => {
 
     const resetDialog = useCallback(() => ({
         isOpen: false,
+        id: "",
         title: "",
         message: "",
         variant: "info",
@@ -107,7 +111,9 @@ export const useAppConfig = (addLog) => {
     }), []);
 
     const closeAppDialog = useCallback((confirmed = false) => {
+        activeDialogIdRef.current = "";
         dialogConfirmRef.current = null;
+        dialogSecondaryRef.current = null;
         if (confirmResolverRef.current) {
             confirmResolverRef.current(confirmed);
             confirmResolverRef.current = null;
@@ -115,11 +121,18 @@ export const useAppConfig = (addLog) => {
         setAppDialog(resetDialog());
     }, [resetDialog]);
 
+    const dismissAlertDialog = useCallback((id) => {
+        if (!id || activeDialogIdRef.current !== id) return;
+        closeAppDialog(false);
+    }, [closeAppDialog]);
+
     const showAlertDialog = useCallback((options = {}) => {
         if (confirmResolverRef.current) {
             confirmResolverRef.current(false);
             confirmResolverRef.current = null;
         }
+        const dialogId = typeof options.id === "string" ? options.id : "";
+        activeDialogIdRef.current = dialogId;
         dialogConfirmRef.current =
             typeof options.onConfirmAction === "function"
                 ? options.onConfirmAction
@@ -130,6 +143,7 @@ export const useAppConfig = (addLog) => {
                 : null;
         setAppDialog({
             isOpen: true,
+            id: dialogId,
             title: options.title || "",
             message: options.message || "",
             variant: options.variant || "info",
@@ -142,7 +156,9 @@ export const useAppConfig = (addLog) => {
 
     const handleAppDialogConfirm = useCallback(async () => {
         const fn = dialogConfirmRef.current;
+        activeDialogIdRef.current = "";
         dialogConfirmRef.current = null;
+        dialogSecondaryRef.current = null;
         if (confirmResolverRef.current) {
             confirmResolverRef.current(true);
             confirmResolverRef.current = null;
@@ -177,7 +193,10 @@ export const useAppConfig = (addLog) => {
     }, [handleAppDialogConfirm]);
 
     const showConfirmDialog = useCallback((options = {}) => {
+        const dialogId = typeof options.id === "string" ? options.id : "";
+        activeDialogIdRef.current = dialogId;
         dialogConfirmRef.current = null;
+        dialogSecondaryRef.current = null;
         if (confirmResolverRef.current) {
             confirmResolverRef.current(false);
             confirmResolverRef.current = null;
@@ -187,6 +206,7 @@ export const useAppConfig = (addLog) => {
             confirmResolverRef.current = resolve;
             setAppDialog({
                 isOpen: true,
+                id: dialogId,
                 title: options.title || "",
                 message: options.message || "",
                 variant: options.variant || "warning",
@@ -618,6 +638,7 @@ export const useAppConfig = (addLog) => {
         setSubscriptions,
         appDialog,
         showAlertDialog,
+        dismissAlertDialog,
         showConfirmDialog,
         closeAppDialog,
         handleAppDialogConfirm,

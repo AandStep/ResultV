@@ -264,6 +264,10 @@ export const SETTINGS_PAGE_TEXT = {
       title: "Тайм-аут пинга",
       desc: "Сколько ждать ответа, прежде чем считать узел недоступным.",
     },
+    pingAntiDpi: {
+      title: "Анти-DPI проверка",
+      desc: "Проверяет реальную передачу данных (48 КБ) через узел. Ловит динамические блокировки после 16 КБ и падение QUIC/SNI.",
+    },
   },
 };
 
@@ -364,6 +368,7 @@ export default function SettingsPage({
      узел. При «Авто» и ICMP запроса нет, и поле гасим, чтобы не обещать
      влияния, которого у него сейчас нет. */
   const pingUsesURL = pingType === "http_get" || pingType === "http_head";
+  const pingSupportsAntiDPI = pingType === "auto" || pingType === "http_get";
   const pingTestUrl = values.pingTestUrl ?? "";
   const pingUrlInvalid =
     pingUsesURL &&
@@ -594,6 +599,16 @@ export default function SettingsPage({
             value={String(values.pingTimeoutSec || 3)}
             onChange={(next) => onChange?.("pingTimeoutSec", next)}
             aria-label={rows.pingTimeout.title}
+          />
+        </Row>
+        <Row
+          title={rows.pingAntiDpi.title}
+          description={rows.pingAntiDpi.desc}
+        >
+          <Tumbler
+            checked={pingSupportsAntiDPI && values.pingAntiDpi !== false}
+            disabled={!pingSupportsAntiDPI}
+            onChange={set("pingAntiDpi")}
           />
         </Row>
       </>

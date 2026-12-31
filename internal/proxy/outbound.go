@@ -514,9 +514,13 @@ func buildProxyOutbound(proxy ProxyConfig) SBOutbound {
 // failed tunnel health checks (2 × 12 s). Plain HY2 keeps the core's
 // Chrome transport parameters, which pin the idle timeout to 30 s.
 const (
-	hysteria2HandshakeTimeout = "3s"
-	hysteria2IdleTimeout      = "15s"
-	hysteria2KeepAlivePeriod  = "5s"
+	hysteria2HandshakeTimeout     = "3s"
+	hysteria2IdleTimeout          = "15s"
+	hysteria2KeepAlivePeriod      = "5s"
+	hysteria2DefaultBBRProfile    = "conservative"
+	hysteria2ObfsInitialPktSize   = 1350
+	hysteria2MinInitialPacketSize = 1200
+	hysteria2MaxInitialPacketSize = 1452
 )
 
 func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
@@ -549,6 +553,7 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 			HopIntervalMax:  hopIntervalMax,
 			IdleTimeout:     hysteria2DurationFromExtra(extra, "idle_timeout", "idleTimeout", hysteria2IdleTimeout),
 			KeepAlivePeriod: hysteria2DurationFromExtra(extra, "keep_alive_period", "keepAlivePeriod", hysteria2KeepAlivePeriod),
+			BBRProfile:      hysteria2BBRProfileFromExtra(extra),
 		}
 		if sni := getStringField(extra, "sni", getStringField(extra, "server_name", "")); sni != "" || getBoolField(extra, "insecure") {
 			out.TLS = &SBOutboundTLS{
@@ -600,6 +605,9 @@ func buildProxyOutboundRaw(proxy ProxyConfig) SBOutbound {
 			// so use the configured QUIC limits for these connections.
 			out.DisableChromeParrot = true
 		}
+		hasObfs := out.Obfs != nil
+		out.InitialPacketSize = hysteria2InitialPacketSizeFromExtra(extra, hasObfs)
+		out.DisablePathMTUDiscovery = hysteria2DisablePMTUDFromExtra(extra, hasObfs)
 		return out
 
 	case "SOCKS5", "SOCKS", "socks", "socks5":
@@ -926,6 +934,50 @@ func hysteria2DurationFromExtra(extra map[string]interface{}, snake, camel, fall
 		return normalized
 	}
 	return fallback
+}
+
+// knownHysteria2BBRProfiles mirrors sing-quic's congestion_meta2.ParseProfile.
+// Any unrecognized value aborts NewClient, so invalid values fall back to the
+// conservative profile (lower cwnd gain and active overshoot avoidance, keeping
+// real-time UDP latency flatter under concurrent downloads/streams).
+var knownHysteria2BBRProfiles = map[string]bool{
+	"standard":     true,
+	"conservative": true,
+	"aggressive":   true,
+}
+
+func hysteria2BBRProfileFromExtra(extra map[string]interface{}) string {
+	raw := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		getStringField(extra, "bbr_profile", ""),
+		getStringField(extra, "bbrProfile", ""),
+	)))
+	if knownHysteria2BBRProfiles[raw] {
+		return raw
+	}
+	return hysteria2DefaultBBRProfile
+}
+
+// hysteria2InitialPacketSizeFromExtra picks the QUIC initial packet size.
+// Salamander/Gecko wrap the raw UDP socket without exposing syscall.Conn for
+// OOB DF/EMSGSIZE path MTU discovery and add an 8-byte salt header. Pinning
+// 1350 bytes (1386 bytes IPv4 on wire) stays safely inside PPPoE (1492) and
+// mobile (1420) MTUs while still fitting ~1200-byte WebRTC video RTP frames in
+// a single QUIC DATAGRAM without 2-way fragmentation.
+func hysteria2InitialPacketSizeFromExtra(extra map[string]interface{}, hasObfs bool) int {
+	if sz := intFromExtra(extra, "initial_packet_size", "initialPacketSize"); sz >= hysteria2MinInitialPacketSize && sz <= hysteria2MaxInitialPacketSize {
+		return sz
+	}
+	if hasObfs {
+		return hysteria2ObfsInitialPktSize
+	}
+	return 0
+}
+
+func hysteria2DisablePMTUDFromExtra(extra map[string]interface{}, hasObfs bool) bool {
+	if b := boolPtrFromExtra(extra, "disablePathMTUDiscovery", "disable_path_mtu_discovery"); b != nil {
+		return *b
+	}
+	return hasObfs
 }
 
 func normalizeHopDuration(raw string) (string, time.Duration) {

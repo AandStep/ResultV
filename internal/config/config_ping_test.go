@@ -82,3 +82,21 @@ func TestValidatePingTestURLRejectsPlainHTTP(t *testing.T) {
 		t.Fatalf("valid https rejected: %v", err)
 	}
 }
+
+func TestEffectivePingAntiDPIDefaultsOn(t *testing.T) {
+	if !(AppSettings{}).EffectivePingAntiDPI() {
+		t.Fatal("legacy config without pingAntiDpi must default to true")
+	}
+	off := false
+	if (AppSettings{PingAntiDPI: &off}).EffectivePingAntiDPI() {
+		t.Fatal("explicit false must be respected")
+	}
+	on := true
+	if !(AppSettings{PingAntiDPI: &on}).EffectivePingAntiDPI() {
+		t.Fatal("explicit true must be respected")
+	}
+	cfg := DefaultConfig()
+	if cfg.Settings.PingAntiDPI == nil || !*cfg.Settings.PingAntiDPI {
+		t.Fatal("DefaultConfig must enable PingAntiDPI explicitly")
+	}
+}

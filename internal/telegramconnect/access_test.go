@@ -17,11 +17,13 @@ import (
 )
 
 type fakeRemnawave struct {
-	mu      sync.Mutex
-	created []map[string]any
-	deleted []string
-	users   []map[string]any
-	fail    bool
+	mu            sync.Mutex
+	created       []map[string]any
+	deleted       []string
+	users         []map[string]any
+	getUsersCalls int
+	fail          bool
+	failGetUsers  bool
 }
 
 func (f *fakeRemnawave) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +47,11 @@ func (f *fakeRemnawave) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id": 1000 + n, "vlessUuid": fmt.Sprintf("00000000-0000-4000-8000-%012d", n),
 		}})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/users":
+		f.getUsersCalls++
+		if f.failGetUsers {
+			http.Error(w, "lookup boom", http.StatusInternalServerError)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"users": f.users, "total": len(f.users)}})
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/users/"):
 		f.deleted = append(f.deleted, strings.TrimPrefix(r.URL.Path, "/api/users/"))
@@ -354,5 +361,165 @@ func TestIsAccessSubscription(t *testing.T) {
 		if got := IsAccessSubscription(raw); got != want {
 			t.Errorf("IsAccessSubscription(%q) = %v", raw, got)
 		}
+	}
+}
+
+func TestGatewaySkipsSubscriptionsExpiredBeyondWindow(t *testing.T) {
+	panel := &fakeRemnawave{}
+	access := newTestAccess(t, panel)
+	var logs []string
+	access.cfg.Logf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+
+	oldExpire := time.Now().Add(-(ExpiredAccessWindow + time.Hour)).Unix()
+	server := newTestGateway(t, access, subscriptionReply(oldExpire, "application/json", expiredJSON))
+
+	req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/sub/SecretShort1234", nil)
+	req.Header.Set("User-Agent", "ResultV/1.5.1/Android/12")
+	req.Header.Set("X-Forwarded-For", "198.51.100.42, 10.0.0.1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	gotBytes, _ := io.ReadAll(resp.Body)
+
+	if string(gotBytes) != expiredJSON {
+		t.Fatalf("subscription expired >7d must remain unchanged, got %s", gotBytes)
+	}
+	if len(panel.created) != 0 || panel.getUsersCalls != 0 {
+		t.Fatalf("expired >7d must not issue or look up user: created=%d lookups=%d", len(panel.created), panel.getUsersCalls)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "access skipped: reason=expired_window") ||
+		!strings.Contains(logs[0], "198.51.100.42") || strings.Contains(logs[0], "SecretShort1234") {
+		t.Fatalf("unexpected skip log: %v", logs)
+	}
+}
+
+func TestGatewayIssuesWithinExpiredWindowAndRecordsOwnerWithoutShortUUID(t *testing.T) {
+	panel := &fakeRemnawave{
+		users: []map[string]any{{
+			"id":         443,
+			"username":   "rv_owner_demo",
+			"telegramId": 1090156617,
+			"shortUuid":  "SecretShort5678",
+		}},
+	}
+	access := newTestAccess(t, panel)
+	now := time.Now()
+	access.now = func() time.Time { return now }
+
+	var logs []string
+	access.cfg.Logf = func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+
+	recentExpire := now.Add(-(ExpiredAccessWindow - time.Hour)).Unix()
+	upstream := httptest.NewServer(subscriptionReply(recentExpire, "application/json", expiredJSON))
+	defer upstream.Close()
+	gw, err := NewSubscriptionGateway(upstream.URL, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.now = func() time.Time { return now }
+	server := httptest.NewServer(gw)
+	defer server.Close()
+
+	doReq := func() {
+		req, _ := http.NewRequest(http.MethodGet, server.URL+"/api/sub/SecretShort5678", nil)
+		req.Header.Set("User-Agent", "ResultV/1.5.1/Android/12\t  extra")
+		req.Header.Set("X-Forwarded-For", "198.51.100.77")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+
+	doReq()
+	if len(panel.created) != 1 || panel.getUsersCalls != 1 {
+		t.Fatalf("expected 1 created user and 1 lookup, got created=%d lookups=%d", len(panel.created), panel.getUsersCalls)
+	}
+	desc, _ := panel.created[0]["description"].(string)
+	for _, want := range []string{"Expired sub", "id=443", "tg=1090156617", "user=rv_owner_demo", "ResultV/1.5.1/Android/12 extra", "198.51.100.77"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description %q lacks %q", desc, want)
+		}
+	}
+	if strings.Contains(desc, "SecretShort5678") || strings.ContainsAny(desc, "\r\n\t") {
+		t.Fatalf("description leaked shortUuid or control chars: %q", desc)
+	}
+	if got := sanitizeText("a\r\nb\tc", 32); got != "a b c" {
+		t.Fatalf("sanitizeText = %q, want %q", got, "a b c")
+	}
+
+	// Second request within lease reuses lease without extra lookup or user creation.
+	doReq()
+	if len(panel.created) != 1 || panel.getUsersCalls != 1 {
+		t.Fatalf("lease reuse failed: created=%d lookups=%d", len(panel.created), panel.getUsersCalls)
+	}
+
+	// After lease expires (11 min), owner cache is still warm so lookup is not repeated.
+	now = now.Add(AccessLifetime + time.Minute)
+	doReq()
+	if len(panel.created) != 2 || panel.getUsersCalls != 1 {
+		t.Fatalf("owner cache should avoid repeat lookup: created=%d lookups=%d", len(panel.created), panel.getUsersCalls)
+	}
+	for _, line := range logs {
+		if strings.Contains(line, "SecretShort5678") {
+			t.Fatalf("log leaked shortUuid: %q", line)
+		}
+	}
+	if len(logs) != 3 || !strings.Contains(logs[0], "access issued:") || !strings.Contains(logs[1], "access reused:") || !strings.Contains(logs[2], "access issued:") {
+		t.Fatalf("unexpected logs: %v", logs)
+	}
+}
+
+func TestGatewayStillIssuesWhenOwnerLookupFails(t *testing.T) {
+	panel := &fakeRemnawave{failGetUsers: true}
+	access := newTestAccess(t, panel)
+	server := newTestGateway(t, access, subscriptionReply(time.Now().Add(-time.Hour).Unix(), "application/json", expiredJSON))
+
+	_, got := fetch(t, server.URL+"/api/sub/AbCdEf123")
+	var configs []map[string]any
+	if err := json.Unmarshal([]byte(got), &configs); err != nil || len(configs) != 3 {
+		t.Fatalf("lookup failure must not break access issuance, got %s", got)
+	}
+	desc, _ := panel.created[0]["description"].(string)
+	if !strings.HasPrefix(desc, "Expired sub | ResultV/3.8.3/Windows/11") {
+		t.Fatalf("unexpected fallback description: %q", desc)
+	}
+}
+
+func TestLoginPageRecordsDesktopLoginDescription(t *testing.T) {
+	panel := &fakeRemnawave{}
+	access := newTestAccess(t, panel)
+	server := httptest.NewServer(NewHandler(Origin, 123, nil, nil, access))
+	defer server.Close()
+
+	_, page := fetch(t, server.URL+Prefix+"/login?port=40000&challenge="+newCode()+"&lang=ru")
+	match := accessLinkInPage.FindStringSubmatch(page)
+	if match == nil {
+		t.Fatal("login page did not offer access")
+	}
+	link := strings.ReplaceAll(match[1], `\/`, "/")
+	req, _ := http.NewRequest(http.MethodGet, server.URL+strings.TrimPrefix(link, Origin), nil)
+	req.Header.Set("User-Agent", "ResultV/3.8.4/Windows/11")
+	req.Header.Set("X-Forwarded-For", "not-an-ip")
+	req.Header.Set("X-Real-IP", "203.0.113.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	if len(panel.created) != 1 {
+		t.Fatalf("expected 1 created user, got %d", len(panel.created))
+	}
+	desc, _ := panel.created[0]["description"].(string)
+	if desc != "Desktop login | ResultV/3.8.4/Windows/11 | 203.0.113.9" {
+		t.Fatalf("unexpected desktop login description: %q", desc)
 	}
 }

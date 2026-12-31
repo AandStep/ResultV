@@ -100,6 +100,7 @@ func TestVirtualInterfaceNameRecognizesVirtualLANAdapters(t *testing.T) {
 		"rvtun0",
 		"Tailscale",
 		"ZeroTier One",
+		"OpenVPN Data Channel Offload",
 	} {
 		if !VirtualInterfaceName(name) {
 			t.Errorf("VirtualInterfaceName(%q) = false, want true", name)

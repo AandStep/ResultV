@@ -713,10 +713,14 @@ func (e *SingBoxEngine) bootLocked(ctx context.Context, cfg EngineConfig, announ
 	// verdict is written a few seconds after connect by startUDPRelayProbe, so
 	// anything sampled here would be "not measured" for the whole session.
 	boxCtx = service.ContextWith[nodeUDPCheck](boxCtx, nodeUDPCheckFor(cfg.Proxy))
-	// The app lists reach the core through the process lookup: see
-	// familyPlatform for why that is a platform interface.
+	// The app lists reach the core through the process lookup, and on Windows
+	// the same platform hook also installs the filtered default-interface
+	// monitor (skipping Radmin VPN and other virtual LAN adapters).
+	var resolver *familyResolver
 	if lists := newAppLists(cfg.forRoutingMode().directApps(), appFamilyVPNList(cfg)).withSocks(socks5ExitApps(cfg)); !lists.empty() {
-		resolver := newFamilyResolver(lists, processtree.Default())
+		resolver = newFamilyResolver(lists, processtree.Default())
+	}
+	if resolver != nil || useFilteredDefaultInterfaceMonitor() {
 		boxCtx = service.ContextWith[adapter.PlatformInterface](boxCtx, newFamilyPlatform(resolver))
 	}
 	boxCtx = extendedBoxContext(boxCtx)

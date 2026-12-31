@@ -165,6 +165,7 @@ export default function SettingsScreen() {
     pingType: settings?.pingType || "auto",
     pingTestUrl: settings?.pingTestUrl || "",
     pingTimeoutSec: Number(settings?.pingTimeoutSec || 0) || 3,
+    pingAntiDpi: settings?.pingAntiDpi !== false,
     /* Адаптивный Smart живёт в правилах маршрутизации, а не в настройках:
        это тот же блок конфига, что режим и списки, которыми он управляет. */
     adaptiveSmart: !!routingRules?.adaptiveSmart,
@@ -254,6 +255,8 @@ export default function SettingsScreen() {
         if (!Number.isFinite(sec)) return false;
         return updateSetting("pingTimeoutSec", Math.min(10, Math.max(1, sec)));
       }
+      case "pingAntiDpi":
+        return updateSetting("pingAntiDpi", Boolean(value));
       case "adaptiveSmart":
         /* Смена правил уходит на бэкенд сама — эффектом на routingRules
            в useAppConfig, тем же путём, каким сохраняются режим и списки.
@@ -555,6 +558,7 @@ export default function SettingsScreen() {
               onlyHTTP: t("settings.ping_url.only_http"),
             }),
             pingTimeout: row("ping_timeout"),
+            pingAntiDpi: row("ping_anti_dpi"),
             adaptiveSmart: row("adaptive_smart"),
             adaptiveSmartMemoryOnly: row("adaptive_smart_memory_only"),
             adaptiveSmartBlockDoH: row("adaptive_smart_block_doh"),

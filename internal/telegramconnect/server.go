@@ -153,7 +153,11 @@ func (s *loginServer) accessSubscription(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Start again in ResultV.", http.StatusGone)
 		return
 	}
-	lease, err := s.access.issue(r.Context(), "login:"+code)
+	lease, err := s.access.issue(r.Context(), "login:"+code, accessOrigin{
+		Source:    "desktop_login",
+		UserAgent: r.UserAgent(),
+		ClientIP:  requestClientIP(r),
+	})
 	if err != nil {
 		http.Error(w, "Temporary access is unavailable.", http.StatusServiceUnavailable)
 		return

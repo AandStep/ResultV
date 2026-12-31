@@ -17,16 +17,21 @@ import (
 )
 
 const (
-	AccessPath     = Prefix + "/access/"
-	AccessLifetime = 10 * time.Minute
-	AccessTitle    = "Временный доступ к Telegram"
-	AccessName     = AccessTitle
+	AccessPath          = Prefix + "/access/"
+	AccessLifetime      = 10 * time.Minute
+	ExpiredAccessWindow = 7 * 24 * time.Hour
+	AccessTitle         = "Временный доступ к Telegram"
+	AccessName          = AccessTitle
 
 	accessTag          = "RV_TG_ACCESS"
 	accessUserPrefix   = "rv_tg_"
 	accessTrafficLimit = 100 << 20
 	accessPerMinute    = 20
 	accessMaxLeases    = 500
+	ownerCacheTTL      = time.Hour
+	ownerCacheMax      = 2048
+	maxDescriptionLen  = 240
+	maxUALen           = 64
 )
 
 var accessUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -42,6 +47,7 @@ type AccessConfig struct {
 	XHTTPPath    string
 	PublicKey    string
 	ShortID      string
+	Logf         func(format string, args ...any)
 }
 
 func (c AccessConfig) complete() bool {
@@ -54,10 +60,45 @@ func (c AccessConfig) complete() bool {
 		validTransport
 }
 
-type accessLease struct {
-	id      int64
-	uuid    string
+type accessOrigin struct {
+	Source    string
+	ShortUUID string
+	UserAgent string
+	ClientIP  string
+}
+
+type accessOwner struct {
+	ID         int64
+	Username   string
+	TelegramID int64
+}
+
+func (o accessOwner) summary() string {
+	var parts []string
+	if o.ID > 0 {
+		parts = append(parts, "id="+strconv.FormatInt(o.ID, 10))
+	}
+	if o.TelegramID > 0 {
+		parts = append(parts, "tg="+strconv.FormatInt(o.TelegramID, 10))
+	}
+	if u := sanitizeText(o.Username, 64); u != "" {
+		parts = append(parts, "user="+u)
+	}
+	return strings.Join(parts, " ")
+}
+
+type cachedOwner struct {
+	owner   accessOwner
+	found   bool
 	expires time.Time
+}
+
+type accessLease struct {
+	id           int64
+	username     string
+	uuid         string
+	expires      time.Time
+	ownerSummary string
 }
 
 type AccessIssuer struct {
@@ -67,6 +108,7 @@ type AccessIssuer struct {
 
 	mu     sync.Mutex
 	leases map[string]accessLease
+	owners map[string]cachedOwner
 	recent []time.Time
 }
 
@@ -81,6 +123,7 @@ func NewAccessIssuer(cfg AccessConfig) *AccessIssuer {
 		cfg:    cfg,
 		now:    time.Now,
 		leases: make(map[string]accessLease),
+		owners: make(map[string]cachedOwner),
 		client: &http.Client{
 			Timeout:       8 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -88,9 +131,25 @@ func NewAccessIssuer(cfg AccessConfig) *AccessIssuer {
 	}
 }
 
-func (b *AccessIssuer) issue(ctx context.Context, key string) (accessLease, error) {
+func (b *AccessIssuer) logf(format string, args ...any) {
+	if b != nil && b.cfg.Logf != nil {
+		b.cfg.Logf(format, args...)
+	}
+}
+
+func (b *AccessIssuer) issue(ctx context.Context, key string, origins ...accessOrigin) (accessLease, error) {
+	var origin accessOrigin
+	if len(origins) > 0 {
+		origin = origins[0]
+	}
+	ua := sanitizeText(origin.UserAgent, maxUALen)
+	ip := sanitizeIP(origin.ClientIP)
+	src := origin.Source
+	if src == "" {
+		src = "unknown"
+	}
+
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	now := b.now()
 	for k, lease := range b.leases {
 		if !lease.expires.After(now) {
@@ -98,25 +157,61 @@ func (b *AccessIssuer) issue(ctx context.Context, key string) (accessLease, erro
 		}
 	}
 	if lease, ok := b.leases[key]; ok {
+		b.mu.Unlock()
+		b.logf("access reused: temp_id=%d temp_user=%s source=%s owner=%q ua=%q ip=%s",
+			lease.id, lease.username, src, lease.ownerSummary, ua, ip)
+		return lease, nil
+	}
+	owner, needLookup := b.cachedOwnerLocked(origin.ShortUUID, now)
+	b.mu.Unlock()
+
+	if needLookup && origin.Source == "expired_sub" && origin.ShortUUID != "" {
+		if lookedUp, ok, cacheable := b.lookupOwner(ctx, origin.ShortUUID); cacheable {
+			b.mu.Lock()
+			b.storeOwnerLocked(origin.ShortUUID, lookedUp, ok, b.now())
+			b.mu.Unlock()
+			if ok {
+				owner = lookedUp
+			}
+		}
+	}
+
+	ownerSummary := owner.summary()
+	description := formatAccessDescription(origin.Source, ownerSummary, ua, ip)
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now = b.now()
+	for k, lease := range b.leases {
+		if !lease.expires.After(now) {
+			delete(b.leases, k)
+		}
+	}
+	if lease, ok := b.leases[key]; ok {
+		b.logf("access reused: temp_id=%d temp_user=%s source=%s owner=%q ua=%q ip=%s",
+			lease.id, lease.username, src, lease.ownerSummary, ua, ip)
 		return lease, nil
 	}
 	for len(b.recent) > 0 && now.Sub(b.recent[0]) >= time.Minute {
 		b.recent = b.recent[1:]
 	}
 	if len(b.recent) >= accessPerMinute || len(b.leases) >= accessMaxLeases {
+		b.logf("access denied: reason=rate_limit source=%s owner=%q ua=%q ip=%s",
+			src, ownerSummary, ua, ip)
 		return accessLease{}, ErrUnavailable
 	}
 	b.recent = append(b.recent, now)
 
+	tempUsername := accessUserPrefix + newCode()[:24]
 	expires := now.Add(AccessLifetime)
 	body, _ := json.Marshal(map[string]any{
-		"username":             accessUserPrefix + newCode()[:24],
+		"username":             tempUsername,
 		"expireAt":             expires.UTC().Format(time.RFC3339),
 		"activeInternalSquads": []string{b.cfg.Squad},
 		"trafficLimitBytes":    accessTrafficLimit,
 		"trafficLimitStrategy": "NO_RESET",
 		"tag":                  accessTag,
-		"description":          "Temporary Telegram access",
+		"description":          description,
 	})
 	var created struct {
 		Response struct {
@@ -127,11 +222,172 @@ func (b *AccessIssuer) issue(ctx context.Context, key string) (accessLease, erro
 	status, err := b.call(ctx, http.MethodPost, "/api/users", body, &created)
 	if err != nil || (status != http.StatusOK && status != http.StatusCreated) ||
 		!accessUUID.MatchString(created.Response.VLESSUUID) {
+		b.logf("access denied: reason=panel_error status=%d source=%s owner=%q ua=%q ip=%s",
+			status, src, ownerSummary, ua, ip)
 		return accessLease{}, ErrUnavailable
 	}
-	lease := accessLease{id: created.Response.ID, uuid: created.Response.VLESSUUID, expires: expires}
+	lease := accessLease{
+		id:           created.Response.ID,
+		username:     tempUsername,
+		uuid:         created.Response.VLESSUUID,
+		expires:      expires,
+		ownerSummary: ownerSummary,
+	}
 	b.leases[key] = lease
+	b.logf("access issued: temp_id=%d temp_user=%s source=%s owner=%q ua=%q ip=%s",
+		lease.id, lease.username, src, ownerSummary, ua, ip)
 	return lease, nil
+}
+
+func (b *AccessIssuer) cachedOwnerLocked(shortUUID string, now time.Time) (accessOwner, bool) {
+	if shortUUID == "" {
+		return accessOwner{}, false
+	}
+	entry, ok := b.owners[shortUUID]
+	if !ok || !entry.expires.After(now) {
+		delete(b.owners, shortUUID)
+		return accessOwner{}, true
+	}
+	if !entry.found {
+		return accessOwner{}, false
+	}
+	return entry.owner, false
+}
+
+func (b *AccessIssuer) storeOwnerLocked(shortUUID string, owner accessOwner, found bool, now time.Time) {
+	if shortUUID == "" {
+		return
+	}
+	if len(b.owners) >= ownerCacheMax {
+		for k, entry := range b.owners {
+			if !entry.expires.After(now) {
+				delete(b.owners, k)
+			}
+		}
+		if len(b.owners) >= ownerCacheMax {
+			b.owners = make(map[string]cachedOwner)
+		}
+	}
+	b.owners[shortUUID] = cachedOwner{
+		owner:   owner,
+		found:   found,
+		expires: now.Add(ownerCacheTTL),
+	}
+}
+
+func (b *AccessIssuer) lookupOwner(ctx context.Context, shortUUID string) (accessOwner, bool, bool) {
+	filterJSON, err := json.Marshal([]map[string]string{{"id": "shortUuid", "value": shortUUID}})
+	if err != nil {
+		return accessOwner{}, false, false
+	}
+	query := url.Values{
+		"start":       {"0"},
+		"size":        {"1"},
+		"filters":     {string(filterJSON)},
+		"filterModes": {`{"shortUuid":"equals"}`},
+	}
+	var list struct {
+		Response struct {
+			Users []struct {
+				ID         int64  `json:"id"`
+				Username   string `json:"username"`
+				TelegramID int64  `json:"telegramId"`
+				ShortUUID  string `json:"shortUuid"`
+			} `json:"users"`
+		} `json:"response"`
+	}
+	status, err := b.call(ctx, http.MethodGet, "/api/users?"+query.Encode(), nil, &list)
+	if err != nil || status != http.StatusOK {
+		return accessOwner{}, false, false
+	}
+	for _, user := range list.Response.Users {
+		if user.ShortUUID == shortUUID {
+			return accessOwner{
+				ID:         user.ID,
+				Username:   user.Username,
+				TelegramID: user.TelegramID,
+			}, true, true
+		}
+	}
+	return accessOwner{}, false, true
+}
+
+func formatAccessDescription(source, ownerSummary, ua, ip string) string {
+	var parts []string
+	switch source {
+	case "expired_sub":
+		parts = append(parts, "Expired sub")
+	case "desktop_login":
+		parts = append(parts, "Desktop login")
+	default:
+		parts = append(parts, "Temporary Telegram access")
+	}
+	if ownerSummary != "" {
+		parts = append(parts, ownerSummary)
+	}
+	if ua != "" {
+		parts = append(parts, ua)
+	}
+	if ip != "" {
+		parts = append(parts, ip)
+	}
+	return truncateRunes(strings.Join(parts, " | "), maxDescriptionLen)
+}
+
+func requestClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := sanitizeIP(first); ip != "" {
+			return ip
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		if ip := sanitizeIP(xri); ip != "" {
+			return ip
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		if ip := sanitizeIP(host); ip != "" {
+			return ip
+		}
+	}
+	return sanitizeIP(r.RemoteAddr)
+}
+
+func sanitizeIP(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+func sanitizeText(raw string, maxRunes int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, raw)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	return truncateRunes(cleaned, maxRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
 }
 
 func (b *AccessIssuer) call(ctx context.Context, method, path string, body []byte, out any) (int, error) {

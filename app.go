@@ -1586,6 +1586,7 @@ func pingOptionsFromSettings(s config.AppSettings) proxy.PingOptions {
 		URL:     s.EffectivePingTestURL(),
 		Method:  method,
 		Timeout: s.EffectivePingTimeout(),
+		AntiDPI: s.EffectivePingAntiDPI(),
 	}
 }
 

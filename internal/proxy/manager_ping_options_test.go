@@ -530,3 +530,258 @@ func TestPingAutoWireGuardBudgetStartsAfterQueue(t *testing.T) {
 		t.Fatalf("a node that waited its turn got %+v", res)
 	}
 }
+
+func TestPingAutoTLSNodeUsesTLSProbeWithSNI(t *testing.T) {
+	oldTCP := pingTCPProbe
+	oldTLS := pingTLSProbe
+	oldTLSLAN := pingTLSLANProbe
+	defer func() {
+		pingTCPProbe = oldTCP
+		pingTLSProbe = oldTLS
+		pingTLSLANProbe = oldTLSLAN
+	}()
+
+	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
+		t.Fatal("TLS/Reality node must not fall back to bare TCP SYN-ACK")
+		return 0, false, ""
+	}
+	var gotSNI, gotLANSNI string
+	pingTLSProbe = func(_ string, _ int, sni string, _ []string, _ time.Duration) (int64, bool, string) {
+		gotSNI = sni
+		return 31, true, ""
+	}
+	pingTLSLANProbe = func(_ string, _ int, sni string, _ []string, _ time.Duration) (int64, bool, string) {
+		gotLANSNI = sni
+		return 35, true, ""
+	}
+
+	node := ProxyConfig{
+		ID:    "v1",
+		IP:    "1.2.3.4",
+		Port:  443,
+		Type:  "VLESS",
+		Extra: []byte(`{"security":"reality","sni":"www.microsoft.com","pbk":"abc","alpn":"h2"}`),
+	}
+	m := &Manager{}
+	res := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{Type: config.PingTypeAuto, Timeout: 3 * time.Second})
+	if !res.Reachable || res.LatencyMs != 31 || res.CheckType != "tls" || gotSNI != "www.microsoft.com" {
+		t.Fatalf("direct TLS ping: res=%+v sni=%q", res, gotSNI)
+	}
+
+	m.connected = true
+	m.mode = ProxyModeTunnel
+	resLAN := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{Type: config.PingTypeAuto, Timeout: 3 * time.Second})
+	if !resLAN.Reachable || resLAN.LatencyMs != 35 || resLAN.CheckType != "tls_lan_bind" || gotLANSNI != "www.microsoft.com" {
+		t.Fatalf("tunnel TLS ping: res=%+v sni=%q", resLAN, gotLANSNI)
+	}
+}
+
+func TestPingAutoHybridStage1FailureSkipsEngine(t *testing.T) {
+	oldTLS := pingTLSProbe
+	oldPayload := pingThroughNodePayloadProbe
+	defer func() {
+		pingTLSProbe = oldTLS
+		pingThroughNodePayloadProbe = oldPayload
+	}()
+
+	pingTLSProbe = func(_ string, _ int, _ string, _ []string, _ time.Duration) (int64, bool, string) {
+		return 0, false, "timeout"
+	}
+	pingThroughNodePayloadProbe = func(context.Context, ProxyConfig, string, string, string) (int64, bool, string) {
+		t.Fatal("Stage 2 engine must not start when Stage 1 transport/TLS failed")
+		return 0, false, ""
+	}
+
+	node := ProxyConfig{
+		ID:    "v1",
+		IP:    "1.2.3.4",
+		Port:  443,
+		Type:  "VLESS",
+		Extra: []byte(`{"security":"reality","sni":"cdn.example.com","pbk":"abc"}`),
+	}
+	res := (&Manager{}).Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if res.Reachable || res.Reason != "timeout" {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestPingAutoHybridStage1PassRunsStage2Payload(t *testing.T) {
+	oldTLS := pingTLSProbe
+	oldPayload := pingThroughNodePayloadProbe
+	defer func() {
+		pingTLSProbe = oldTLS
+		pingThroughNodePayloadProbe = oldPayload
+	}()
+
+	pingTLSProbe = func(_ string, _ int, _ string, _ []string, _ time.Duration) (int64, bool, string) {
+		return 40, true, ""
+	}
+
+	var stage2Calls atomic.Int32
+	pingThroughNodePayloadProbe = func(_ context.Context, _ ProxyConfig, method, testURL, _ string) (int64, bool, string) {
+		stage2Calls.Add(1)
+		if method != http.MethodGet || testURL != "" {
+			t.Errorf("unexpected stage 2 args method=%q url=%q", method, testURL)
+		}
+		return 0, false, "timeout"
+	}
+
+	node := ProxyConfig{
+		ID:    "v1",
+		IP:    "1.2.3.4",
+		Port:  443,
+		Type:  "VLESS",
+		Extra: []byte(`{"security":"reality","sni":"cdn.example.com","pbk":"abc"}`),
+	}
+	// Simulates dynamic 16 KB block: TLS passed in 40ms, Stage 2 stalled -> Timeout!
+	res := (&Manager{}).Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if res.Reachable || res.Reason != "timeout" || stage2Calls.Load() != 1 {
+		t.Fatalf("got %+v calls=%d", res, stage2Calls.Load())
+	}
+
+	// Now healthy node passes Stage 2 and reports Stage 2 TTFB.
+	pingThroughNodePayloadProbe = func(context.Context, ProxyConfig, string, string, string) (int64, bool, string) {
+		return 145, true, ""
+	}
+	resOK := (&Manager{}).Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if !resOK.Reachable || resOK.LatencyMs != 145 || resOK.CheckType != "auto_dpi" {
+		t.Fatalf("got %+v", resOK)
+	}
+}
+
+func TestPingAutoHybridMKCPSkipsTCPStage1(t *testing.T) {
+	oldTCP := pingTCPProbe
+	oldPayload := pingThroughNodePayloadProbe
+	defer func() {
+		pingTCPProbe = oldTCP
+		pingThroughNodePayloadProbe = oldPayload
+	}()
+
+	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
+		t.Fatal("mKCP (UDP) must skip TCP Stage 1")
+		return 0, false, "connection_refused"
+	}
+	pingThroughNodePayloadProbe = func(context.Context, ProxyConfig, string, string, string) (int64, bool, string) {
+		return 98, true, ""
+	}
+
+	node := ProxyConfig{
+		ID:    "kcp1",
+		IP:    "1.2.3.4",
+		Port:  443,
+		Type:  "VLESS",
+		Extra: []byte(`{"network":"kcp","security":"none"}`),
+	}
+	res := (&Manager{}).Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if !res.Reachable || res.LatencyMs != 98 {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestPingAutoHybridWireGuardSkipsICMP(t *testing.T) {
+	stubICMP(t, 12, true)
+	oldPayload := pingThroughNodePayloadProbe
+	defer func() { pingThroughNodePayloadProbe = oldPayload }()
+
+	called := false
+	pingThroughNodePayloadProbe = func(context.Context, ProxyConfig, string, string, string) (int64, bool, string) {
+		called = true
+		return 0, false, "timeout"
+	}
+
+	node := ProxyConfig{ID: "wg1", IP: "1.2.3.4", Port: 51820, Type: "AMNEZIAWG"}
+	res := (&Manager{}).Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if !called || res.Reachable || res.Reason != "timeout" {
+		t.Fatalf("AntiDPI WireGuard must not trust ICMP shortcut, got called=%v res=%+v", called, res)
+	}
+}
+
+func TestPingHTTPGetWithAntiDPIUsesPayloadProbe(t *testing.T) {
+	oldPlain := pingThroughNodeProbe
+	oldPayload := pingThroughNodePayloadProbe
+	defer func() {
+		pingThroughNodeProbe = oldPlain
+		pingThroughNodePayloadProbe = oldPayload
+	}()
+
+	var plainCalls, payloadCalls int
+	pingThroughNodeProbe = func(context.Context, ProxyConfig, string, string, string) (int64, bool, string) {
+		plainCalls++
+		return 50, true, ""
+	}
+	pingThroughNodePayloadProbe = func(_ context.Context, _ ProxyConfig, method, testURL, _ string) (int64, bool, string) {
+		payloadCalls++
+		if method != http.MethodGet || testURL != "https://example.com/204" {
+			t.Errorf("got method=%q url=%q", method, testURL)
+		}
+		return 88, true, ""
+	}
+
+	node := ProxyConfig{ID: "n1", IP: "1.2.3.4", Port: 443, Type: "VLESS"}
+	m := &Manager{}
+	resGet := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeHTTPGet,
+		URL:     "https://example.com/204",
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if !resGet.Reachable || resGet.LatencyMs != 88 || payloadCalls != 1 || plainCalls != 0 {
+		t.Fatalf("HTTP GET + AntiDPI: res=%+v payload=%d plain=%d", resGet, payloadCalls, plainCalls)
+	}
+
+	resHead := m.Ping(node.IP, node.Port, node.Type, node, PingOptions{
+		Type:    config.PingTypeHTTPHead,
+		URL:     "https://example.com/204",
+		Timeout: 3 * time.Second,
+		AntiDPI: true,
+	})
+	if !resHead.Reachable || resHead.LatencyMs != 50 || plainCalls != 1 {
+		t.Fatalf("HTTP HEAD must stay header-only: res=%+v plain=%d", resHead, plainCalls)
+	}
+}
+
+func TestPingHysteria2DefaultProbeIsStrictNoTCPFallback(t *testing.T) {
+	oldQUIC := quicHandshakeProbe
+	oldTCP := pingTCPProbe
+	defer func() {
+		quicHandshakeProbe = oldQUIC
+		pingTCPProbe = oldTCP
+	}()
+
+	quicHandshakeProbe = func(_ string, _ int, _ Hysteria2QUICOptions) (int64, bool, string) {
+		return 0, false, "timeout"
+	}
+	pingTCPProbe = func(_ string, _ int) (int64, bool, string) {
+		t.Fatal("Hysteria2 probe must NOT fall back to TCP when QUIC is blocked")
+		return 15, true, ""
+	}
+
+	m := &Manager{}
+	res := m.Ping("1.2.3.4", 443, "HYSTERIA2", ProxyConfig{}, PingOptions{
+		Type:    config.PingTypeAuto,
+		Timeout: 3 * time.Second,
+	})
+	if res.Reachable || res.Reason != "timeout" {
+		t.Fatalf("choked QUIC must report timeout, got %+v", res)
+	}
+}

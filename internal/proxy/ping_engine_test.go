@@ -16,9 +16,14 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -237,5 +242,170 @@ func TestBuildPingProbeConfigShortensHysteria2Handshake(t *testing.T) {
 		if o.Tag == "proxy" && (o.TLS == nil || o.TLS.HandshakeTimeout != pingHysteria2HandshakeTimeout) {
 			t.Fatalf("ping engine hy2 handshake_timeout = %+v", o.TLS)
 		}
+	}
+}
+
+func TestPingReasonFromErrorClassifiesDPIResetsAndTimeouts(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{context.DeadlineExceeded, "timeout"},
+		{io.EOF, "connection_closed"},
+		{io.ErrUnexpectedEOF, "connection_closed"},
+		{errors.New("read tcp 1.2.3.4:443: connection reset by peer"), "connection_closed"},
+		{errors.New("write tcp 1.2.3.4:443: broken pipe"), "connection_closed"},
+	}
+	for _, tc := range cases {
+		if got := pingReasonFromError(tc.err); got != tc.want {
+			t.Fatalf("err=%v: got %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestFetchPingWithPayloadSucceedsPast32KB(t *testing.T) {
+	body := bytes.Repeat([]byte("A"), int(pingPayloadTargetBytes))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+
+	oldEndpoints := pingPayloadEndpoints
+	defer func() { pingPayloadEndpoints = oldEndpoints }()
+	pingPayloadEndpoints = []pingPayloadEndpoint{{URL: srv.URL}}
+
+	ms, ok, reason := fetchPingWithPayloadVia(context.Background(), &http.Transport{DisableCompression: true}, http.MethodGet, "")
+	if !ok || ms < 1 || reason != "" {
+		t.Fatalf("got ms=%d ok=%v reason=%q", ms, ok, reason)
+	}
+}
+
+func TestFetchPingWithPayloadFailsTimeoutOn16KBStall(t *testing.T) {
+	// Simulates a TSPU 16 KB dynamic cutoff: headers + first 16 KB arrive
+	// immediately, then the stream stalls until the client deadline expires.
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "49152")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("X"), 16*1024))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+
+	oldEndpoints := pingPayloadEndpoints
+	defer func() { pingPayloadEndpoints = oldEndpoints }()
+	pingPayloadEndpoints = []pingPayloadEndpoint{{URL: srv.URL}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_, ok, reason := fetchPingWithPayloadVia(ctx, &http.Transport{DisableCompression: true}, http.MethodGet, "")
+	if ok || reason != "timeout" {
+		t.Fatalf("16 KB stall must report timeout, got ok=%v reason=%q", ok, reason)
+	}
+}
+
+func TestFetchPingWithPayloadFailsClosedOn16KBEarlyEOF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		conn, buf, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 49152\r\n\r\n")
+		_, _ = buf.Write(bytes.Repeat([]byte("X"), 16*1024))
+		_ = buf.Flush()
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+
+	oldEndpoints := pingPayloadEndpoints
+	defer func() { pingPayloadEndpoints = oldEndpoints }()
+	pingPayloadEndpoints = []pingPayloadEndpoint{{URL: srv.URL}}
+
+	_, ok, reason := fetchPingWithPayloadVia(context.Background(), &http.Transport{DisableCompression: true}, http.MethodGet, "")
+	if ok || reason != "connection_closed" {
+		t.Fatalf("mid-body reset must fail as connection_closed, got ok=%v reason=%q", ok, reason)
+	}
+}
+
+func TestFetchPingWithPayloadFallsBackToSecondCDNOn403(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("blocked exit ip"))
+	}))
+	defer primary.Close()
+
+	var gotRange string
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(bytes.Repeat([]byte("B"), int(pingPayloadTargetBytes)))
+	}))
+	defer fallback.Close()
+
+	oldEndpoints := pingPayloadEndpoints
+	defer func() { pingPayloadEndpoints = oldEndpoints }()
+	pingPayloadEndpoints = []pingPayloadEndpoint{
+		{URL: primary.URL},
+		{URL: fallback.URL, RangeHeader: "bytes=0-49151"},
+	}
+
+	ms, ok, reason := fetchPingWithPayloadVia(context.Background(), &http.Transport{DisableCompression: true}, http.MethodGet, "")
+	if !ok || ms < 1 || reason != "" {
+		t.Fatalf("fallback CDN must succeed, got ms=%d ok=%v reason=%q", ms, ok, reason)
+	}
+	if gotRange != "bytes=0-49151" {
+		t.Fatalf("expected Range header on fallback, got %q", gotRange)
+	}
+}
+
+func TestFetchPingWithPayloadHTTPGetVerifiesPayloadAfter204(t *testing.T) {
+	var hits204, hitsPayload atomic.Int32
+	srv204 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits204.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv204.Close()
+
+	release := make(chan struct{})
+	defer close(release)
+	srvStall := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsPayload.Add(1)
+		w.Header().Set("Content-Length", "49152")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("Z"), 16*1024))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srvStall.Close()
+
+	oldEndpoints := pingPayloadEndpoints
+	defer func() { pingPayloadEndpoints = oldEndpoints }()
+	pingPayloadEndpoints = []pingPayloadEndpoint{{URL: srvStall.URL}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_, ok, reason := fetchPingWithPayloadVia(ctx, &http.Transport{DisableCompression: true}, http.MethodGet, srv204.URL)
+	if ok || reason != "timeout" {
+		t.Fatalf("204 passed but 16 KB payload stalled: want timeout, got ok=%v reason=%q", ok, reason)
+	}
+	if hits204.Load() != 1 || hitsPayload.Load() != 1 {
+		t.Fatalf("expected 1 hit each, got 204=%d payload=%d", hits204.Load(), hitsPayload.Load())
 	}
 }

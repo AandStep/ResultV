@@ -19,6 +19,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -160,4 +161,32 @@ func pingThroughLiveWireGuard(ctx context.Context, dialer wireGuardDialer, metho
 			return dialer.DialWireGuard(ctx, N.NetworkTCP, destination)
 		},
 	}, method, testURL)
+}
+
+// pingThroughLiveWireGuardPayload verifies HTTPS + >=32 KB transfer over the
+// live WireGuard session. Each dialed hostname is resolved via resolvePingHostBounded
+// so FakeIP never leaks into the tunnel dial.
+func pingThroughLiveWireGuardPayload(ctx context.Context, dialer wireGuardDialer, method, testURL string, resolveBudget time.Duration) (int64, bool, string) {
+	if testURL != "" {
+		target, err := url.Parse(testURL)
+		if err != nil || target.Hostname() == "" {
+			return 0, false, "bad_test_url"
+		}
+	}
+	transport := &http.Transport{
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ip := resolvePingHostBounded(host, resolveBudget)
+			if ip == "" {
+				return nil, errors.New("dns_unresolved")
+			}
+			return dialer.DialWireGuard(ctx, N.NetworkTCP, M.ParseSocksaddr(net.JoinHostPort(ip, port)))
+		},
+	}
+	return fetchPingWithPayloadVia(ctx, transport, method, testURL)
 }

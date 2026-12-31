@@ -43,7 +43,7 @@ function pingResultToLabel(data) {
         return "—";
     }
     const reason = data?.reason || "";
-    if (reason === "timeout") return "Timeout";
+    if (reason === "timeout" || reason === "incomplete_transfer") return "Timeout";
     if (reason === "connection_refused") return "Refused";
     if (reason === "network_unreachable" || reason === "no_route_to_host") {
         return "Unreachable";

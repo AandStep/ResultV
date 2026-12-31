@@ -1818,6 +1818,19 @@ func parseJSONHysteria2Outbound(outbound, settings, stream map[string]interface{
 		if ka := firstNonEmpty(asString(outbound["keep_alive_period"]), asString(outbound["keepAlivePeriod"])); ka != "" {
 			extra["keep_alive_period"] = ka
 		}
+		if bbr := firstNonEmpty(asString(outbound["bbr_profile"]), asString(outbound["bbrProfile"])); bbr != "" {
+			extra["bbr_profile"] = bbr
+		}
+		if pktSz := asInt(outbound["initial_packet_size"]); pktSz > 0 {
+			extra["initial_packet_size"] = pktSz
+		} else if pktSz := asInt(outbound["initialPacketSize"]); pktSz > 0 {
+			extra["initial_packet_size"] = pktSz
+		}
+		if dpmtud, ok := parseJSONBoolField(outbound["disable_path_mtu_discovery"]); ok {
+			extra["disable_path_mtu_discovery"] = dpmtud
+		} else if dpmtud, ok := parseJSONBoolField(outbound["disablePathMTUDiscovery"]); ok {
+			extra["disable_path_mtu_discovery"] = dpmtud
+		}
 		if obfs, ok := asMap(outbound["obfs"]); ok {
 			obfsType := normalizeHysteria2ObfsType(asString(obfs["type"]))
 			obfsPass := asString(obfs["password"])
@@ -1939,6 +1952,19 @@ func parseJSONHysteria2Outbound(outbound, settings, stream map[string]interface{
 		}
 	}
 	quicParams, _ := asMap(finalMask["quicParams"])
+	if bbr := firstNonEmpty(asString(quicParams["bbrProfile"]), asString(quicParams["bbr_profile"])); bbr != "" {
+		extra["bbr_profile"] = bbr
+	}
+	if pktSz := asInt(quicParams["initialPacketSize"]); pktSz > 0 {
+		extra["initial_packet_size"] = pktSz
+	} else if pktSz := asInt(quicParams["initial_packet_size"]); pktSz > 0 {
+		extra["initial_packet_size"] = pktSz
+	}
+	if dpmtud, ok := parseJSONBoolField(quicParams["disablePathMTUDiscovery"]); ok {
+		extra["disable_path_mtu_discovery"] = dpmtud
+	} else if dpmtud, ok := parseJSONBoolField(quicParams["disable_path_mtu_discovery"]); ok {
+		extra["disable_path_mtu_discovery"] = dpmtud
+	}
 	udpHop, _ := asMap(quicParams["udpHop"])
 	if ports := asString(udpHop["ports"]); ports != "" {
 		extra["mport"] = ports
@@ -2057,6 +2083,9 @@ func parseHysteria2URI(uri string) (config.ProxyEntry, error) {
 	}
 	if downMbps := parseHysteriaMbps(firstNonEmpty(params.Get("downmbps"), params.Get("down_mbps"), params.Get("down"))); downMbps > 0 {
 		extra["down_mbps"] = downMbps
+	}
+	if bbr := firstNonEmpty(params.Get("bbr-profile"), params.Get("bbr_profile"), params.Get("bbrProfile")); bbr != "" {
+		extra["bbr_profile"] = bbr
 	}
 
 	extraJSON, _ := json.Marshal(extra)

@@ -341,6 +341,13 @@ type AppSettings struct {
 	// PingTimeoutSec bounds one measurement, 1..10, 0/absent → 3.
 	PingTimeoutSec int `json:"pingTimeoutSec,omitempty"`
 
+	// PingAntiDPI enables deep anti-DPI verification during manual ping:
+	// in "auto" mode it follows the fast transport prefilter with a real
+	// through-node HTTPS check + payload read past TSPU's 16/32 KB cutoff;
+	// in "http_get" mode it verifies payload transfer past that cutoff too.
+	// Pointer so legacy configs default to ON via EffectivePingAntiDPI.
+	PingAntiDPI *bool `json:"pingAntiDpi,omitempty"`
+
 	Socks5Exit *Socks5ExitConfig `json:"socks5Exit,omitempty"`
 	// Read the previous preview's recovery flag until the user explicitly
 	// chooses how to connect with the wider exit policy.
@@ -455,6 +462,16 @@ func (s AppSettings) EffectivePingTimeout() time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
+// EffectivePingAntiDPI returns true unless the user has explicitly disabled
+// anti-DPI ping verification. Legacy configs with nil default to ON so
+// dynamic DPI blocks (SNI/QUIC/16 KB cutoffs) are caught out of the box.
+func (s AppSettings) EffectivePingAntiDPI() bool {
+	if s.PingAntiDPI == nil {
+		return true
+	}
+	return *s.PingAntiDPI
+}
+
 func (s AppSettings) EffectiveTunStack() string {
 	switch s.TunStack {
 	case "gvisor":
@@ -509,6 +526,7 @@ func DefaultConfig() AppConfig {
 	dnsLeakOn := true
 	subscriptionAutoUpdate := true
 	subscriptionSendHWID := true
+	pingAntiDPIOn := true
 	return AppConfig{
 		RoutingRules: RoutingRules{
 			Mode:                 "smart",
@@ -533,6 +551,7 @@ func DefaultConfig() AppConfig {
 			SubscriptionUpdateIntervalHours: 6,
 			SubscriptionSendHWID:            &subscriptionSendHWID,
 			DNSLeakProtection:               &dnsLeakOn,
+			PingAntiDPI:                     &pingAntiDPIOn,
 		},
 	}
 }

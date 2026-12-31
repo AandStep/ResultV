@@ -39,6 +39,7 @@ export const ConnectionProvider = ({ children }) => {
         updateSetting,
         isConfigLoaded,
         showAlertDialog,
+        dismissAlertDialog,
         isApplyingMode,
     } = useConfigContext();
     const { addLog } = useLogActions();
@@ -95,6 +96,7 @@ export const ConnectionProvider = ({ children }) => {
         activeProxy,
         statusGenerationRef,
         showAlertDialog,
+        dismissAlertDialog,
     );
 
     const { forgetActiveProxy, disconnectOnly, toggleConnection, selectAndConnect, deleteProxy, cancelConnect, isResolving } = useDaemonControl(

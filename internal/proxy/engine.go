@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -482,10 +483,13 @@ type SBOutbound struct {
 	HopInterval    string           `json:"hop_interval,omitempty"`
 	HopIntervalMax string           `json:"hop_interval_max,omitempty"`
 	// Hysteria2 QUIC liveness and transport options.
-	IdleTimeout         string           `json:"idle_timeout,omitempty"`
-	KeepAlivePeriod     string           `json:"keep_alive_period,omitempty"`
-	DisableChromeParrot bool             `json:"disable_chrome_parrot,omitempty"`
-	Obfs                *SBHysteria2Obfs `json:"obfs,omitempty"`
+	IdleTimeout             string           `json:"idle_timeout,omitempty"`
+	KeepAlivePeriod         string           `json:"keep_alive_period,omitempty"`
+	BBRProfile              string           `json:"bbr_profile,omitempty"`
+	InitialPacketSize       int              `json:"initial_packet_size,omitempty"`
+	DisablePathMTUDiscovery bool             `json:"disable_path_mtu_discovery,omitempty"`
+	DisableChromeParrot     bool             `json:"disable_chrome_parrot,omitempty"`
+	Obfs                    *SBHysteria2Obfs `json:"obfs,omitempty"`
 	Multiplex           *SBMultiplex     `json:"multiplex,omitempty"`
 
 	TLS       *SBOutboundTLS       `json:"tls,omitempty"`
@@ -2882,11 +2886,17 @@ func pingReasonFromError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
 	if ne, ok := err.(net.Error); ok && ne.Timeout() {
 		return "timeout"
 	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "connection_closed"
+	}
 	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if errors.As(err, &opErr) && opErr.Err != nil {
 		msg := strings.ToLower(opErr.Err.Error())
 		switch {
 		case strings.Contains(msg, "refused"):
@@ -2895,8 +2905,10 @@ func pingReasonFromError(err error) string {
 			return "network_unreachable"
 		case strings.Contains(msg, "no route"):
 			return "no_route_to_host"
-		case strings.Contains(msg, "i/o timeout"):
+		case strings.Contains(msg, "i/o timeout"), strings.Contains(msg, "deadline exceeded"):
 			return "timeout"
+		case strings.Contains(msg, "forcibly closed"), strings.Contains(msg, "connection reset"), strings.Contains(msg, "broken pipe"):
+			return "connection_closed"
 		}
 	}
 	msg := strings.ToLower(err.Error())
@@ -2907,9 +2919,14 @@ func pingReasonFromError(err error) string {
 		return "network_unreachable"
 	case strings.Contains(msg, "no route"):
 		return "no_route_to_host"
-	case strings.Contains(msg, "timeout"):
+	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
 		return "timeout"
-	case strings.Contains(msg, "forcibly closed"):
+	case strings.Contains(msg, "forcibly closed"),
+		strings.Contains(msg, "connection reset"),
+		strings.Contains(msg, "broken pipe"),
+		strings.Contains(msg, "unexpected eof"),
+		msg == "eof",
+		strings.HasSuffix(msg, ": eof"):
 		return "connection_closed"
 	}
 	return "probe_error"

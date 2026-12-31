@@ -422,6 +422,10 @@
       "title": "Ping timeout",
       "desc": "How long to wait for an answer before calling the node unreachable."
     },
+    "ping_anti_dpi": {
+      "title": "Anti-DPI check",
+      "desc": "Verifies real data transfer (48 KB) through the node in Auto and HTTP GET modes. Catches 16 KB dynamic blocks and QUIC/SNI throttling."
+    },
     "ping": {
       "url_title": "Test URL",
       "url_invalid": "An https:// URL is required — over http the answer can be forged locally."

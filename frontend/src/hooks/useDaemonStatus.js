@@ -20,6 +20,8 @@ import { useTranslation } from "react-i18next";
 import { EventsOn, EventsOff } from "../../wailsjs/runtime/runtime";
 import wailsAPI from "../utils/wailsAPI";
 
+export const KILLSWITCH_DIALOG_ID = "killswitch-emergency";
+
 export const useDaemonStatus = (
     isConnected,
     setIsConnected,
@@ -33,6 +35,7 @@ export const useDaemonStatus = (
     activeProxy,
     statusGenerationRef,
     showAlertDialog,
+    dismissAlertDialog,
 ) => {
     const { t } = useTranslation();
     const [isProxyDead, setIsProxyDead] = useState(false);
@@ -57,6 +60,7 @@ export const useDaemonStatus = (
         activeProxy,
         addLog,
         showAlertDialog,
+        dismissAlertDialog,
         t,
     };
     const wasIdleZeroRef = useRef(true);
@@ -156,8 +160,12 @@ export const useDaemonStatus = (
                 throw new Error("invalid daemon status payload");
             }
 
-            const { addLog: curAddLog, showAlertDialog: curShowAlert, t: curT } =
-                latestRef.current;
+            const {
+                addLog: curAddLog,
+                showAlertDialog: curShowAlert,
+                dismissAlertDialog: curDismissAlert,
+                t: curT,
+            } = latestRef.current;
 
             statusErrorStreakRef.current = 0;
             if (daemonStatusRef.current !== "online") {
@@ -190,6 +198,7 @@ export const useDaemonStatus = (
             ) {
                 emergencyPopupShownRef.current = true;
                 curShowAlert({
+                    id: KILLSWITCH_DIALOG_ID,
                     title: curT("killswitchPopup.title"),
                     message: curT("killswitchPopup.message"),
                     variant: "danger",
@@ -227,7 +236,12 @@ export const useDaemonStatus = (
                 });
             }
             if ((sessionActive && !proxyDead) || !killSwitchEmergency) {
-                emergencyPopupShownRef.current = false;
+                if (emergencyPopupShownRef.current) {
+                    emergencyPopupShownRef.current = false;
+                    if (typeof curDismissAlert === "function") {
+                        curDismissAlert(KILLSWITCH_DIALOG_ID);
+                    }
+                }
             }
             if (connected) {
                 if (data.isProxyDead && !prevProxyDead.current) {

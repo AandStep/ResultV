@@ -17,6 +17,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +106,10 @@ type PingOptions struct {
 	// Priority bypasses pingEngineSem for connect-critical cascade relay probes
 	// so startup/manual connect never queues behind background list pings.
 	Priority bool
+	// AntiDPI verifies end-to-end tunnel transfer past TSPU's 16/32 KB cutoff
+	// (in "auto" as stage 2 after strict transport prefilter, and in "http_get"
+	// alongside the configured test URL).
+	AntiDPI bool
 }
 
 type Manager struct {
@@ -260,8 +265,10 @@ const verdictCacheFileName = "verdicts.cache.json"
 
 var pingTCPProbe = PingProxy
 var pingLANProbe = PingProxyLANBind
-var pingHysteria2Probe = PingHysteria2QUIC
-var pingHysteria2LANProbe = PingHysteria2QUICLANBind
+// Hysteria2 speaks UDP/QUIC only — falling back to TCP on the same port yields
+// false positives whenever QUIC is throttled by DPI while TCP 443 is open.
+var pingHysteria2Probe = PingHysteria2QUICStrict
+var pingHysteria2LANProbe = PingHysteria2QUICStrictLANBind
 var pingHysteria2StrictProbe = PingHysteria2QUICStrict
 var pingHysteria2StrictLANProbe = PingHysteria2QUICStrictLANBind
 var pingWireGuardProbe = PingWireGuard
@@ -2801,6 +2808,9 @@ func (m *Manager) Ping(ip string, port int, proxyType string, node ProxyConfig, 
 		if isWireGuardType(proxyType) && strings.TrimSpace(node.IP) != "" {
 			return m.pingWireGuardAuto(ip, port, proxyType, node, opts, timeout)
 		}
+		if opts.AntiDPI && strings.TrimSpace(node.IP) != "" {
+			return m.pingAutoHybrid(ip, port, proxyType, node, timeout)
+		}
 		return m.withDeadline(timeout, "", func() PingResultDTO {
 			return m.pingDirect(ip, port, proxyType, node, time.Now().Add(timeout))
 		})
@@ -2933,12 +2943,22 @@ func (m *Manager) pingViaNode(node ProxyConfig, proxyType string, opts PingOptio
 	}
 
 	wireGuard := isWireGuardType(proxyType)
+	usePayload := opts.Type == config.PingTypeHTTPGet && opts.AntiDPI
 	if wireGuard {
 		dialer, inUse := m.wireGuardSession(node)
 		if dialer != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			ms, ok, reason := pingThroughLiveWireGuard(ctx, dialer, method, opts.URL, pingResolveShare(timeout))
+			var (
+				ms     int64
+				ok     bool
+				reason string
+			)
+			if usePayload {
+				ms, ok, reason = pingThroughLiveWireGuardPayload(ctx, dialer, method, opts.URL, pingResolveShare(timeout))
+			} else {
+				ms, ok, reason = pingThroughLiveWireGuard(ctx, dialer, method, opts.URL, pingResolveShare(timeout))
+			}
 			return PingResultDTO{Reachable: ok, LatencyMs: ms, Reason: reason, CheckType: checkType}
 		}
 		if inUse {
@@ -2965,12 +2985,87 @@ func (m *Manager) pingViaNode(node ProxyConfig, proxyType string, opts PingOptio
 	}
 
 	_, ms, ok, reason := probeRealityMLKEM(node, func(p ProxyConfig) (int64, bool, string) {
+		if usePayload {
+			return pingThroughNodePayloadProbe(ctx, p, method, opts.URL, bindIPv4)
+		}
 		return pingThroughNodeProbe(ctx, p, method, opts.URL, bindIPv4)
 	})
 	if !ok {
 		return PingResultDTO{Reachable: false, Reason: reason, CheckType: checkType}
 	}
 	return PingResultDTO{Reachable: true, LatencyMs: ms, CheckType: checkType}
+}
+
+// pingAutoStage1MaxTimeout caps the fast transport prefilter inside hybrid auto
+// ping so QUIC-choked and SNI-dropped nodes fail quickly without burning extra
+// budget or spawning sing-box instances.
+const pingAutoStage1MaxTimeout = 2 * time.Second
+
+// nodeSkipsTCPStage1 reports protocols/transports that do not speak TCP on
+// server:port (and are not handled by the Hysteria2 QUIC probe in pingDirect),
+// such as TUIC or VLESS/VMess over mKCP (UDP). Those go straight to Stage 2
+// instead of failing a bogus TCP connect in Stage 1.
+func nodeSkipsTCPStage1(proxyType string, extraJSON json.RawMessage) bool {
+	if strings.EqualFold(strings.TrimSpace(proxyType), "TUIC") {
+		return true
+	}
+	if len(extraJSON) == 0 {
+		return false
+	}
+	extra := map[string]interface{}{}
+	if err := json.Unmarshal(extraJSON, &extra); err != nil {
+		return false
+	}
+	netType := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		getStringField(extra, "network", ""),
+		getStringField(extra, "type", ""),
+	)))
+	return netType == "kcp" || netType == "mkcp"
+}
+
+// pingAutoHybrid runs two-stage anti-DPI verification for "auto" ping:
+//  1. Fast strict transport prefilter (strict QUIC for Hysteria2, TLS+SNI for
+//     VLESS/VMess/Trojan with TLS/Reality, TCP for plain). Dead or choked nodes
+//     fail immediately without spawning sing-box.
+//  2. Real through-node HTTPS + >=32 KB payload verification via a throwaway
+//     engine so 16/32 KB TSPU flow cutoffs, broken Reality/VLESS auth, and
+//     dead exits are caught and reported as Timeout instead of a fake green ms.
+func (m *Manager) pingAutoHybrid(ip string, port int, proxyType string, node ProxyConfig, timeout time.Duration) PingResultDTO {
+	var stage1 PingResultDTO
+	hasStage1 := !nodeSkipsTCPStage1(proxyType, node.Extra)
+	if hasStage1 {
+		stage1Timeout := timeout
+		if stage1Timeout > pingAutoStage1MaxTimeout {
+			stage1Timeout = pingAutoStage1MaxTimeout
+		}
+		stage1 = m.withDeadline(stage1Timeout, "", func() PingResultDTO {
+			return m.pingDirect(ip, port, proxyType, node, time.Now().Add(stage1Timeout))
+		})
+		if !stage1.Reachable {
+			return stage1
+		}
+	}
+
+	// Stage 2 budget starts after winning a semaphore slot, matching pingViaNode.
+	pingEngineSem <- struct{}{}
+	defer func() { <-pingEngineSem }()
+
+	bindIPv4 := m.pingBindIPv4()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	_, ms, ok, reason := probeRealityMLKEM(node, func(p ProxyConfig) (int64, bool, string) {
+		return pingThroughNodePayloadProbe(ctx, p, http.MethodGet, "", bindIPv4)
+	})
+	if !ok {
+		// If a node's protocol has no proxy outbound for a probe engine, keep
+		// the verified Stage 1 transport verdict instead of failing with N/A.
+		if reason == "unsupported_for_protocol" && hasStage1 {
+			return stage1
+		}
+		return PingResultDTO{Reachable: false, Reason: reason, CheckType: "auto_dpi"}
+	}
+	return PingResultDTO{Reachable: true, LatencyMs: ms, CheckType: "auto_dpi"}
 }
 
 func isWireGuardType(proxyType string) bool {
@@ -3058,28 +3153,38 @@ func (m *Manager) pingBindIPv4() string {
 	return ""
 }
 
-// pingWireGuardAuto measures a WireGuard/AmneziaWG node by ICMP when the host
-// answers it, otherwise by the only thing the server itself answers: a
-// handshake, or for the session's node a request through that session.
+// pingWireGuardAuto measures a WireGuard/AmneziaWG node.
+// When AntiDPI is enabled it skips the ICMP shortcut (ICMP often passes even
+// when DPI drops WireGuard UDP) and verifies real tunnel transfer; otherwise
+// it tries fast ICMP first and falls back to a WireGuard handshake.
 func (m *Manager) pingWireGuardAuto(ip string, port int, proxyType string, node ProxyConfig, opts PingOptions, timeout time.Duration) PingResultDTO {
 	start := time.Now()
 	bindIPv4 := m.pingBindIPv4()
 
-	icmpBudget := timeout / 3
-	if icmpBudget > time.Second {
-		icmpBudget = time.Second
-	}
-	if host := resolvePingHostBounded(ip, pingResolveShare(timeout)); host != "" {
-		if ms, ok := pingICMPProbe(host, bindIPv4, icmpBudget); ok {
-			return PingResultDTO{Reachable: true, LatencyMs: ms, CheckType: "icmp"}
+	if !opts.AntiDPI {
+		icmpBudget := timeout / 3
+		if icmpBudget > time.Second {
+			icmpBudget = time.Second
+		}
+		if host := resolvePingHostBounded(ip, pingResolveShare(timeout)); host != "" {
+			if ms, ok := pingICMPProbe(host, bindIPv4, icmpBudget); ok {
+				return PingResultDTO{Reachable: true, LatencyMs: ms, CheckType: "icmp"}
+			}
 		}
 	}
 	remaining := timeout - time.Since(start)
+	if remaining <= 0 {
+		return PingResultDTO{Reachable: false, Reason: "timeout", CheckType: "handshake"}
+	}
 
 	dialer, inUse := m.wireGuardSession(node)
 	if dialer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), remaining)
 		defer cancel()
+		if opts.AntiDPI {
+			ms, ok, reason := pingThroughLiveWireGuardPayload(ctx, dialer, http.MethodGet, "", pingResolveShare(remaining))
+			return PingResultDTO{Reachable: ok, LatencyMs: ms, Reason: reason, CheckType: "tunnel_http"}
+		}
 		testURL := opts.URL
 		if testURL == "" {
 			testURL = config.DefaultPingTestURL
@@ -3101,6 +3206,10 @@ func (m *Manager) pingWireGuardAuto(ip string, port int, proxyType string, node 
 		return m.pingWireGuardLiveness(ip, port, proxyType, remaining)
 	}
 	defer done()
+	if opts.AntiDPI {
+		ms, ok, reason := pingThroughNodePayloadProbe(ctx, node, http.MethodGet, "", bindIPv4)
+		return PingResultDTO{Reachable: ok, LatencyMs: ms, Reason: reason, CheckType: "auto_dpi"}
+	}
 	ms, ok, reason := pingWireGuardHandshakeProbe(ctx, node, bindIPv4)
 	return PingResultDTO{Reachable: ok, LatencyMs: ms, Reason: reason, CheckType: "handshake"}
 }
@@ -3139,6 +3248,7 @@ func (m *Manager) pingDirect(ip string, port int, proxyType string, node ProxyCo
 
 	isHysteria2 := ptUpper == "HYSTERIA2"
 	isWireGuard := ptUpper == "WIREGUARD" || ptUpper == "AMNEZIAWG"
+	sni, alpn, wantTLS := tlsProbeParams(proxyType, ip, node.Extra)
 
 	if connected && mode == ProxyModeTunnel {
 		if isHysteria2 {
@@ -3147,6 +3257,13 @@ func (m *Manager) pingDirect(ip string, port int, proxyType string, node ProxyCo
 		} else if isWireGuard {
 			latency, reachable, reason = pingWireGuardLANProbe(dialHost, port, time.Until(deadline))
 			checkType = "udp_lan_bind"
+		} else if wantTLS {
+			budget := time.Until(deadline)
+			if budget <= 0 {
+				return PingResultDTO{Reachable: false, Reason: "timeout", CheckType: "tls_lan_bind"}
+			}
+			latency, reachable, reason = pingTLSLANProbe(dialHost, port, sni, alpn, budget)
+			checkType = "tls_lan_bind"
 		} else {
 			latency, reachable, reason = pingLANProbe(dialHost, port)
 			checkType = "tcp_lan_bind"
@@ -3157,6 +3274,13 @@ func (m *Manager) pingDirect(ip string, port int, proxyType string, node ProxyCo
 	} else if isWireGuard {
 		latency, reachable, reason = pingWireGuardProbe(dialHost, port, time.Until(deadline))
 		checkType = "udp"
+	} else if wantTLS {
+		budget := time.Until(deadline)
+		if budget <= 0 {
+			return PingResultDTO{Reachable: false, Reason: "timeout", CheckType: "tls"}
+		}
+		latency, reachable, reason = pingTLSProbe(dialHost, port, sni, alpn, budget)
+		checkType = "tls"
 	} else {
 		latency, reachable, reason = pingTCPProbe(dialHost, port)
 		checkType = "tcp"

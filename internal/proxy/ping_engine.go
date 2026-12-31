@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -173,6 +174,13 @@ func classifyPingFetch(resp *http.Response, err error) (bool, string) {
 	return true, ""
 }
 
+func classifyPingFetchCtx(ctx context.Context, resp *http.Response, err error) (bool, string) {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false, "timeout"
+	}
+	return classifyPingFetch(resp, err)
+}
+
 // startPingProbeEngine starts the throwaway engine for proxy with its mixed
 // inbound on port. reason is non-empty when it could not be started.
 func startPingProbeEngine(ctx context.Context, proxy ProxyConfig, port int, bindIPv4 string) (boxCtx context.Context, stop func(), reason string) {
@@ -259,6 +267,162 @@ func withPingTransport(ctx context.Context, proxy ProxyConfig, bindIPv4 string, 
 	return run(transport)
 }
 
+// Anti-DPI payload thresholds. TSPU/dynamic stateful filters commonly let TCP,
+// TLS, and tiny 204 responses pass, then blackhole the flow at ~16 KB or 32 KB.
+// Reading at least 32 KB (targeting 48 KB uncompressed) on a single HTTPS flow
+// pushes total outer-tunnel bytes past ~56 KB, reliably exposing flow stalls
+// while adding only ~15-50 ms on a healthy VPN link.
+const (
+	pingPayloadMinBytes    int64 = 32 * 1024
+	pingPayloadTargetBytes int64 = 48 * 1024
+	// startupResetRetryCeiling bounds the one fast retry allowed when a brand
+	// new sing-box instance aborts its very first QUIC/hy2 connection with
+	// ResetNetwork (~2 ms). Slow failures and mid-body stalls are never retried.
+	startupResetRetryCeiling = 250 * time.Millisecond
+)
+
+type pingPayloadEndpoint struct {
+	URL         string
+	RangeHeader string
+}
+
+// pingPayloadEndpoints lists HTTPS endpoints capable of delivering >=48 KB
+// uncompressed. Declared as a var so unit tests can point at httptest servers.
+var pingPayloadEndpoints = []pingPayloadEndpoint{
+	{URL: "https://speed.cloudflare.com/__down?bytes=49152"},
+	{URL: "https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js", RangeHeader: "bytes=0-49151"},
+}
+
+// pingThroughNodeWithPayload verifies that the node both answers HTTPS and
+// sustains a >=32 KB transfer on one flow (defeating 16/32 KB dynamic DPI
+// cutoffs). Reported latency is TTFB (headers), never inflated by download time.
+// When testURL is non-empty (HTTP GET mode), testURL is fetched first for TTFB;
+// if its body is shorter than 32 KB (e.g. generate_204), a payload endpoint is
+// verified through the same running probe engine.
+func pingThroughNodeWithPayload(ctx context.Context, proxy ProxyConfig, method, testURL, bindIPv4 string) (latencyMs int64, reachable bool, reason string) {
+	return withPingTransport(ctx, proxy, bindIPv4, func(t *http.Transport) (int64, bool, string) {
+		t.DisableKeepAlives = true
+		t.DisableCompression = true
+		return fetchPingWithPayloadVia(ctx, t, method, testURL)
+	})
+}
+
+func fetchPingWithPayloadVia(ctx context.Context, transport *http.Transport, method, testURL string) (int64, bool, string) {
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	if testURL == "" {
+		ttfb, ok, reason := verifyPayloadVia(ctx, client)
+		if !ok {
+			return 0, false, reason
+		}
+		return latencyMsFromDuration(ttfb), true, ""
+	}
+
+	if _, err := http.NewRequestWithContext(ctx, method, testURL, nil); err != nil {
+		return 0, false, "bad_test_url"
+	}
+	ttfb, bytesRead, ok, reason := doPingRequestWithDrain(ctx, client, method, testURL, "")
+	if !ok {
+		return 0, false, reason
+	}
+	if bytesRead < pingPayloadMinBytes {
+		if _, payloadOK, payloadReason := verifyPayloadVia(ctx, client); !payloadOK {
+			return 0, false, payloadReason
+		}
+	}
+	return latencyMsFromDuration(ttfb), true, ""
+}
+
+func verifyPayloadVia(ctx context.Context, client *http.Client) (time.Duration, bool, string) {
+	var lastReason string
+	for _, ep := range pingPayloadEndpoints {
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return 0, false, "timeout"
+			}
+			return 0, false, "canceled"
+		}
+		ttfb, n, ok, reason := doPingRequestWithDrain(ctx, client, http.MethodGet, ep.URL, ep.RangeHeader)
+		if !ok {
+			// Transport error, timeout, or mid-body DPI stall/EOF: fail immediately.
+			return 0, false, reason
+		}
+		if n >= pingPayloadMinBytes {
+			return ttfb, true, ""
+		}
+		// Clean short HTTP response (e.g. 403/429 challenge page on a shared
+		// exit IP): try the fallback CDN before giving up.
+		lastReason = "incomplete_transfer"
+	}
+	if lastReason == "" {
+		lastReason = "incomplete_transfer"
+	}
+	return 0, false, lastReason
+}
+
+// doPingRequestWithDrain executes one HTTPS request, allowing at most one
+// instant retry when a freshly started engine resets its very first flow
+// (ResetNetwork on Hysteria2/TUIC). Timeouts, slow errors, and mid-body stalls
+// are never retried so flaky DPI drops cannot sneak through.
+func doPingRequestWithDrain(ctx context.Context, client *http.Client, method, targetURL, rangeHeader string) (ttfb time.Duration, bytesRead int64, ok bool, reason string) {
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 && ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return 0, 0, false, "timeout"
+			}
+			return 0, 0, false, "canceled"
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
+		if err != nil {
+			return 0, 0, false, "bad_test_url"
+		}
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+
+		start := time.Now()
+		resp, err := client.Do(req)
+		elapsed := time.Since(start)
+		if err != nil {
+			_, r := classifyPingFetchCtx(ctx, nil, err)
+			if attempt == 0 && r != "timeout" && elapsed < startupResetRetryCeiling && ctx.Err() == nil {
+				continue
+			}
+			return 0, 0, false, r
+		}
+
+		reqOK, r := classifyPingFetchCtx(ctx, resp, nil)
+		if !reqOK {
+			resp.Body.Close()
+			return 0, 0, false, r
+		}
+
+		n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, pingPayloadTargetBytes))
+		resp.Body.Close()
+		if readErr != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return 0, n, false, "timeout"
+			}
+			return 0, n, false, pingReasonFromError(readErr)
+		}
+		return elapsed, n, true, ""
+	}
+	return 0, 0, false, "probe_error"
+}
+
+func latencyMsFromDuration(d time.Duration) int64 {
+	ms := d.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	return ms
+}
+
 // fetchPingVia times testURL fetched over transport.
 func fetchPingVia(ctx context.Context, transport *http.Transport, method, testURL string) (int64, bool, string) {
 	client := &http.Client{
@@ -282,7 +446,7 @@ func fetchPingVia(ctx context.Context, transport *http.Transport, method, testUR
 		if resp != nil {
 			resp.Body.Close()
 		}
-		ok, reason := classifyPingFetch(resp, err)
+		ok, reason := classifyPingFetchCtx(ctx, resp, err)
 		return elapsed, ok, reason
 	})
 }
@@ -308,13 +472,11 @@ func fetchPing(ctx context.Context, attempt func() (time.Duration, bool, string)
 	if !ok {
 		return 0, false, reason
 	}
-	ms := elapsed.Milliseconds()
-	if ms <= 0 {
-		ms = 1
-	}
-	return ms, true, ""
+	return latencyMsFromDuration(elapsed), true, ""
 }
 
-// pingThroughNodeProbe is a var so Manager tests can measure the dispatch
-// logic without standing up a real engine, matching the pingTCPProbe pattern.
+// pingThroughNodeProbe and pingThroughNodePayloadProbe are vars so Manager
+// tests can verify dispatch without standing up a real engine, matching the
+// pingTCPProbe pattern.
 var pingThroughNodeProbe = pingThroughNode
+var pingThroughNodePayloadProbe = pingThroughNodeWithPayload

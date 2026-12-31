@@ -34,6 +34,14 @@ func TestPingOptionsFromSettingsDefaults(t *testing.T) {
 	if opts.Timeout != 3*time.Second {
 		t.Fatalf("timeout %v", opts.Timeout)
 	}
+	if !opts.AntiDPI {
+		t.Fatal("antiDPI must default to true")
+	}
+	off := false
+	optsOff := pingOptionsFromSettings(config.AppSettings{PingAntiDPI: &off})
+	if optsOff.AntiDPI {
+		t.Fatal("explicit PingAntiDPI=false must propagate")
+	}
 }
 
 func TestPingOptionsFromSettingsMapsMethod(t *testing.T) {
